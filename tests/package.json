@@ -1,0 +1,1 @@
+{ "private": true, "name": "wf-labour-tests", "description": "Test helpers only; the app itself needs no install.", "dependencies": { "pg": "^8.13.1" } }

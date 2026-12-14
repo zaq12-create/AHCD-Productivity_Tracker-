@@ -327,6 +327,7 @@ do $$ declare t text; begin
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on public.%I from anon, authenticated', t);
     execute format('grant select on public.%I to authenticated', t);
+    execute format('grant all on public.%I to service_role', t);   -- for the admin-users Edge Function only
   end loop;
 end $$;
 
@@ -620,6 +621,9 @@ begin
       and (coalesce(f ->> 'shift', '') = '' or r.shift = f ->> 'shift')
       and (coalesce(f ->> 'agency_id', '') = '' or r.agency_id = (f ->> 'agency_id')::uuid)
       and (not coalesce((f ->> 'mine')::boolean, false) or r.author_id = (select auth.uid()))
+      and (not coalesce((f ->> 'todo')::boolean, false) or (r.author_id <> (select auth.uid()) and (
+             (r.status = 'submitted' and private.can(p_site, 'verify')) or (r.status = 'verified' and private.can(p_site, 'approve'))))
+           or (r.author_id = (select auth.uid()) and r.status = 'returned'))
       and (coalesce(f ->> 'q', '') = '' or r.floor ilike '%' || (f ->> 'q') || '%' or r.author_name ilike '%' || (f ->> 'q') || '%' or r.remarks ilike '%' || (f ->> 'q') || '%')
     order by r.report_date desc, r.created_at desc) x;
   v_ids := coalesce(v_ids[p_offset + 1 : p_offset + least(p_limit, 200)], '{}');

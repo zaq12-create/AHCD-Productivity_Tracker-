@@ -1,0 +1,6 @@
+tests/node_modules/
+tests/package-lock.json
+.env*
+*.key
+*.pem
+.DS_Store
