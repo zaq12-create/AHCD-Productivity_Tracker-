@@ -1,5 +1,5 @@
 -- =====================================================================
--- AHCD Productivity Tracker: database setup (build 3.1)
+-- AHCD Productivity Tracker: database setup (build 3.2)
 -- Run once in a NEW Supabase project: SQL Editor, paste, Run.
 -- Safe to run again: it only adds what is missing and replaces functions.
 -- The last result lists every check with "ok". Anything else means stop.

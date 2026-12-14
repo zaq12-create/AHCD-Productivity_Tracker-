@@ -1,6 +1,6 @@
 # AHCD Productivity Tracker
 
-Build 3.1. A phone app for daily labour and productivity reports on construction sites. It runs on
+Build 3.2. A phone app for daily labour and productivity reports on construction sites. It runs on
 **Netlify** (the app) and **Supabase** (the database, sign-in and photos), the same way as the Site
 Observation Tracker, and installs on a phone from the browser. It has no build step and no other server.
 
@@ -8,7 +8,7 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
 
 - **Sites, then locations.** People see only the sites they are on, and inside a site only their assigned
   locations (towers, podium…). Floors and zones are typed on each report.
-- **Five roles:** charge hand, super foreman, engineer, manager, executive manager. What each role can do is a
+- **Five roles:** charge hand, foreman, engineer, manager, executive manager. What each role can do is a
   tick per site (Admin › What each role can do), and a person can get their own ticks.
 - **Admin is a separate tick** per site. Executives view and export but change nothing unless also admin.
   The main admin can also create sites.
@@ -63,6 +63,23 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
     celebration, safety) with an optional photo, a "show until" date and pinning. Only site admins add or edit
     them. "My crew today" was removed.
   - New app icon: the company logo with "Productivity Tracker".
+- **Build 3.2:**
+  - **Updates reach every installed app by itself:** the app checks for a new version when it opens, when it comes
+    back to the screen and every 30 minutes, then reloads (or offers "Update now" while someone is typing a report).
+    Install the app from the main address (`https://<name>.netlify.app`), never from a deploy address with a long
+    code in front (`abc123…--<name>.netlify.app`): that is one fixed deploy and never updates. The app now warns
+    when it is opened from one.
+  - Phone: the bottom menu vanishes fully while scrolling down and comes back when scrolling up.
+  - Computer Home: greeting and weather in a card beside a big New report button, bigger tiles, even spacing,
+    No report yet today and Latest reports on the left, announcements on the right.
+  - Dashboard, Daily summary and Report register shortcuts removed from Home; Daily summary is on the Reports page.
+  - "Super foreman" is shown as **Foreman** (the stored role name stays `super_foreman`).
+  - Language, reminder days and announcement type are dropdowns.
+  - One **Download** button on Reports, Dashboard and Daily summary: Excel, PDF or CSV.
+  - The same heading on every print and download: logo, title and date, then Project, Client, Main contractor
+    and Consultant each on its own line. The daily summary prints on one A4 page.
+  - Netlify's "Powered by Netlify" badge: turn it off under Project configuration › General › Powered by Netlify
+    badge (if the plan allows); it is kept out of prints.
 
 ### How norms work
 
@@ -105,7 +122,7 @@ Only two things to do: run one SQL file in Supabase, and drag one folder into Ne
    Run the same file again to upgrade an older build: it keeps all data.
 3. **You as main admin:** in the SQL Editor run this one line with your own email, name, role and first password:
    `select public.setup_main_admin('you@example.com', 'Your Name', 'manager', 'YourPassword1');`
-   (roles: `chargehand`, `super_foreman`, `engineer`, `manager`, `executive`).
+   (roles: `chargehand`, `super_foreman` (shown as Foreman), `engineer`, `manager`, `executive`).
 4. **App settings:** `config.js` holds the Project URL and the **publishable** key (already filled in for the WF project).
    Never the secret / service_role key.
 5. **Netlify:** Add new site › Deploy manually › drag in the app folder (or connect this repo, no build command, publish folder `.`).
@@ -126,11 +143,11 @@ Someone already on another site is added with **Add someone from another site**.
 ## Checks
 
 - Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (168 checks).
-- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (120 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
+- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (132 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
 
 ## Status
 
-Build 3.1 is ready to try. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
+Build 3.2 is ready to try. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
 re-run). It has been checked on a local copy of the database and in phone-sized and computer-sized browsers,
 not yet on a live Supabase project or on real phones. The productivity norms start empty, and Hindi, Urdu and
 Arabic need checking by site staff.

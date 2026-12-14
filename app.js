@@ -3,7 +3,7 @@
    Every read and write goes through a database function (see sql/001_setup.sql),
    so the rules live in one place and each screen needs one request. */
 'use strict';
-const APP_BUILD = 3;
+const APP_BUILD = '3.2';
 const CFG = window.WF_CONFIG || {};
 const sb = window.supabase.createClient(CFG.url, CFG.anonKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'wf-auth' }
@@ -293,13 +293,18 @@ async function refreshBranding(fromBoot){
   }catch(e){ /* keep the copy on this phone */ }
 }
 // Header for printouts: logo, company and project details.
-function printHead(title, extra){
+// The same heading on every print and download: project, client, main contractor and consultant,
+// each on its own line. (Build 3.2: one line each, project name only; the code stays in file names.)
+function headLines(){
+  const st = siteSettings();
+  return [[t('project'), st.project_name || (site() && site().name) || ''], [t('client'), st.client], [t('main_contractor'), st.main_contractor], [t('consultant'), st.consultant]]
+    .filter((l) => l[1]);
+}
+function printHead(title, extra, label){
   const st = siteSettings(), b = store.get(BKEY, {});
-  const lines = [st.project_name || (site() && site().name), st.project_code ? t('project_code') + ': ' + st.project_code : '',
-    st.client ? t('client') + ': ' + st.client : '', st.main_contractor ? t('main_contractor') + ': ' + st.main_contractor : '',
-    st.consultant ? t('consultant') + ': ' + st.consultant : ''].filter(Boolean);
-  return '<div class="printhead"><table><tr><td style="width:210px"><img src="' + esc(st.logo || companyLogo()) + '" alt=""></td>' +
-    '<td><div class="pt">' + esc(title) + '</div><div class="pd">' + lines.map(esc).join(' · ') + '</div>' + (extra ? '<div class="pd">' + extra + '</div>' : '') + '</td>' +
+  return '<div class="printhead"><table><tr><td class="ph-logo"><img src="' + esc(st.logo || companyLogo()) + '" alt=""></td>' +
+    '<td><div class="pt">' + esc(title) + '</div>' + headLines().map((l) => '<div class="pl"><b>' + esc(l[0]) + '</b>' + esc(l[1]) + '</div>').join('') +
+    (extra ? '<div class="pl"><b>' + esc(label || t('covers')) + '</b>' + extra + '</div>' : '') + '</td>' +
     (st.logo && b.logo !== st.logo ? '<td style="width:150px;text-align:end"><img src="' + esc(companyLogo()) + '" alt="" style="max-height:40px"></td>' : '') +
     '</tr></table></div>';
 }
@@ -411,7 +416,10 @@ function openModal(html, onOpen, opts = {}){
   if(opts.anchor){   // a small pop-over just under the button that opened it
     wrap.classList.add('pop');
     const place = () => { const r = opts.anchor.getBoundingClientRect(), w = Math.min(380, innerWidth - 16);
-      box.style.width = w + 'px'; box.style.top = Math.round(r.bottom + 8) + 'px';
+      box.style.width = w + 'px';
+      // Under the button; above it when there is no room below (a Download button at the end of a page).
+      const h = box.offsetHeight, below = innerHeight - r.bottom - 8;
+      box.style.top = Math.round(h > below && r.top > below ? Math.max(8, r.top - h - 8) : r.bottom + 8) + 'px';
       box.style.left = Math.round(Math.max(8, Math.min(innerWidth - w - 8, (document.documentElement.dir === 'rtl' ? r.left : r.right - w)))) + 'px'; };
     place(); addEventListener('resize', place); const oc = opts.onClose; opts.onClose = () => { removeEventListener('resize', place); if(oc) oc(); };
   }
@@ -462,8 +470,7 @@ function go(v){ state.view = v; render(); window.scrollTo(0, 0); $('#nav').class
     ticking = false;
     const y = window.scrollY, dy = y - lastY;
     if(Math.abs(dy) < 6) return;
-    const atBottom = window.innerHeight + y >= document.documentElement.scrollHeight - 4;
-    nav.classList.toggle('hid', dy > 0 && y > 40 && !atBottom && !document.querySelector('.modal'));
+    nav.classList.toggle('hid', dy > 0 && y > 30 && !document.querySelector('.modal'));
     lastY = y;
   }
   window.addEventListener('scroll', () => { if(!ticking){ ticking = true; requestAnimationFrame(upd); } }, { passive: true });
@@ -503,6 +510,56 @@ function downloadBlob(blob, name){
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
 }
+// PDF tool (jsPDF), kept in the app and loaded only when someone downloads a PDF.
+let pdfPromise = null;
+function loadPdf(){
+  const add = (src) => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('OFFLINE')); document.head.appendChild(s); });
+  if(!pdfPromise) pdfPromise = add('vendor/jspdf.umd.min.js').then(() => add('vendor/jspdf.plugin.autotable.min.js')).then(() => window.jspdf).catch((e) => { pdfPromise = null; throw e; });
+  return pdfPromise;
+}
+// One Download button everywhere: Excel, PDF or CSV.
+function downloadMenu(anchor, pick){
+  openModal('<div class="mhead"><h2>⬇ ' + esc(t('download')) + '</h2><button class="close" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
+    '<div class="dl-list"><button class="btn block" data-k="xlsx">📊 ' + esc(t('dl_excel')) + '</button><button class="btn block" data-k="pdf">📄 ' + esc(t('dl_pdf')) + '</button><button class="btn block" data-k="csv">🧾 ' + esc(t('dl_csv')) + '</button></div>',
+    (box, close) => box.addEventListener('click', (e) => { const b = e.target.closest('[data-k]'); if(!b) return; close(); pick(b.dataset.k); }), { anchor });
+}
+// Save a set of tables as Excel (one sheet each), CSV (the first table) or PDF (all tables).
+async function saveTables(name, title, sections, kind){
+  sections = sections.filter((x) => x.rows && x.rows.length);
+  const st = siteSettings(), b = store.get(BKEY, {}), lines = headLines();
+  if(kind === 'csv') return downloadBlob(new Blob([toCsv(sections.length ? sections[0].rows : [])], { type: 'text/csv' }), name + '.csv');
+  if(kind === 'pdf'){
+    const J = await loadPdf();
+    const doc = new J.jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+    let y = 36; const W = doc.internal.pageSize.getWidth();
+    try{ const img = await loadImg(st.logo || companyLogo()); const h = 40, w = Math.min(170, img.width * h / img.height); doc.addImage(img, 'PNG', 40, y, w, h); }catch(e){}
+    doc.setFontSize(15); doc.setFont(undefined, 'bold'); doc.text(title, 230, y + 12);
+    doc.setFontSize(9.5); let ly = y + 28;
+    lines.forEach((l) => { doc.setFont(undefined, 'bold'); doc.text(l[0], 230, ly); doc.setFont(undefined, 'normal'); doc.text(String(l[1]), 330, ly); ly += 13; });
+    y = Math.max(y + 46, ly) + 2; doc.setDrawColor(155, 35, 53); doc.setLineWidth(2); doc.line(40, y, W - 40, y); y += 10;
+    if(!sections.length){ doc.text(t('no_data'), 40, y + 10); }
+    sections.forEach((sec) => {
+      const cols = Object.keys(sec.rows[0]);
+      if(y > 520){ doc.addPage(); y = 40; }
+      doc.setFontSize(12); doc.text(sec.title, 40, y + 14);
+      window.autoTable(doc, { startY: y + 22, head: [cols], body: sec.rows.map((r) => cols.map((c) => r[c] == null ? '' : String(r[c]))),
+        styles: { fontSize: 7, cellPadding: 3 }, headStyles: { fillColor: [155, 35, 53] }, margin: { left: 40, right: 40 } });
+      y = doc.lastAutoTable.finalY + 16;
+    });
+    const n = doc.getNumberOfPages();
+    for(let i = 1; i <= n; i++){ doc.setPage(i); doc.setFontSize(8); doc.text(name + ' · ' + i + ' / ' + n, 40, doc.internal.pageSize.getHeight() - 20); }
+    return doc.save(name + '.pdf');
+  }
+  const X = await loadXlsx();
+  const wb = X.utils.book_new();
+  (sections.length ? sections : [{ title: 'Sheet', rows: [] }]).forEach((sec) => {
+    const top = [[b.name || ''], [title]].concat(lines.map((l) => [l[0], l[1]])).concat([[]]);
+    const ws = X.utils.aoa_to_sheet(top); X.utils.sheet_add_json(ws, sec.rows, { origin: 'A' + (top.length + 1) });
+    X.utils.book_append_sheet(wb, ws, sec.title.slice(0, 31));
+  });
+  X.writeFile(wb, name + '.xlsx');
+}
+function loadImg(src){ return new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; }); }
 function toCsv(rows){
   if(!rows.length) return '';
   const cols = Object.keys(rows[0]);
@@ -647,7 +704,7 @@ function dashboardHtml(r, filt, mode){
             (u == null ? '–' : '<span class="badge ' + (u >= 0.85 ? 'b-good' : u >= 0.6 ? 'b-warn' : 'b-bad') + '">' + pct(u) + '</span>') + '</td></tr>'; }).join('') + '</tbody></table></div>'
         : '<p class="mute">' + esc(t('no_machines')) + '</p>') + '</div></div>';
   h += '<div class="row noprint" style="margin-bottom:20px">' +
-    (can('export') ? '<button class="btn grow" id="dXlsx">⬇ ' + esc(t('excel')) + '</button><button class="btn grow" id="dCsv">⬇ CSV</button><button class="btn grow" id="dWa">' + esc(t('copy_whatsapp')) + '</button>' : '') +
+    (can('export') ? '<button class="btn grow" id="dDl">⬇ ' + esc(t('download')) + '</button><button class="btn grow" id="dWa">' + esc(t('copy_whatsapp')) + '</button>' : '') +
     '<button class="btn grow" id="dPrint">🖨 ' + esc(t('print_pdf')) + '</button><button class="btn grow" id="dDaily">📋 ' + esc(t('daily_summary')) + '</button></div>';
   return h;
 }
@@ -675,25 +732,14 @@ async function exportData(mode, filt, kind){
     toast(t('preparing'));
     const d = await rpc('export_data', { p_site: state.siteId, p_mode: mode, f: filt });
     const name = 'AHCD productivity ' + site().code + ' ' + filt.from + (filt.to !== filt.from ? ' to ' + filt.to : '');
-    if(kind === 'csv') return downloadBlob(new Blob([toCsv(d.reports)], { type: 'text/csv' }), name + '.csv');
-    const X = await loadXlsx();
-    const wb = X.utils.book_new(), st = siteSettings(), b = store.get(BKEY, {});
-    // Each sheet starts with the company and project lines, then the table.
-    const head = [[b.name || ''], [[st.project_name || site().name, st.project_code ? t('project_code') + ' ' + st.project_code : '', st.client ? t('client') + ': ' + st.client : ''].filter(Boolean).join(' · ')],
-      [(mode === 'exec' ? t('exec_dashboard') : t('loc_dashboard')) + ' · ' + filt.from + (filt.to !== filt.from ? ' – ' + filt.to : '')]];
-    const sheet = (rows) => { const ws = X.utils.aoa_to_sheet(head); X.utils.sheet_add_json(ws, rows, { origin: 'A5' }); return ws; };
-    X.utils.book_append_sheet(wb, sheet(d.reports), 'Reports');
-    X.utils.book_append_sheet(wb, sheet(d.work), 'Work done');
-    X.utils.book_append_sheet(wb, sheet(d.labour), 'Labour by trade');
-    if((d.idle || []).length) X.utils.book_append_sheet(wb, sheet(d.idle), 'Idle time');
-    if((d.equipment || []).length) X.utils.book_append_sheet(wb, sheet(d.equipment), 'Equipment');
-    X.writeFile(wb, name + '.xlsx');
+    const title = (mode === 'exec' ? t('exec_dashboard') : t('loc_dashboard')) + ' · ' + filt.from + (filt.to !== filt.from ? ' – ' + filt.to : '');
+    await saveTables(name, title, [{ title: 'Reports', rows: d.reports }, { title: 'Work done', rows: d.work }, { title: 'Labour by trade', rows: d.labour },
+      { title: 'Idle time', rows: d.idle || [] }, { title: 'Equipment', rows: d.equipment || [] }], kind);
   }catch(e){ toast(errText(e)); }
 }
 function bindDashActions(r, filt, mode){
   const on = (id, fn) => { const b = $('#' + id); if(b) b.addEventListener('click', fn); };
-  on('dXlsx', () => exportData(mode, filt, 'xlsx'));
-  on('dCsv', () => exportData(mode, filt, 'csv'));
+  on('dDl', (e) => downloadMenu(e.currentTarget, (k) => exportData(mode, filt, k)));
   on('dWa', () => copyText(whatsappText(r, filt)));
   on('dPrint', () => window.print());
   on('dDaily', () => openDailySummary(filt.to === filt.from ? filt.from : addDays(todayStr(), -1)));
@@ -764,12 +810,15 @@ async function showMissingBanner(){
 async function openDailySummary(day){
   const { box } = openModal('<div class="mhead noprint"><h2>' + esc(t('daily_summary')) + '</h2><button class="close" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
     '<div class="row noprint" style="margin-bottom:10px;align-items:flex-end"><div class="grow"><label class="f" for="dsDate">' + esc(t('date')) + '</label><input type="date" id="dsDate" value="' + esc(day) + '" max="' + todayStr() + '"></div>' +
-    '<button class="btn p" id="dsPrint">🖨 ' + esc(t('print_pdf')) + '</button></div><div id="dsBody"><p class="empty">' + esc(t('loading')) + '</p></div>', null, { noFocus: true });
+    '<button class="btn" id="dsDl">⬇ ' + esc(t('download')) + '</button><button class="btn p" id="dsPrint">🖨 ' + esc(t('print_pdf')) + '</button></div><div id="dsBody"><p class="empty">' + esc(t('loading')) + '</p></div>', null, { noFocus: true });
   box.parentNode.classList.add('wide');
+  let last = null;
   const draw = async () => {
     const d = $('#dsDate', box).value; if(!d) return;
     let r; try{ r = await rpc('daily_summary', { p_site: state.siteId, p_date: d }); }catch(e){ $('#dsBody', box).innerHTML = '<p class="err">' + esc(errText(e)) + '</p>'; return; }
+    last = r;
     const k = r.totals || {};
+    $('#dsBody', box).classList.add('onepage');
     $('#dsBody', box).innerHTML = printHead(t('daily_summary') + ' · ' + fmtDate(d), esc(t(r.scope === 'site' ? 'all_locations' : 'my_locations'))) +
       '<h2 class="noprint" style="font-size:17px;margin:0 0 8px">' + esc(fmtDate(d)) + '</h2>' +
       '<div class="kpis"><div class="kpi hero"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b></div>' +
@@ -787,6 +836,17 @@ async function openDailySummary(day){
       '<div class="signrow"><div>' + esc(t('prepared_by')) + '</div><div>' + esc(t('checked_by')) + '</div><div>' + esc(t('approved_by')) + '</div></div>';
   };
   $('#dsDate', box).addEventListener('change', draw);
+  $('#dsDl', box).addEventListener('click', (e) => downloadMenu(e.currentTarget, async (k) => {
+    if(!last) return; const d = $('#dsDate', box).value, k0 = last.totals || {};
+    try{
+      await saveTables('AHCD daily summary ' + site().code + ' ' + d, t('daily_summary') + ' · ' + fmtDate(d), [
+        { title: t('reports'), rows: last.reports.map((x) => ({ [t('report_no')]: x.code || '', [t('location')]: x.location, [t('floor_zone')]: x.floor || '', [t('shift')]: t(x.shift), [t('by')]: x.author || '',
+          [t('workers')]: x.workers, [t('k_eff')]: x.eff == null ? '' : Math.round(x.eff * 100) + '%', [t('k_idle')]: x.idle || '', [t('status')]: t('st_' + x.status) + (x.late ? ' · ' + t('late') : '') })) },
+        { title: t('by_location'), rows: last.by_location.map((l) => ({ [t('location')]: l.name, [t('reports')]: l.reports, [t('workers')]: l.workers, [t('k_manhours')]: l.manhours, [t('k_idle')]: l.idle, [t('k_eff')]: l.eff == null ? '' : Math.round(l.eff * 100) + '%' })) },
+        { title: t('labour_by_trade'), rows: (last.by_trade || []).map((x) => ({ [t('trade')]: x.label, [t('workers')]: x.workers })) },
+        { title: 'Totals', rows: [{ [t('k_eff')]: k0.eff == null ? '' : Math.round(k0.eff * 100) + '%', [t('k_labour')]: k0.workers, [t('k_manhours')]: k0.manhours, [t('reports')]: k0.reports, [t('k_lost')]: k0.lost_hours }] }], k);
+    }catch(x){ toast(errText(x)); }
+  }));
   $('#dsPrint', box).addEventListener('click', () => { document.body.classList.add('printing-modal'); window.print(); setTimeout(() => document.body.classList.remove('printing-modal'), 500); });
   draw();
 }
@@ -819,26 +879,26 @@ async function renderHome(){
   const st = siteSettings(), today = todayStr(), checker = can('verify') || can('approve');
   const hour = +new Intl.DateTimeFormat('en-GB', { timeZone: CFG.timeZone || 'Asia/Dubai', hour: 'numeric', hourCycle: 'h23' }).format(new Date());
   const hello = t(hour < 12 ? 'good_morning' : hour < 17 ? 'good_afternoon' : 'good_evening', { n: (state.me.full_name || '').split(' ')[0] });
-  const dashOn = can('loc_dashboard') || can('exec_dashboard');
-  $('#view').innerHTML = '<div class="home-grid"><div class="home-main">' +
-    '<div class="home-hello"><h1>' + esc(hello) + '</h1><p class="mute"><bdi>' + esc(fmtDate(today)) + '</bdi> · <bdi>' + esc(site().name) + '</bdi>' + (st.project_code ? ' · <bdi>' + esc(st.project_code) + '</bdi>' : '') + '</p><div id="hWx"></div></div>' +
-    (can('submit') ? '<button class="bigbtn" id="hNew"><span class="pic" aria-hidden="true">📝</span><span><b>' + esc(t('new_report')) + '</b><small>' + esc(t('new_report_sub')) + '</small></span></button>' : '') +
+  $('#view').innerHTML = '<div class="home">' +
+    '<section class="home-hero"><div class="home-hello"><h1>' + esc(hello) + '</h1><p class="mute"><bdi>' + esc(fmtDate(today)) + '</bdi> · <bdi>' + esc(site().name) + '</bdi>' + (st.project_code ? ' · <bdi>' + esc(st.project_code) + '</bdi>' : '') + '</p><div id="hWx"></div></div>' +
+    (can('submit') ? '<button class="bigbtn" id="hNew"><span class="pic" aria-hidden="true">📝</span><span><b>' + esc(t('new_report')) + '</b><small>' + esc(t('new_report_sub')) + '</small></span></button>' : '') + '</section>' +
     queuedHtml() +
-    '<div class="home-tiles" id="hTiles">' + skeleton() + '</div><div id="hToday"></div>' +
-    '<div class="row" style="margin-top:12px">' +
-      (dashOn ? '<button class="btn grow" data-go="dash">📊 ' + esc(t('nav_dashboard')) + '</button>' : '') +
-      (dashOn ? '<button class="btn grow" id="hDaily">📋 ' + esc(t('daily_summary')) + '</button>' : '') +
-      '<button class="btn grow" data-go="reg">📚 ' + esc(t('register')) + '</button></div>' +
-    '</div><div class="home-side"><div id="hAnn"></div>' + (can('submit') ? '<div id="hWeek"></div>' : '') + '</div></div>';
+    '<div class="home-tiles" id="hTiles">' + skeleton() + '</div>' +
+    '<div class="home-cols"><div class="home-main"><div id="hToday"></div><div id="hRecent" class="desk-only"></div></div>' +
+    '<div class="home-side"><div id="hAnn"></div>' + (can('submit') ? '<div id="hWeek"></div>' : '') + '</div></div></div>';
   homeWeather(st); homeAnn();
   const nb = $('#hNew'); if(nb) nb.addEventListener('click', () => go('new'));
   const qb = $('#queued'); if(qb) qb.addEventListener('click', (e) => { const b = e.target.closest('[data-qedit]'); if(b) editQueued(b.dataset.qedit); });
-  const hd = $('#hDaily'); if(hd) hd.addEventListener('click', () => openDailySummary(today));
   const lr = (f) => rpc('list_reports', { p_site: state.siteId, f, p_offset: 0, p_limit: 20 }).catch(() => null);
-  const [todo, ret, mineToday, missing] = await Promise.all([
+  const [todo, ret, mineToday, missing, recent] = await Promise.all([
     checker ? lr({ todo: true }) : null, lr({ mine: true, status: 'returned' }), lr({ mine: true, from: today, to: today }),
-    rpc('missing_reports', { p_site: state.siteId, p_date: today }).catch(() => null)]);
+    rpc('missing_reports', { p_site: state.siteId, p_date: today }).catch(() => null),
+    matchMedia('(min-width:761px)').matches ? rpc('list_reports', { p_site: state.siteId, f: { from: addDays(today, -30), to: today }, p_offset: 0, p_limit: 6 }).catch(() => null) : null]);
   if(state.view !== 'home' || !$('#hTiles')) return;
+  // Computer only: the latest reports on this site, so the wide screen has something useful beside the tiles.
+  if(recent && $('#hRecent')) $('#hRecent').innerHTML = '<div class="card"><div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px"><h2 style="margin:0">🕘 ' + esc(t('latest_reports')) + '</h2><button class="btn s" data-go="reg">' + esc(t('see_all')) + '</button></div>' +
+    (recent.rows.length ? recent.rows.map((r) => '<div class="hrow tap"' + tapAttr({ report: r.id }, r.report_code) + '><b class="num">' + esc(r.report_code || '') + '</b> <span class="mute num">' + esc(fmtDate(r.report_date)) + '</span> · ' + esc(r.location) + (r.floor ? ' · ' + esc(r.floor) : '') + ' · <span class="num">' + num(r.workers) + '</span> ' + esc(t('workers')) + ' ' + effBadge(r.eff, r.norm_pending) + ' ' + statusBadge(r.status) + '</div>').join('')
+      : '<p class="mute" style="margin:0">' + esc(t('no_data')) + '</p>') + '</div>';
   if(can('submit')) homeWeek();
   const tile = (icon, n, label, cls, tap) => '<div class="htile tap ' + cls + '"' + tapAttr(tap, label) + '><span class="pic" aria-hidden="true">' + icon + '</span><b class="num">' + (n == null ? '–' : num(n)) + '</b><span>' + esc(label) + '</span></div>';
   const from60 = addDays(today, -60);
@@ -847,8 +907,8 @@ async function renderHome(){
     tile('↩️', ret && ret.total, t('returned_to_me'), ret && ret.total ? 'b-bad' : 'b-good', { reg: { from: from60, to: today, quick: 'returned' } }) +
     tile('✅', mineToday && mineToday.total, t('my_reports_today'), mineToday && mineToday.total ? 'b-good' : 'b-none', { reg: { from: today, to: today, quick: 'mine' } }) +
     (missing ? tile('📋', missing.length, t('no_report_yet'), missing.length ? (hour >= 15 ? 'b-bad' : 'b-warn') : 'b-good', { scroll: 'hToday' }) : '');
-  $('#hToday').innerHTML = missing && missing.length ? '<div class="card" style="margin-top:12px"><h2>📋 ' + esc(t('no_report_today')) + '</h2><div class="chips">' + missing.map((m) => '<span class="badge b-warn" style="font-size:14px">' + esc(m.name) + '</span>').join('') + '</div></div>' :
-    (mineToday && mineToday.rows.length ? '<div class="card" style="margin-top:12px"><h2>✅ ' + esc(t('my_reports_today')) + '</h2>' + mineToday.rows.map((r) => '<div class="hrow tap"' + tapAttr({ report: r.id }, r.report_code) + '><b class="num">' + esc(r.report_code || '') + '</b> ' + esc(r.location) + (r.floor ? ' · ' + esc(r.floor) : '') + ' · <span class="num">' + num(r.workers) + '</span> ' + esc(t('workers')) + ' ' + statusBadge(r.status) + '</div>').join('') + '</div>' : '');
+  $('#hToday').innerHTML = missing && missing.length ? '<div class="card"><h2>📋 ' + esc(t('no_report_today')) + '</h2><div class="chips">' + missing.map((m) => '<span class="badge b-warn" style="font-size:14px">' + esc(m.name) + '</span>').join('') + '</div></div>' :
+    (mineToday && mineToday.rows.length ? '<div class="card"><h2>✅ ' + esc(t('my_reports_today')) + '</h2>' + mineToday.rows.map((r) => '<div class="hrow tap"' + tapAttr({ report: r.id }, r.report_code) + '><b class="num">' + esc(r.report_code || '') + '</b> ' + esc(r.location) + (r.floor ? ' · ' + esc(r.floor) : '') + ' · <span class="num">' + num(r.workers) + '</span> ' + esc(t('workers')) + ' ' + statusBadge(r.status) + '</div>').join('') + '</div>' : '');
 }
 
 // Home for whoever writes reports: how my own week is going.
@@ -924,7 +984,7 @@ function openAnn(a){
 function annForm(a){
   let photo = 'keep', hadPhoto = !!(a && a.has_photo);
   openModal('<div class="mhead"><h2>📢 ' + esc(a ? t('edit') : t('add_announcement')) + '</h2><button class="close" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
-    '<label class="f">' + esc(t('ann_kind')) + '</label><div class="chips" id="anKind">' + Object.keys(ANN_KINDS).map((k) => '<button type="button" class="chip" data-k="' + k + '" aria-pressed="' + ((a ? a.kind : 'news') === k) + '">' + ANN_KINDS[k] + ' ' + esc(t('ann_' + k)) + '</button>').join('') + '</div>' +
+    '<label class="f" for="anKind">' + esc(t('ann_kind')) + '</label><select id="anKind">' + Object.keys(ANN_KINDS).map((k) => '<option value="' + k + '"' + ((a ? a.kind : 'news') === k ? ' selected' : '') + '>' + ANN_KINDS[k] + ' ' + esc(t('ann_' + k)) + '</option>').join('') + '</select>' +
     '<label class="f" for="anTitle" style="margin-top:10px">' + esc(t('ann_title')) + ' *</label><input id="anTitle" maxlength="80" value="' + esc(a ? a.title : '') + '" placeholder="' + esc(t('ann_title_eg')) + '">' +
     '<label class="f" for="anBody" style="margin-top:10px">' + esc(t('ann_body')) + '</label><textarea id="anBody" maxlength="600">' + esc(a ? a.body : '') + '</textarea>' + micHtml('anBody') +
     '<label class="f" style="margin-top:10px">' + esc(t('photo')) + ' <span class="mute">(' + esc(t('optional')) + ')</span></label><div id="anPh"></div>' +
@@ -936,7 +996,6 @@ function annForm(a){
     (box, close) => {
       const prev = (src) => { $('#anPh', box).innerHTML = src ? '<img class="ann-photo-prev" src="' + src + '" alt="">' : ''; };
       if(hadPhoto) annPhoto(a).then((src) => { if(photo === 'keep') prev(src); });
-      $('#anKind', box).addEventListener('click', (e) => { const b = e.target.closest('[data-k]'); if(!b) return; $$('#anKind [data-k]', box).forEach((x) => x.setAttribute('aria-pressed', x === b)); });
       $('#anPhIn', box).addEventListener('change', async (e) => {
         const f = e.target.files[0]; if(!f) return;
         try{ let d = await shrinkPhoto(f); if(d.length > 880000) throw new Error('BAD_PHOTO'); photo = d; prev(d); $('#anPhDel', box).hidden = false; }
@@ -944,9 +1003,9 @@ function annForm(a){
       });
       $('#anPhDel', box).addEventListener('click', () => { photo = ''; prev(''); $('#anPhDel', box).hidden = true; });
       $('#anSave', box).addEventListener('click', async () => {
-        const kind = ($('#anKind [aria-pressed=true]', box) || {}).dataset;
+        const kind = $('#anKind', box).value;
         try{
-          await rpc('admin_save_announcement', { p_site: state.siteId, p: { id: a ? a.id : '', kind: kind ? kind.k : 'news', title: $('#anTitle', box).value, body: $('#anBody', box).value,
+          await rpc('admin_save_announcement', { p_site: state.siteId, p: { id: a ? a.id : '', kind: kind || 'news', title: $('#anTitle', box).value, body: $('#anBody', box).value,
             show_until: $('#anUntil', box).value, pinned: $('#anPin', box).checked, photo: a ? photo : (photo === 'keep' ? '' : photo) } });
           close(); toast(t('saved')); homeAnn();
         }catch(x){ $('#anErr', box).textContent = errText(x); }
@@ -1353,7 +1412,8 @@ async function renderRegister(append){
     f.offset = 0;
     $('#view').innerHTML =
       '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px"><h1 style="font-size:20px">' + esc(t('register')) + '</h1>' +
-        (can('export') ? '<button class="btn s" id="rXlsx">⬇ ' + esc(t('excel')) + '</button>' : '') + '</div>' +
+        '<div class="row" style="gap:8px">' + (can('loc_dashboard') || can('exec_dashboard') ? '<button class="btn s" id="rDaily">📋 ' + esc(t('daily_summary')) + '</button>' : '') +
+        (can('export') ? '<button class="btn s" id="rXlsx">⬇ ' + esc(t('download')) + '</button>' : '') + '</div></div>' +
       '<div class="filters">' +
         '<div class="row">' +
           '<div class="grow"><label class="f" for="rQuick">' + esc(t('show')) + '</label><select id="rQuick">' + [['', t('all_reports')], ['todo', t('waiting_on_me')], ['mine', t('mine')], ['returned', t('st_returned')]]
@@ -1395,7 +1455,8 @@ async function renderRegister(append){
     }
     $('#rBody').addEventListener('keydown', (e) => { if(e.key === 'Enter'){ const tr = e.target.closest('tr[data-id]'); if(tr) openReport(tr.dataset.id); } });
     const qb = $('#queued'); if(qb) qb.addEventListener('click', (e) => { const b = e.target.closest('[data-qedit]'); if(!b) return; editQueued(b.dataset.qedit); });
-    const x = $('#rXlsx'); if(x) x.addEventListener('click', () => { const fl = regQuery(f); exportData('loc', { from: fl.from, to: fl.to, locations: fl.locations }, 'xlsx'); });
+    const x = $('#rXlsx'); if(x) x.addEventListener('click', () => downloadMenu(x, (k) => { const fl = regQuery(f); exportData('loc', { from: fl.from, to: fl.to, locations: fl.locations }, k); }));
+    const rd = $('#rDaily'); if(rd) rd.addEventListener('click', () => openDailySummary(todayStr()));
   }
   const fl = regQuery(f);
   let res;
@@ -1452,7 +1513,7 @@ async function openReport(id){
   const hrs = (+r.normal_hours) + (+r.ot_hours);
   const STEP = { submit: t('ev_submit'), edit: t('ev_edit'), resubmit: t('ev_resubmit'), verify: t('ev_verify'), approve: t('ev_approve'), return: t('ev_return'), reopen: t('ev_reopen') };
   m.box.innerHTML =
-    printHead(t('daily_report') + (r.report_code ? ' ' + r.report_code : ''), esc(r.location + (r.floor ? ' · ' + r.floor : '') + ' · ' + fmtDate(r.report_date) + ' · ' + t(r.shift))) +
+    printHead(t('daily_report') + (r.report_code ? ' ' + r.report_code : ''), esc(r.location + (r.floor ? ' · ' + r.floor : '') + ' · ' + fmtDate(r.report_date) + ' · ' + t(r.shift)), t('location')) +
     '<div class="mhead"><h2>' + (r.report_code ? '<span class="num" style="color:var(--red)">' + esc(r.report_code) + '</span> ' : '') + esc(r.location) + (r.floor ? ' · ' + esc(r.floor) : '') + '</h2><button class="close noprint" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
     '<p style="margin:-4px 0 6px">' + esc(fmtDate(r.report_date)) + ' · ' + esc(t(r.shift)) + ' · ' + statusBadge(r.status) + (r.late ? ' <span class="badge b-warn">' + esc(t('late')) + '</span>' : '') + '</p>' + flowBar(r.status) +
     '<p class="mute">' + esc(t('reported_by')) + ': <b>' + esc(r.author_name) + '</b>' + (r.agency ? ' · ' + esc(t('agency')) + ': ' + esc(r.agency) : '') + '</p>' +
@@ -1714,7 +1775,7 @@ function moreHtml(){
       (s && can('set_norms') ? '<button class="btn grow" data-go="norms">' + esc(t('norms')) + '</button>' : '') +
       (s && isAdmin() ? '<button class="btn grow" data-go="admin">' + esc(t('admin')) + '</button>' : '') +
       (state.sites.length > 1 ? '<button class="btn grow" id="mSite">' + esc(t('choose_site')) + '</button>' : '') + '</div></div>' +
-    '<div class="card"><h2>' + esc(t('language')) + '</h2><div class="chips" id="mLang">' + LANGS.map(([k, n]) => '<button type="button" class="chip" data-l="' + k + '" aria-pressed="' + (k === lang) + '">' + n + '</button>').join('') + '</div><p class="hint">' + esc(t('machine_translated')) + '</p>' +
+    '<div class="card"><h2><label for="mLang">' + esc(t('language')) + '</label></h2><select id="mLang">' + LANGS.map(([k, n]) => '<option value="' + k + '"' + (k === lang ? ' selected' : '') + '>' + n + '</option>').join('') + '</select><p class="hint">' + esc(t('machine_translated')) + '</p>' +
       '<label class="row" style="align-items:center;gap:8px;margin-top:10px;min-height:44px"><input type="checkbox" id="mSun"' + (document.documentElement.classList.contains('sun') ? ' checked' : '') + '> ' + esc(t('sunlight_mode')) + '</label></div>' +
     reminderCardHtml() +
     '<div class="card"><h2>' + esc(t('change_password')) + '</h2><div class="row"><div class="grow"><label class="f" for="mPw">' + esc(t('new_password')) + '</label><input id="mPw" type="password" autocomplete="new-password" minlength="8"></div><button class="btn" id="mPwBtn">' + esc(t('save')) + '</button></div></div>' +
@@ -1722,7 +1783,7 @@ function moreHtml(){
 }
 function bindMore(root){
   const ms = $('#mSite', root); if(ms) ms.addEventListener('click', () => $('#siteBtn').click());
-  $('#mLang', root).addEventListener('click', (e) => { const b = e.target.closest('[data-l]'); if(b) setLang(b.dataset.l); });
+  $('#mLang', root).addEventListener('change', (e) => setLang(e.target.value));
   $('#mSun', root).addEventListener('change', (e) => { document.documentElement.classList.toggle('sun', e.target.checked); store.set('wf-sun', e.target.checked); $('#sunBtn').setAttribute('aria-pressed', e.target.checked); });
   $('#mPwBtn', root).addEventListener('click', async () => {
     const v = $('#mPw', root).value; if(v.length < 8){ toast(t('e_PASSWORD_8_CHARACTERS')); return; }
@@ -1730,6 +1791,11 @@ function bindMore(root){
   });
   $('#mOut', root).addEventListener('click', signOut);
   bindReminder(root);
+}
+function daysLabel(days){
+  if(days.length === 7) return t('every_day');
+  if(!days.length) return t('pick_days');
+  return [1, 2, 3, 4, 5, 6, 7].filter((d) => days.includes(d)).map(dayName).join(', ');
 }
 function reminderCardHtml(){
   const me = state.me; if(!me) return '';
@@ -1739,8 +1805,8 @@ function reminderCardHtml(){
   return '<div class="card" id="mRem"><h2>⏰ ' + esc(t('my_reminder')) + helpBtn('h_reminder') + '</h2>' +
     '<p class="mute" style="margin:-4px 0 10px">' + esc(t('my_reminder_sub')) + '</p>' +
     '<div class="row" style="align-items:flex-end"><div><label class="f" for="mRemT">' + esc(t('remind_time')) + '</label><input type="time" id="mRemT" value="' + esc(me.remind_at || '17:00') + '" style="min-width:130px"></div></div>' +
-    '<label class="f" style="margin-top:10px">' + esc(t('remind_days')) + '</label><div class="chips" id="mRemD">' +
-      [1, 2, 3, 4, 5, 6, 7].map((d) => '<button type="button" class="chip" data-d="' + d + '" aria-pressed="' + days.includes(d) + '">' + esc(dayName(d)) + '</button>').join('') + '</div>' +
+    '<label class="f" style="margin-top:10px">' + esc(t('remind_days')) + '</label><details class="dd" id="mRemDD"><summary id="mRemSum">' + esc(daysLabel(days)) + '</summary><div class="dd-menu" id="mRemD">' +
+      [1, 2, 3, 4, 5, 6, 7].map((d) => '<label class="dd-opt"><input type="checkbox" data-d="' + d + '"' + (days.includes(d) ? ' checked' : '') + '> ' + esc(dayName(d)) + '</label>').join('') + '</div></details>' +
     '<div class="row" style="margin-top:12px"><button class="btn p grow" id="mRemSave">' + esc(on ? t('save') : t('remind_on')) + '</button>' +
       (on ? '<button class="btn grow" id="mRemOff">' + esc(t('remind_off')) + '</button>' : '') + '</div>' +
     (on ? '<p class="hint">' + esc(t('remind_set', { time: me.remind_at, days: days.map(dayName).join(', ') })) + '</p>' +
@@ -1753,9 +1819,12 @@ function reminderCardHtml(){
 }
 function bindReminder(root){
   const box = $('#mRem', root); if(!box) return;
-  $('#mRemD', box).addEventListener('click', (e) => { const b = e.target.closest('[data-d]'); if(b) b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true'); });
+  const picked = () => $$('#mRemD [data-d]', box).filter((b) => b.checked).map((b) => +b.dataset.d);
+  $('#mRemD', box).addEventListener('change', () => { $('#mRemSum', box).textContent = daysLabel(picked()); });
+  // Close the day list when tapping anywhere else.
+  document.addEventListener('click', function shut(e){ const dd = $('#mRemDD'); if(!dd){ document.removeEventListener('click', shut); return; } if(dd.open && !dd.contains(e.target)) dd.open = false; });
   const save = async (time) => {
-    const days = $$('#mRemD [data-d]', box).filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => +b.dataset.d);
+    const days = picked();
     try{
       const r = await rpc('set_my_reminder', { p_time: time, p_days: days });
       state.me.remind_at = r.remind_at; if(r.remind_days && r.remind_days.length) state.me.remind_days = r.remind_days;
@@ -2077,7 +2146,36 @@ async function adminBin(el){
 }
 
 /* ================================================================= start */
-if('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+/* Updates (build 3.2): every installed copy picks up a new deploy by itself.
+   The app asks for a new version when it opens, when it is brought back to the screen and every 30 minutes.
+   When one arrives it reloads at once, unless someone is typing a report or has a window open:
+   then a bar offers "Update now" (the report draft is kept either way). */
+if('serviceWorker' in navigator && location.protocol === 'https:'){
+  const hadController = !!navigator.serviceWorker.controller; let reloading = false;
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
+    const check = () => reg.update().catch(() => {});
+    document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible') check(); });
+    setInterval(check, 30 * 60 * 1000);
+  }).catch(() => {});
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if(!hadController || reloading) return;
+    const busy = state.view === 'new' || document.querySelector('#modals .modal');
+    if(!busy){ reloading = true; location.reload(); return; }
+    if($('#updBar')) return;
+    const bar = document.createElement('div'); bar.id = 'updBar'; bar.className = 'updbar';
+    bar.innerHTML = '<span>✨ ' + esc(t('update_ready')) + '</span><button class="btn s p" type="button">' + esc(t('update_now')) + '</button>';
+    bar.querySelector('button').addEventListener('click', () => { reloading = true; location.reload(); });
+    document.body.appendChild(bar);
+  });
+}
+// A Netlify address with a long code in front (abc123…--name.netlify.app) is one fixed deploy that never changes.
+(function(){
+  const m = /^[0-9a-f]{24}--(.+\.netlify\.app)$/.exec(location.hostname); if(!m) return;
+  const url = 'https://' + m[1] + '/';
+  const bar = document.createElement('div'); bar.className = 'frozenbar'; bar.setAttribute('role', 'alert');
+  bar.innerHTML = '⚠️ ' + esc(t('frozen_copy')) + ' <a href="' + esc(url) + '">' + esc(m[1]) + '</a>';
+  document.body.insertBefore(bar, document.body.firstChild);
+})();
 (async () => {
   applyLang();
   if(await qrSignInFromLink()) return;
