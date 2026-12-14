@@ -36,7 +36,8 @@ const MIME = { '.html': 'text/html', '.js': 'application/javascript', '.json': '
 
   const browser = await chromium.launch();
   const errors = [];
-  async function newPage(){
+  const state_is_reg = (v) => v === 'reg';
+async function newPage(){
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, hasTouch: true, baseURL: 'http://app.test/' });
     await ctx.route('**/*', async (route) => {
       const u = new URL(route.request().url());
@@ -79,7 +80,20 @@ const MIME = { '.html': 'text/html', '.js': 'application/javascript', '.json': '
     const navLabels = await page.$$eval('nav button > span:last-child', (els) => els.map((e) => e.textContent));
     ok('manager sees Dashboard, New report, Reports, More (no Executive by default)', navLabels.join('|') === 'Dashboard|New report|Reports|More', navLabels.join('|'));
     await shot(page, '01-dashboard-empty');
+    ok('the company logo shows in the header', (await page.$eval('#hLogo', (i) => i.getAttribute('src'))) === 'logo.png');
     await page.click('nav [data-v=more]'); await page.click('[data-go=admin]');
+    await page.waitForSelector('#ssSave');
+    ok('admin opens on Site settings', (await text(page, '#aBody')).includes('Logo and project details'));
+    await page.fill('#ssProj', 'Al Hamra Waterfront Towers'); await page.fill('#ssCode', '18039'); await page.fill('#ssClient', 'Al Hamra Real Estate');
+    await page.click('#aBody details.sg:nth-of-type(2) summary'); await page.fill('#ssPrefix', 'AWF');
+    ok('the report number example follows the prefix', (await text(page, '#ssPrefixEg')).includes('AWF-TA-0001'));
+    await page.fill('#ssPrefix', '');
+    await page.click('#aBody details.sg:nth-of-type(3) summary'); await page.check('#ssPhotos'); await page.uncheck('#ssPhotos');
+    await shot(page, '02a-site-settings');
+    await page.click('#ssSave');
+    await page.waitForFunction(() => document.querySelector('#toast').textContent === 'Saved');
+    ok('site settings are saved', (await A("select project_code from public.sites where code = 'WF'"))[0].project_code === '18039');
+    await page.click('#aTabs [data-tab=people]');
     await page.waitForSelector('#pAdd');
     ok('admin sees the people list', (await page.$$('#aBody tbody tr')).length === 5);
     await page.click('#pAdd');
@@ -106,7 +120,7 @@ const MIME = { '.html': 'text/html', '.js': 'application/javascript', '.json': '
     await signIn(page, 'F100');
     await page.waitForSelector('nav');
     await page.click('nav [data-v=new]'); await page.waitForSelector('#eTrades');
-    ok('a foreman with one location has it chosen already', await page.$eval('#eLoc .chip', (b) => b.getAttribute('aria-pressed')) === 'true');
+    ok('a foreman with one location has it chosen already, in a dropdown', await page.$eval('#eLoc', (b) => b.tagName === 'SELECT' && b.value !== ''));
     await page.fill('#eFloor', 'L14');
     await page.selectOption('#eAg', { label: 'Al Noor Contracting' });
     const steps = await page.$$('#eTrades [data-trade]');
@@ -118,15 +132,32 @@ const MIME = { '.html': 'text/html', '.js': 'application/javascript', '.json': '
     await page.fill('#eWork [data-k=quantity]', '200'); await page.fill('#eWork [data-k=workers]', '16');
     ok('the bar adds up workers and man-hours', (await text(page, '#eSum')).includes('23') && (await text(page, '#eSum')).includes('184'), await text(page, '#eSum'));
     ok('an activity with no norm says Norm pending', (await text(page, '#eWork')).includes('Norm pending'));
+    // idle with "Other": a box to type the reason
+    await page.click('#eIdle button[data-d="1"]');
+    const other = (await A("select id from public.idle_reasons where key = 'other'"))[0].id;
+    ok('the reason box is hidden until Other is picked', await page.$eval('#eOtherWrap', (d) => d.hidden));
+    await page.selectOption('#eReason', other);
+    ok('picking Other opens a box to type the reason', !(await page.$eval('#eOtherWrap', (d) => d.hidden)));
+    await page.click('#eSubmit');
+    ok('Other with nothing typed is stopped', (await text(page, '#eErr')).includes('type the reason'));
+    await page.fill('#eOther', 'Waiting for the hoist');
+    // a PDF (a photographed or scanned paper report)
+    await page.setInputFiles('#eFileIn', { name: 'delivery note.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 test file') });
+    await page.waitForSelector('#eFiles .file');
+    ok('a PDF can be added to the report', (await text(page, '#eFiles')).includes('delivery note.pdf'));
     await shot(page, '03-new-report');
     await page.click('#eSubmit');
     await page.waitForSelector('#rBody tr[data-id]');
     ok('the report is sent and shows in the register', (await page.$$('#rBody tr[data-id]')).length === 1);
     ok('its status is Submitted', (await text(page, '#rBody')).includes('Submitted'));
+    ok('it has a report number', (await text(page, '#rBody')).includes('WF-TA-0001'));
+    ok('the PDF and the typed reason are saved', (await A("select count(*)::int n from public.report_photos where mime = 'application/pdf'"))[0].n === 1
+      && (await A("select idle_other from public.reports"))[0].idle_other === 'Waiting for the hoist');
     await shot(page, '04-register');
     // second report: Copy yesterday, and a duplicate warning
     await page.click('nav [data-v=new]'); await page.waitForSelector('#eCopy');
     await page.click('#eCopy'); await page.waitForFunction(() => document.querySelector('#eFloor').value === 'L14');
+    await page.selectOption('#eReason', '');
     ok('Copy yesterday fills location, floor and labour, and leaves quantities empty', await page.$eval('#eWork [data-k=quantity]', (i) => i.value) === '' && (await text(page, '#eSum')).includes('23'));
     await page.fill('#eWork [data-k=quantity]', '150');
     await page.click('#eSubmit');
@@ -158,7 +189,20 @@ const MIME = { '.html': 'text/html', '.js': 'application/javascript', '.json': '
 
     // ----------------------------------------------- engineer verifies, signed
     await signIn(page, 'e200');
-    await page.click('nav [data-v=reg]'); await page.click('#rQuick [data-q=todo]');
+    await page.waitForFunction(() => !document.querySelector('#bellDot').hidden);
+    ok('the engineer\'s bell shows the new reports', +(await text(page, '#bellDot')) >= 3, await text(page, '#bellDot'));
+    await page.click('#bellBtn'); await page.waitForSelector('.notes');
+    ok('the notification says who sent which report', (await text(page, '.notes')).includes('Foreman Anil sent report WF-TA-'));
+    await shot(page, '04a-notifications');
+    await page.click('.modal [data-close]');
+    await page.click('#dDaily'); await page.waitForSelector('.sumtbl');
+    ok('the daily summary lists the day\'s reports', (await text(page, '#dsBody')).includes('WF-TA-0001'));
+    await shot(page, '04b-daily-summary');
+    await page.click('.modal [data-close]');
+    await page.click('.kpis .kpi:nth-child(4)');
+    await page.waitForSelector('#rBody tr[data-id]');
+    ok('tapping the Reports tile opens those reports in the register', state_is_reg(await page.evaluate(() => document.querySelector('nav [aria-current=page]').dataset.v)));
+    await page.click('nav [data-v=reg]'); await page.selectOption('#rRange', 'week'); await page.selectOption('#rQuick', 'todo');
     await page.waitForFunction(() => document.querySelectorAll('#rBody tr[data-id]').length === 3);
     ok('the engineer sees three reports waiting on him', true);
     await page.click('#rBody tr[data-id]'); await page.waitForSelector('[data-act=verify]');
@@ -195,7 +239,8 @@ const MIME = { '.html': 'text/html', '.js': 'application/javascript', '.json': '
 
     // ----------------------------------------------- foreman fixes returned report
     await signIn(page, 'F100');
-    await page.click('nav [data-v=reg]'); await page.click('#rQuick [data-q=returned]');
+    ok('the foreman is told his report was returned', (await A("select count(*)::int n from public.notifications n join public.profiles p on p.id = n.user_id where p.login_id = 'f100' and n.kind = 'returned'"))[0].n === 1);
+    await page.click('nav [data-v=reg]'); await page.selectOption('#rQuick', 'returned');
     await page.waitForSelector('#rBody tr[data-id]'); await page.click('#rBody tr[data-id]');
     await page.click('[data-act=edit]'); await page.waitForSelector('#eSubmit');
     ok('the returned report opens with the engineer\'s comment', (await text(page, '#view')).includes('Quantity looks high'));
@@ -208,7 +253,7 @@ const MIME = { '.html': 'text/html', '.js': 'application/javascript', '.json': '
 
     // ------------------------------------------------------- manager approves
     await signIn(page, 'm300');
-    await page.click('nav [data-v=reg]'); await page.click('#rQuick [data-q=todo]');
+    await page.click('nav [data-v=reg]'); await page.selectOption('#rQuick', 'todo');
     await page.waitForFunction(() => document.querySelectorAll('#rBody tr[data-id]').length === 3);
     ok('the manager (who may verify and approve) sees all three waiting', true);
     await page.selectOption('#rStat', 'verified');
@@ -255,8 +300,11 @@ const MIME = { '.html': 'text/html', '.js': 'application/javascript', '.json': '
     await page.click('#sunBtn');
     ok('sunlight mode switches on', await page.evaluate(() => document.documentElement.classList.contains('sun')));
     await page.click('nav [data-v=new]'); await shot(page, '10-sunlight-new');
+    const t0 = Date.now(); await page.reload(); await page.waitForSelector('nav button');
+    ok('reopening the app opens straight from the copy on the phone', Date.now() - t0 < 3000 && !(await page.isVisible('#auth')), (Date.now() - t0) + ' ms');
+    await page.waitForTimeout(600);
     await ctx.close();
-  }catch(e){ fail++; console.log('FAIL the run stopped: ' + e.message.split('\n')[0]); }
+  }catch(e){ fail++; console.log('FAIL the run stopped: ' + e.message.split('\n').slice(0, 3).join(' ')); }
   ok('no script errors in the browser', errors.length === 0, errors.slice(0, 3).join(' | '));
   await browser.close(); await bridge.pool.end();
   console.log(pass + ' passed, ' + fail + ' failed'); process.exit(fail ? 1 : 0);

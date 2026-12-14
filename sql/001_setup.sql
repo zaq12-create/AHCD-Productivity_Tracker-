@@ -214,6 +214,79 @@ create table if not exists public.report_events (
 );
 create index if not exists report_events_report on public.report_events (report_id, at);
 
+-- ------------------------------------------------------- build 2: settings
+-- Company name and logo (one row): shown on the sign-in screen, so it is readable before sign-in
+-- through public.public_branding() only.
+create table if not exists public.app_settings (
+  id integer primary key default 1 check (id = 1),
+  company_name text not null default 'Al Hamra Construction & Development' check (length(company_name) between 2 and 80),
+  logo text check (logo is null or (logo ~ '^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$' and length(logo) <= 400000)),
+  updated_at timestamptz not null default now(),
+  updated_by_name text
+);
+insert into public.app_settings (id) values (1) on conflict do nothing;
+
+-- Site settings: branding, project details for printouts, working day and report rules.
+alter table public.sites add column if not exists logo text;
+alter table public.sites add column if not exists project_name text not null default '';
+alter table public.sites add column if not exists project_code text not null default '';
+alter table public.sites add column if not exists client text not null default '';
+alter table public.sites add column if not exists main_contractor text not null default '';
+alter table public.sites add column if not exists consultant text not null default '';
+alter table public.sites add column if not exists report_prefix text not null default '';
+alter table public.sites add column if not exists default_language text not null default 'en';
+alter table public.sites add column if not exists default_hours numeric(4,1) not null default 8;
+alter table public.sites add column if not exists cutoff_time time;          -- reports sent after this time on the report day are "late"
+alter table public.sites add column if not exists photos_required boolean not null default false;
+alter table public.sites add column if not exists idle_remark_pct integer;    -- remarks needed when idle is above this % of workers
+alter table public.sites add column if not exists settings_updated_at timestamptz;
+alter table public.sites add column if not exists settings_updated_by text;
+do $$ begin
+  alter table public.sites add constraint sites_settings_ok check (
+    (logo is null or (logo ~ '^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$' and length(logo) <= 400000))
+    and length(project_name) <= 120 and length(project_code) <= 30 and length(client) <= 120
+    and length(main_contractor) <= 120 and length(consultant) <= 120 and report_prefix ~ '^[A-Z0-9-]{0,12}$'
+    and default_language in ('en','hi','ur','ar') and default_hours between 1 and 16
+    and (idle_remark_pct is null or idle_remark_pct between 1 and 100));
+exception when duplicate_object then null; end $$;
+
+-- Report numbers (WF-TA-0001: prefix, location code, running number per location) and "late".
+alter table public.reports add column if not exists report_no integer;
+alter table public.reports add column if not exists report_code text;
+alter table public.reports add column if not exists late boolean not null default false;
+alter table public.reports add column if not exists idle_other text not null default '';   -- typed reason when "Other" is picked
+do $$ begin alter table public.reports add constraint reports_idle_other_len check (length(idle_other) <= 200);
+exception when duplicate_object then null; end $$;
+create unique index if not exists reports_location_no on public.reports (location_id, report_no);
+create index if not exists reports_code on public.reports (site_id, report_code);
+-- Number any reports made before build 2, oldest first.
+with n as (
+  select r.id, l.code loc_code, coalesce(nullif(s.report_prefix, ''), s.code) prefix,
+         coalesce((select max(x.report_no) from public.reports x where x.location_id = r.location_id), 0)
+           + row_number() over (partition by r.location_id order by r.created_at, r.id) no
+  from public.reports r join public.locations l on l.id = r.location_id join public.sites s on s.id = r.site_id
+  where r.report_no is null)
+update public.reports r set report_no = n.no, report_code = n.prefix || '-' || n.loc_code || '-' || lpad(n.no::text, 4, '0')
+from n where n.id = r.id;
+
+-- Attachments: photos and files (PDF, Word, Excel...) on a report.
+alter table public.report_photos add column if not exists file_name text not null default '';
+alter table public.report_photos add column if not exists mime text not null default 'image/jpeg';
+alter table public.report_photos add column if not exists size_bytes integer;
+
+-- In-app notifications (the bell): new reports for checkers, returned reports for writers.
+create table if not exists public.notifications (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  site_id uuid not null references public.sites (id) on delete cascade,
+  report_id uuid references public.reports (id) on delete cascade,
+  kind text not null check (kind in ('submitted','resubmitted','verified','returned','approved','reopened')),
+  report_code text, location text, actor_name text, comment text not null default '',
+  created_at timestamptz not null default now(),
+  read_at timestamptz
+);
+create index if not exists notifications_user on public.notifications (user_id, created_at desc);
+
 -- -------------------------------------------------------------- seed keys
 insert into public.permission_keys (key, label, sort_order) values
   ('submit',         'Submit a daily report', 1),
@@ -323,11 +396,11 @@ grant execute on all functions in schema private to authenticated;
 do $$ declare t text; begin
   foreach t in array array['sites','profiles','site_members','locations','user_locations','permission_keys',
     'role_permissions','user_permissions','trades','idle_reasons','activities','agencies','activity_norms',
-    'reports','report_labour','report_work','report_photos','report_events'] loop
+    'reports','report_labour','report_work','report_photos','report_events','app_settings','notifications'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on public.%I from anon, authenticated', t);
     execute format('grant select on public.%I to authenticated', t);
-    execute format('grant all on public.%I to service_role', t);   -- for the admin-users Edge Function only
+    execute format('grant all on public.%I to service_role', t);
   end loop;
 end $$;
 
@@ -372,6 +445,10 @@ drop policy if exists sel on public.report_photos;
 create policy sel on public.report_photos for select to authenticated using (private.can_see_report(report_id));
 drop policy if exists sel on public.report_events;
 create policy sel on public.report_events for select to authenticated using (private.can_see_report(report_id));
+drop policy if exists sel on public.notifications;
+create policy sel on public.notifications for select to authenticated using (user_id = (select auth.uid()));
+drop policy if exists sel on public.app_settings;
+create policy sel on public.app_settings for select to authenticated using (true);
 
 -- ======================================================= app functions
 -- Every function checks the signed-in person itself. They return JSON so a
@@ -423,7 +500,8 @@ begin
   where s.active and (v_me.is_main_admin or exists (select 1 from public.site_members m where m.site_id = s.id and m.user_id = v_me.id));
   return jsonb_build_object('me', jsonb_build_object('id', v_me.id, 'full_name', v_me.full_name, 'login_id', v_me.login_id,
       'role', v_me.role, 'is_main_admin', v_me.is_main_admin, 'language', v_me.language),
-    'sites', v_sites, 'server_date', (now() at time zone 'Asia/Dubai')::date);
+    'sites', v_sites, 'server_date', (now() at time zone 'Asia/Dubai')::date,
+    'company', public.public_branding());
 end $$;
 
 -- Lists for one site: my locations, trades, activities with current norm, agencies, idle reasons.
@@ -449,6 +527,7 @@ begin
                from public.activities a where a.active and (a.site_id is null or a.site_id = p_site)),
     'agencies', (select coalesce(jsonb_agg(jsonb_build_object('id', g.id, 'name', g.name) order by g.name), '[]')
                from public.agencies g where g.site_id = p_site and g.active),
+    'settings', (select private.site_settings(s) from public.sites s where s.id = p_site),
     'language', v_lang);
 end $$;
 
@@ -475,7 +554,7 @@ returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   v_me public.profiles; v_loc public.locations; v_old public.reports; v_id uuid;
   v_workers integer; v_work_workers integer; v_action text; v_today date := (now() at time zone 'Asia/Dubai')::date;
-  v_date date := (p ->> 'report_date')::date;
+  v_date date := (p ->> 'report_date')::date; v_site public.sites; v_no integer;
 begin
   select * into v_me from public.profiles where id = (select auth.uid()) and active;
   if v_me.id is null then raise exception 'INACTIVE'; end if;
@@ -492,20 +571,40 @@ begin
   select coalesce(sum((x ->> 'workers')::integer), 0) into v_work_workers from jsonb_array_elements(coalesce(p -> 'work', '[]')) x;
   if v_work_workers > v_workers then raise exception 'TOO_MANY_ON_WORK' using hint = 'More workers on activities than workers engaged.'; end if;
   if coalesce((p ->> 'idle_workers')::integer, 0) > v_workers then raise exception 'TOO_MANY_IDLE'; end if;
+  -- "Other" as the idle reason needs the reason typed in
+  if coalesce((p ->> 'idle_workers')::integer, 0) > 0 and length(trim(coalesce(p ->> 'idle_other', ''))) < 3
+     and exists (select 1 from public.idle_reasons where id = nullif(p ->> 'idle_reason_id', '')::uuid and key = 'other') then
+    raise exception 'IDLE_OTHER_NEEDED' using hint = 'You picked Other: type the reason.';
+  end if;
+  -- the site's own rules (Admin > Site settings)
+  select * into v_site from public.sites where id = v_loc.site_id;
+  if v_site.idle_remark_pct is not null and coalesce((p ->> 'idle_workers')::integer, 0) * 100.0 / v_workers > v_site.idle_remark_pct
+     and length(trim(coalesce(p ->> 'remarks', ''))) < 3 then
+    raise exception 'REMARKS_NEEDED_IDLE' using hint = 'Many workers were idle: say why in the remarks.';
+  end if;
+  if v_site.photos_required and coalesce((p ->> 'attachments')::integer, 0) < 1
+     and not exists (select 1 from public.reports r join public.report_photos ph on ph.report_id = r.id where r.client_id = (p ->> 'client_id')::uuid) then
+    raise exception 'PHOTO_NEEDED' using hint = 'Add at least one photo or file.';
+  end if;
 
   select * into v_old from public.reports where client_id = (p ->> 'client_id')::uuid;
   if v_old.id is null and p ? 'id' then select * into v_old from public.reports where id = (p ->> 'id')::uuid; end if;
 
   if v_old.id is null then
     if not private.can(v_loc.site_id, 'submit') then raise exception 'NOT_ALLOWED_SUBMIT'; end if;
+    perform pg_advisory_xact_lock(hashtext('wf-report-no:' || v_loc.id::text));   -- one running number per location
+    select coalesce(max(report_no), 0) + 1 into v_no from public.reports where location_id = v_loc.id;
     insert into public.reports (client_id, site_id, report_date, shift, location_id, floor, agency_id, author_id, author_name,
-      normal_hours, ot_hours, workers, idle_workers, idle_reason_id, remarks)
+      normal_hours, ot_hours, workers, idle_workers, idle_reason_id, remarks, report_no, report_code, late, idle_other)
     values ((p ->> 'client_id')::uuid, v_loc.site_id, v_date, p ->> 'shift', v_loc.id, left(trim(coalesce(p ->> 'floor', '')), 40),
       (select id from public.agencies where id = nullif(p ->> 'agency_id', '')::uuid and site_id = v_loc.site_id),
       v_me.id, v_me.full_name, coalesce((p ->> 'normal_hours')::numeric, 0), coalesce((p ->> 'ot_hours')::numeric, 0), v_workers,
       coalesce((p ->> 'idle_workers')::integer, 0),
       (select id from public.idle_reasons where id = nullif(p ->> 'idle_reason_id', '')::uuid),
-      left(coalesce(p ->> 'remarks', ''), 1000))
+      left(coalesce(p ->> 'remarks', ''), 1000),
+      v_no, coalesce(nullif(v_site.report_prefix, ''), v_site.code) || '-' || v_loc.code || '-' || lpad(v_no::text, 4, '0'),
+      v_site.cutoff_time is not null and (now() at time zone 'Asia/Dubai') > (v_date + v_site.cutoff_time),
+      left(trim(coalesce(p ->> 'idle_other', '')), 200))
     returning id into v_id;
     v_action := 'submit';
   else
@@ -522,7 +621,7 @@ begin
       normal_hours = coalesce((p ->> 'normal_hours')::numeric, 0), ot_hours = coalesce((p ->> 'ot_hours')::numeric, 0),
       workers = v_workers, idle_workers = coalesce((p ->> 'idle_workers')::integer, 0),
       idle_reason_id = (select id from public.idle_reasons where id = nullif(p ->> 'idle_reason_id', '')::uuid),
-      remarks = left(coalesce(p ->> 'remarks', ''), 1000),
+      remarks = left(coalesce(p ->> 'remarks', ''), 1000), idle_other = left(trim(coalesce(p ->> 'idle_other', '')), 200),
       status = 'submitted', updated_at = now()
     where id = v_old.id;
     v_id := v_old.id;
@@ -548,7 +647,11 @@ begin
   end if;
   insert into public.report_events (report_id, action, actor_id, actor_name, actor_role, comment)
   values (v_id, v_action, v_me.id, v_me.full_name, v_me.role, left(coalesce(p ->> 'note', ''), 1000));
-  return jsonb_build_object('id', v_id, 'status', 'submitted', 'action', v_action);
+  if v_action in ('submit', 'resubmit') then
+    perform private.notify_report(v_id, case when v_action = 'submit' then 'submitted' else 'resubmitted' end);
+  end if;
+  return jsonb_build_object('id', v_id, 'status', 'submitted', 'action', v_action,
+    'report_code', (select report_code from public.reports where id = v_id));
 end $$;
 
 -- Other reports for the same place, shift and day (a warning on the phone, never a block).
@@ -601,6 +704,8 @@ begin
   update public.reports set status = v_new, updated_at = now() where id = v_r.id;
   insert into public.report_events (report_id, action, actor_id, actor_name, actor_role, signature, comment)
   values (v_r.id, p_action, v_me.id, v_me.full_name, v_me.role, p_signature, p_comment);
+  perform private.notify_report(v_r.id, case p_action when 'verify' then 'verified' when 'approve' then 'approved'
+                                                       when 'return' then 'returned' else 'reopened' end, p_comment);
   return jsonb_build_object('id', v_r.id, 'status', v_new);
 end $$;
 
@@ -620,11 +725,16 @@ begin
       and (coalesce(f ->> 'status', '') = '' or r.status = f ->> 'status')
       and (coalesce(f ->> 'shift', '') = '' or r.shift = f ->> 'shift')
       and (coalesce(f ->> 'agency_id', '') = '' or r.agency_id = (f ->> 'agency_id')::uuid)
+      and (coalesce(f ->> 'trade_id', '') = '' or exists (select 1 from public.report_labour rl where rl.report_id = r.id and rl.trade_id = (f ->> 'trade_id')::uuid))
+      and (coalesce(f ->> 'activity_id', '') = '' or exists (select 1 from public.report_work w where w.report_id = r.id and w.activity_id = (f ->> 'activity_id')::uuid))
+      and (not coalesce((f ->> 'idle')::boolean, false) or r.idle_workers > 0)
+      and (coalesce(f ->> 'idle_reason_id', '') = '' or r.idle_reason_id = (f ->> 'idle_reason_id')::uuid)
       and (not coalesce((f ->> 'mine')::boolean, false) or r.author_id = (select auth.uid()))
       and (not coalesce((f ->> 'todo')::boolean, false) or (r.author_id <> (select auth.uid()) and (
              (r.status = 'submitted' and private.can(p_site, 'verify')) or (r.status = 'verified' and private.can(p_site, 'approve'))))
            or (r.author_id = (select auth.uid()) and r.status = 'returned'))
-      and (coalesce(f ->> 'q', '') = '' or r.floor ilike '%' || (f ->> 'q') || '%' or r.author_name ilike '%' || (f ->> 'q') || '%' or r.remarks ilike '%' || (f ->> 'q') || '%')
+      and (coalesce(f ->> 'q', '') = '' or r.floor ilike '%' || (f ->> 'q') || '%' or r.author_name ilike '%' || (f ->> 'q') || '%'
+           or r.remarks ilike '%' || (f ->> 'q') || '%' or r.report_code ilike '%' || (f ->> 'q') || '%')
     order by r.report_date desc, r.created_at desc) x;
   v_ids := coalesce(v_ids[p_offset + 1 : p_offset + least(p_limit, 200)], '{}');
   with w as (select report_id, sum(earned) e, sum(spent) s, count(*) filter (where rate is null) pending from private.work_lines(v_ids) group by report_id)
@@ -632,7 +742,8 @@ begin
       'id', r.id, 'report_date', r.report_date, 'shift', r.shift, 'location', l.name, 'location_id', l.id, 'floor', r.floor,
       'agency', g.name, 'author_name', r.author_name, 'author_id', r.author_id, 'workers', r.workers,
       'hours', r.normal_hours + r.ot_hours, 'manhours', r.workers * (r.normal_hours + r.ot_hours),
-      'idle', r.idle_workers, 'status', r.status, 'updated_at', r.updated_at,
+      'idle', r.idle_workers, 'status', r.status, 'updated_at', r.updated_at, 'report_code', r.report_code, 'late', r.late,
+      'files', (select count(*) from public.report_photos ph where ph.report_id = r.id),
       'eff', case when w.s > 0 then round(w.e / w.s, 4) end, 'norm_pending', coalesce(w.pending, 0))
       order by array_position(v_ids, r.id)), '[]')
   into v_rows
@@ -664,7 +775,7 @@ begin
     'events', (select coalesce(jsonb_agg(jsonb_build_object('action', e.action, 'name', e.actor_name, 'role', e.actor_role,
                 'signature', e.signature, 'comment', e.comment, 'at', e.at) order by e.at), '[]')
                from public.report_events e where e.report_id = v_r.id),
-    'photos', (select coalesce(jsonb_agg(jsonb_build_object('id', ph.id, 'path', ph.storage_path) order by ph.created_at), '[]')
+    'photos', (select coalesce(jsonb_agg(jsonb_build_object('id', ph.id, 'path', ph.storage_path, 'name', ph.file_name, 'mime', ph.mime, 'size', ph.size_bytes) order by ph.created_at), '[]')
                from public.report_photos ph where ph.report_id = v_r.id),
     'can', jsonb_build_object(
        'edit', v_r.author_id = v_me and (v_r.status = 'returned' or (v_r.status = 'submitted' and private.can(v_r.site_id, 'edit_own'))),
@@ -759,16 +870,16 @@ begin
         left join (select r.location_id, case when sum(w.spent) > 0 then round(sum(w.earned) / sum(w.spent), 4) end eff
                    from _wl w join public.reports r on r.id = w.report_id group by 1) y on y.location_id = l.id
         where l.id = any (v_locs)),
-    'by_trade', (select coalesce(jsonb_agg(jsonb_build_object('key', t.key, 'label', private.label(t.labels, t.key, v_lang), 'workers', s) order by s desc), '[]')
+    'by_trade', (select coalesce(jsonb_agg(jsonb_build_object('id', t.id, 'key', t.key, 'label', private.label(t.labels, t.key, v_lang), 'workers', s) order by s desc), '[]')
         from (select rl.trade_id, sum(rl.workers) s from public.report_labour rl where rl.report_id = any (v_reports)
               and (v_trade is null or rl.trade_id = v_trade) group by 1) z join public.trades t on t.id = z.trade_id),
-    'by_activity', (select coalesce(jsonb_agg(jsonb_build_object('key', a.key, 'label', private.label(a.labels, a.key, v_lang), 'unit', a.unit,
+    'by_activity', (select coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'key', a.key, 'label', private.label(a.labels, a.key, v_lang), 'unit', a.unit,
           'quantity', q, 'target', round(tg, 2), 'workers', wk, 'eff', case when tg > 0 then round(eff, 4) end, 'norm_pending', tg is null)
           order by (tg is null), eff nulls last), '[]')
         from (select w.activity_id, sum(w.quantity) q, sum(w.target) tg, sum(w.workers) wk,
                      case when sum(w.spent) > 0 then sum(w.earned) / sum(w.spent) end eff
               from _wl w group by 1) z join public.activities a on a.id = z.activity_id),
-    'idle', (select coalesce(jsonb_agg(jsonb_build_object('label', coalesce(private.label(i.labels, i.key, v_lang), '—'), 'workers', s) order by s desc), '[]')
+    'idle', (select coalesce(jsonb_agg(jsonb_build_object('id', i.id, 'label', coalesce(private.label(i.labels, i.key, v_lang), '—'), 'workers', s) order by s desc), '[]')
         from (select r.idle_reason_id, sum(r.idle_workers) s from public.reports r where r.id = any (v_reports) and r.idle_workers > 0 group by 1) z
         left join public.idle_reasons i on i.id = z.idle_reason_id),
     'by_agency', (select coalesce(jsonb_agg(jsonb_build_object('name', coalesce(g.name, '—'), 'workers', z.workers, 'eff', y.eff) order by y.eff desc nulls last), '[]')
@@ -802,22 +913,23 @@ begin
     and (not coalesce((f ->> 'approved_only')::boolean, false) or r.status = 'approved');
   if cardinality(v_ids) > 20000 then raise exception 'TOO_MANY_ROWS' using hint = 'Pick a shorter date range.'; end if;
   return jsonb_build_object(
-    'reports', (select coalesce(jsonb_agg(jsonb_build_object('Date', r.report_date, 'Shift', r.shift, 'Location', l.name, 'Floor / zone', r.floor,
+    'reports', (select coalesce(jsonb_agg(jsonb_build_object('Report no.', r.report_code, 'Date', r.report_date, 'Shift', r.shift, 'Location', l.name, 'Floor / zone', r.floor,
         'Agency', g.name, 'Written by', r.author_name, 'Workers', r.workers, 'Normal hours', r.normal_hours, 'OT hours', r.ot_hours,
         'Man-hours', r.workers * (r.normal_hours + r.ot_hours), 'Idle workers', r.idle_workers,
-        'Idle reason', private.label(i.labels, i.key, v_lang), 'Efficiency %', round(100 * e.eff, 1), 'Status', r.status, 'Remarks', r.remarks,
+        'Idle reason', concat_ws(': ', private.label(i.labels, i.key, v_lang), nullif(r.idle_other, '')), 'Efficiency %', round(100 * e.eff, 1), 'Status', r.status,
+        'Sent late', case when r.late then 'yes' else '' end, 'Remarks', r.remarks,
         'Report ID', r.id) order by r.report_date, l.sort_order), '[]')
       from public.reports r join public.locations l on l.id = r.location_id left join public.agencies g on g.id = r.agency_id
       left join public.idle_reasons i on i.id = r.idle_reason_id
       left join (select report_id, case when sum(spent) > 0 then sum(earned) / sum(spent) end eff from private.work_lines(v_ids) group by 1) e on e.report_id = r.id
       where r.id = any (v_ids)),
-    'work', (select coalesce(jsonb_agg(jsonb_build_object('Date', r.report_date, 'Shift', r.shift, 'Location', l.name, 'Floor / zone', r.floor,
+    'work', (select coalesce(jsonb_agg(jsonb_build_object('Report no.', r.report_code, 'Date', r.report_date, 'Shift', r.shift, 'Location', l.name, 'Floor / zone', r.floor,
         'Activity', private.label(a.labels, a.key, v_lang), 'Unit', a.unit, 'Quantity', w.quantity, 'Workers', w.workers, 'Hours', w.hours,
         'Norm per man-hour', w.rate, 'Target', round(w.target, 2), 'Efficiency %', case when w.target > 0 then round(100 * w.quantity / w.target, 1) end,
         'Status', r.status, 'Report ID', r.id) order by r.report_date, l.sort_order), '[]')
       from private.work_lines(v_ids) w join public.reports r on r.id = w.report_id join public.locations l on l.id = r.location_id
       join public.activities a on a.id = w.activity_id),
-    'labour', (select coalesce(jsonb_agg(jsonb_build_object('Date', r.report_date, 'Shift', r.shift, 'Location', l.name, 'Floor / zone', r.floor,
+    'labour', (select coalesce(jsonb_agg(jsonb_build_object('Report no.', r.report_code, 'Date', r.report_date, 'Shift', r.shift, 'Location', l.name, 'Floor / zone', r.floor,
         'Trade', private.label(t.labels, t.key, v_lang), 'Workers', rl.workers, 'Report ID', r.id) order by r.report_date, l.sort_order), '[]')
       from public.report_labour rl join public.reports r on r.id = rl.report_id join public.locations l on l.id = r.location_id
       join public.trades t on t.id = rl.trade_id where rl.report_id = any (v_ids)));
@@ -879,6 +991,8 @@ begin
     'activities', (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'key', key, 'labels', labels, 'unit', unit, 'main_trade_key', main_trade_key,
                    'reference_rate', reference_rate, 'active', active, 'shared', site_id is null) order by sort_order, key), '[]')
                from public.activities where site_id is null or site_id = p_site),
+    'settings', (select private.site_settings(s) from public.sites s where s.id = p_site),
+    'company', public.public_branding(),
     'is_main_admin', private.is_main_admin());
 end $$;
 
@@ -1041,17 +1155,34 @@ returns boolean language sql stable security definer set search_path = '' as $$
     select 1 from public.site_members m where m.user_id = p_user and private.is_site_admin(m.site_id))
 $$;
 
--- ------------------------------------------------------------------ photos
-create or replace function public.add_photo(p_report uuid, p_path text)
+-- ------------------------------------------------------------- attachments
+-- Photos and files on a report. The file goes to storage first (its own rules check the path),
+-- then this records it. Up to 10 per report, 15 MB each.
+create or replace function private.attachment_ext_ok(p_path text)
+returns boolean language sql immutable set search_path = '' as $$
+  select p_path ~ '\.(jpg|jpeg|png|webp|heic|pdf|doc|docx|xls|xlsx|csv|txt|ppt|pptx)$'
+$$;
+
+create or replace function public.add_attachment(p_report uuid, p_path text, p_name text default '', p_mime text default '', p_size integer default null)
 returns void language plpgsql security definer set search_path = '' as $$
 declare v_r public.reports;
 begin
   select * into v_r from public.reports where id = p_report;
   if v_r.id is null or v_r.author_id <> (select auth.uid()) or v_r.status not in ('submitted', 'returned') then raise exception 'NOT_ALLOWED_PHOTO'; end if;
-  if p_path !~ ('^' || v_r.site_id || '/' || v_r.id || '/[0-9a-f-]{36}\.jpg$') then raise exception 'BAD_PATH'; end if;
-  if (select count(*) from public.report_photos where report_id = p_report) >= 6 then raise exception 'TOO_MANY_PHOTOS'; end if;
-  insert into public.report_photos (report_id, storage_path, added_by) values (p_report, p_path, (select auth.uid())) on conflict do nothing;
+  if p_path !~ ('^' || v_r.site_id || '/' || v_r.id || '/[0-9a-f-]{36}\.[a-z]{3,4}$') or not private.attachment_ext_ok(p_path) then raise exception 'BAD_PATH'; end if;
+  if (select count(*) from public.report_photos where report_id = p_report) >= 10 then raise exception 'TOO_MANY_PHOTOS'; end if;
+  if p_size is not null and p_size > 15 * 1024 * 1024 then raise exception 'FILE_TOO_BIG'; end if;
+  insert into public.report_photos (report_id, storage_path, added_by, file_name, mime, size_bytes)
+  values (p_report, p_path, (select auth.uid()), left(coalesce(nullif(trim(p_name), ''), 'photo.jpg'), 120),
+          left(coalesce(nullif(p_mime, ''), 'image/jpeg'), 100), p_size)
+  on conflict do nothing;
 end $$;
+
+-- Build 1 phones still call this for photos.
+create or replace function public.add_photo(p_report uuid, p_path text)
+returns void language sql security definer set search_path = '' as $$
+  select public.add_attachment(p_report, p_path, 'photo.jpg', 'image/jpeg', null)
+$$;
 
 -- ------------------------------------------------ sign-in accounts (no Edge Function needed)
 -- Admins add people, reset passwords and switch people off from inside the app. These functions
@@ -1108,7 +1239,8 @@ begin
   v_email := private.login_to_email(p_login);
   v_login := case when v_email like '%@wf.local' then left(v_email, length(v_email) - 9) else v_email end;
   v_id := private.make_login(v_email, p_password, v_name);
-  insert into public.profiles (id, full_name, login_id, role) values (v_id, v_name, v_login, p_role);
+  insert into public.profiles (id, full_name, login_id, role, language)
+  values (v_id, v_name, v_login, p_role, (select default_language from public.sites where id = p_site));
   insert into public.site_members (site_id, user_id, is_admin) values (p_site, v_id, coalesce(p_is_admin, false));
   insert into public.user_locations (user_id, location_id)
     select v_id, l.id from public.locations l where l.site_id = p_site and l.id = any(coalesce(p_locations, '{}'));
@@ -1135,6 +1267,180 @@ begin
   update public.profiles set active = coalesce(p_active, false) where id = p_user;
 end $$;
 
+-- ------------------------------------------------------ notifications
+-- A tick for any person (not only the signed-in one): their own override first, then their role's.
+create or replace function private.user_can(p_user uuid, p_site uuid, p_perm text)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select coalesce(
+    (select allowed from public.user_permissions where site_id = p_site and user_id = p_user and perm = p_perm),
+    (select rp.allowed from public.role_permissions rp join public.profiles p on p.role = rp.role
+      where rp.site_id = p_site and p.id = p_user and rp.perm = p_perm),
+    false)
+$$;
+
+-- Tell the right people about a step on a report.
+--   submitted / resubmitted -> those who may verify it; verified -> those who may approve it;
+--   returned / approved / reopened -> the person who wrote it.
+create or replace function private.notify_report(p_report uuid, p_kind text, p_comment text default '')
+returns void language plpgsql security definer set search_path = '' as $$
+declare v_r public.reports; v_loc text; v_actor uuid := (select auth.uid()); v_actor_name text;
+begin
+  select * into v_r from public.reports where id = p_report;
+  select name into v_loc from public.locations where id = v_r.location_id;
+  select full_name into v_actor_name from public.profiles where id = v_actor;
+  insert into public.notifications (user_id, site_id, report_id, kind, report_code, location, actor_name, comment)
+  select u, v_r.site_id, v_r.id, p_kind, v_r.report_code, v_loc, v_actor_name, left(coalesce(p_comment, ''), 300)
+  from (
+    select m.user_id u from public.site_members m join public.profiles pr on pr.id = m.user_id and pr.active
+    where p_kind in ('submitted', 'resubmitted', 'verified') and m.site_id = v_r.site_id
+      and private.user_can(m.user_id, v_r.site_id, case when p_kind = 'verified' then 'approve' else 'verify' end)
+      and (m.is_admin or pr.is_main_admin or private.user_can(m.user_id, v_r.site_id, 'all_locations')
+           or exists (select 1 from public.user_locations ul where ul.user_id = m.user_id and ul.location_id = v_r.location_id))
+    union
+    select v_r.author_id where p_kind in ('returned', 'approved', 'reopened')
+  ) x
+  where u is distinct from v_actor;
+  -- keep the bell light: drop read notifications older than 60 days for these people
+  delete from public.notifications where read_at < now() - interval '60 days' and site_id = v_r.site_id;
+end $$;
+revoke execute on function private.notify_report(uuid, text, text), private.user_can(uuid, uuid, text) from public, anon, authenticated;
+
+create or replace function public.my_notifications(p_limit integer default 30)
+returns jsonb language sql stable security definer set search_path = '' as $$
+  select jsonb_build_object(
+    'unread', (select count(*) from public.notifications where user_id = (select auth.uid()) and read_at is null),
+    'items', (select coalesce(jsonb_agg(to_jsonb(n) - 'user_id' order by n.created_at desc), '[]') from (
+        select n.*, s.name site_name from public.notifications n join public.sites s on s.id = n.site_id
+        where n.user_id = (select auth.uid()) order by n.created_at desc limit least(greatest(p_limit, 1), 100)) n))
+$$;
+
+-- Mark some (or, with null, all) of my notifications read.
+create or replace function public.read_notifications(p_ids uuid[] default null)
+returns void language sql security definer set search_path = '' as $$
+  update public.notifications set read_at = now()
+  where user_id = (select auth.uid()) and read_at is null and (p_ids is null or id = any (p_ids))
+$$;
+
+-- ---------------------------------------------------- build 2: settings
+create or replace function private.site_settings(s public.sites)
+returns jsonb language sql stable set search_path = '' as $$
+  select jsonb_build_object('code', s.code, 'name', s.name, 'logo', s.logo, 'project_name', s.project_name, 'project_code', s.project_code,
+    'client', s.client, 'main_contractor', s.main_contractor, 'consultant', s.consultant,
+    'report_prefix', coalesce(nullif(s.report_prefix, ''), s.code), 'default_language', s.default_language,
+    'default_hours', s.default_hours, 'cutoff_time', to_char(s.cutoff_time, 'HH24:MI'), 'photos_required', s.photos_required,
+    'idle_remark_pct', s.idle_remark_pct, 'updated_at', s.settings_updated_at, 'updated_by', s.settings_updated_by)
+$$;
+
+-- Company name and logo, for the sign-in screen (works before sign-in).
+create or replace function public.public_branding()
+returns jsonb language sql stable security definer set search_path = '' as $$
+  select jsonb_build_object('name', company_name, 'logo', logo, 'updated_at', updated_at) from public.app_settings where id = 1
+$$;
+
+create or replace function private.clean_logo(p text)
+returns text language plpgsql immutable set search_path = '' as $$
+begin
+  if p is null or p = '' then return null; end if;
+  if p !~ '^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$' then raise exception 'BAD_LOGO'; end if;
+  if length(p) > 400000 then raise exception 'LOGO_TOO_BIG'; end if;
+  return p;
+end $$;
+
+-- Main admin: company name and logo. p: {name, logo (data URL, or "" to go back to the standard logo)}
+create or replace function public.admin_save_company(p jsonb)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if not private.is_main_admin() then raise exception 'MAIN_ADMIN_ONLY'; end if;
+  if length(trim(coalesce(p ->> 'name', ''))) < 2 then raise exception 'NAME_NEEDED'; end if;
+  update public.app_settings set company_name = left(trim(p ->> 'name'), 80),
+    logo = case when p ? 'logo' then private.clean_logo(p ->> 'logo') else logo end,
+    updated_at = now(), updated_by_name = (select full_name from public.profiles where id = (select auth.uid()))
+  where id = 1;
+end $$;
+
+-- Site admin: the site's settings. Only the keys sent are changed.
+create or replace function public.admin_save_site_settings(p_site uuid, p jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare v_s public.sites; v_cut text := nullif(trim(coalesce(p ->> 'cutoff_time', '')), '');
+begin
+  if not private.is_site_admin(p_site) then raise exception 'ADMINS_ONLY'; end if;
+  select * into v_s from public.sites where id = p_site;
+  if p ? 'name' and length(trim(p ->> 'name')) < 2 then raise exception 'NAME_NEEDED'; end if;
+  if p ? 'report_prefix' and upper(trim(p ->> 'report_prefix')) !~ '^[A-Z0-9-]{0,12}$' then raise exception 'BAD_PREFIX'; end if;
+  if p ? 'cutoff_time' and v_cut is not null and v_cut !~ '^([01][0-9]|2[0-3]):[0-5][0-9]$' then raise exception 'BAD_TIME'; end if;
+  update public.sites set
+    name = case when p ? 'name' then left(trim(p ->> 'name'), 80) else name end,
+    logo = case when p ? 'logo' then private.clean_logo(p ->> 'logo') else logo end,
+    project_name = case when p ? 'project_name' then left(trim(p ->> 'project_name'), 120) else project_name end,
+    project_code = case when p ? 'project_code' then left(trim(p ->> 'project_code'), 30) else project_code end,
+    client = case when p ? 'client' then left(trim(p ->> 'client'), 120) else client end,
+    main_contractor = case when p ? 'main_contractor' then left(trim(p ->> 'main_contractor'), 120) else main_contractor end,
+    consultant = case when p ? 'consultant' then left(trim(p ->> 'consultant'), 120) else consultant end,
+    report_prefix = case when p ? 'report_prefix' then upper(trim(p ->> 'report_prefix')) else report_prefix end,
+    default_language = case when p ->> 'default_language' in ('en','hi','ur','ar') then p ->> 'default_language' else default_language end,
+    default_hours = case when p ? 'default_hours' then (p ->> 'default_hours')::numeric else default_hours end,
+    cutoff_time = case when p ? 'cutoff_time' then v_cut::time else cutoff_time end,
+    photos_required = case when p ? 'photos_required' then (p ->> 'photos_required')::boolean else photos_required end,
+    idle_remark_pct = case when p ? 'idle_remark_pct' then nullif(p ->> 'idle_remark_pct', '')::integer else idle_remark_pct end,
+    settings_updated_at = now(), settings_updated_by = (select full_name from public.profiles where id = (select auth.uid()))
+  where id = p_site;
+  return (select private.site_settings(s) from public.sites s where s.id = p_site);
+exception when check_violation or invalid_text_representation or numeric_value_out_of_range then
+  raise exception 'BAD_SETTING' using hint = 'One of the values is not allowed. Check hours (1 to 16) and the idle % (1 to 100).';
+end $$;
+
+-- Locations (mine, or all with the executive tick) with no report on a day.
+create or replace function public.missing_reports(p_site uuid, p_date date)
+returns jsonb language sql stable security definer set search_path = '' as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', l.id, 'name', l.name, 'code', l.code) order by l.sort_order, l.code), '[]')
+  from public.locations l
+  where l.site_id = p_site and l.active and private.is_member(p_site)
+    and (l.id in (select private.my_locations(p_site)) or private.can(p_site, 'exec_dashboard'))
+    and not exists (select 1 from public.reports r where r.location_id = l.id and r.report_date = p_date)
+$$;
+
+-- One day on one site, for the printed daily summary.
+create or replace function public.daily_summary(p_site uuid, p_date date)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $$
+declare v_all boolean; v_locs uuid[]; v_ids uuid[]; v_lang text;
+begin
+  if not private.can(p_site, 'loc_dashboard') and not private.can(p_site, 'exec_dashboard') then raise exception 'NOT_ALLOWED_DASHBOARD'; end if;
+  v_all := private.can(p_site, 'exec_dashboard');
+  select language into v_lang from public.profiles where id = (select auth.uid());
+  select coalesce(array_agg(l.id), '{}') into v_locs from public.locations l
+  where l.site_id = p_site and l.active and (v_all or l.id in (select private.my_locations(p_site)));
+  select coalesce(array_agg(r.id), '{}') into v_ids from public.reports r
+  where r.site_id = p_site and r.report_date = p_date and r.location_id = any (v_locs) and private.can_see_report(r.id);
+  create temporary table if not exists _ds (report_id uuid, earned numeric, spent numeric, pending integer) on commit drop;
+  truncate _ds;
+  insert into _ds select report_id, sum(earned), sum(spent), count(*) filter (where rate is null)::integer from private.work_lines(v_ids) group by 1;
+  return jsonb_build_object(
+    'date', p_date, 'scope', case when v_all then 'site' else 'mine' end,
+    'totals', (select jsonb_build_object('reports', count(*), 'workers', coalesce(sum(r.workers), 0),
+        'manhours', coalesce(sum(r.workers * (r.normal_hours + r.ot_hours)), 0), 'idle', coalesce(sum(r.idle_workers), 0),
+        'eff', (select case when sum(spent) > 0 then round(sum(earned) / sum(spent), 4) end from _ds),
+        'approved', count(*) filter (where r.status = 'approved'), 'late', count(*) filter (where r.late))
+      from public.reports r where r.id = any (v_ids)),
+    'by_location', (select coalesce(jsonb_agg(jsonb_build_object('name', l.name, 'reports', coalesce(x.n, 0), 'workers', coalesce(x.w, 0),
+          'manhours', coalesce(x.mh, 0), 'idle', coalesce(x.idle, 0), 'eff', x.eff) order by l.sort_order, l.code), '[]')
+        from public.locations l left join (
+          select r.location_id, count(*) n, sum(r.workers) w, sum(r.workers * (r.normal_hours + r.ot_hours)) mh, sum(r.idle_workers) idle,
+                 case when sum(d.spent) > 0 then round(sum(d.earned) / sum(d.spent), 4) end eff
+          from public.reports r left join _ds d on d.report_id = r.id where r.id = any (v_ids) group by 1) x on x.location_id = l.id
+        where l.id = any (v_locs)),
+    'by_trade', (select coalesce(jsonb_agg(jsonb_build_object('label', private.label(t.labels, t.key, v_lang), 'workers', z.s) order by z.s desc), '[]')
+        from (select trade_id, sum(workers) s from public.report_labour where report_id = any (v_ids) group by 1) z join public.trades t on t.id = z.trade_id),
+    'reports', (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'code', r.report_code, 'location', l.name, 'floor', r.floor, 'shift', r.shift,
+          'author', r.author_name, 'workers', r.workers, 'manhours', r.workers * (r.normal_hours + r.ot_hours), 'idle', r.idle_workers,
+          'eff', case when d.spent > 0 then round(d.earned / d.spent, 4) end, 'status', r.status, 'late', r.late,
+          'idle_reason', concat_ws(': ', private.label(i.labels, i.key, v_lang), nullif(r.idle_other, '')), 'remarks', r.remarks)
+          order by l.sort_order, r.shift, r.floor), '[]')
+        from public.reports r join public.locations l on l.id = r.location_id left join _ds d on d.report_id = r.id
+        left join public.idle_reasons i on i.id = r.idle_reason_id where r.id = any (v_ids)),
+    'missing', (select coalesce(jsonb_agg(l.name order by l.sort_order, l.code), '[]') from public.locations l
+        where l.id = any (v_locs) and not exists (select 1 from public.reports r where r.location_id = l.id and r.report_date = p_date)));
+end $$;
+
 -- Grants: the app calls only these functions.
 revoke execute on all functions in schema public from public, anon;
 do $$ declare f text; begin
@@ -1146,17 +1452,22 @@ do $$ declare f text; begin
     'admin_set_user_perm(uuid,uuid,text,boolean)','admin_save_location(uuid,jsonb)','admin_save_agency(uuid,jsonb)',
     'admin_save_list_item(uuid,text,jsonb)','admin_create_site(text,text)','admin_rename_site(uuid,text,boolean)',
     'can_manage_user(uuid)','add_photo(uuid,text)','admin_create_person(uuid,text,text,text,text,boolean,uuid[])',
-    'admin_reset_password(uuid,text)','admin_set_active(uuid,boolean)'] loop
+    'admin_reset_password(uuid,text)','admin_set_active(uuid,boolean)','add_attachment(uuid,text,text,text,integer)',
+    'admin_save_site_settings(uuid,jsonb)','admin_save_company(jsonb)','missing_reports(uuid,date)','daily_summary(uuid,date)',
+    'my_notifications(integer)','read_notifications(uuid[])'] loop
     execute 'grant execute on function public.' || f || ' to authenticated';
   end loop;
 end $$;
+grant execute on function public.public_branding() to anon, authenticated;   -- the sign-in screen logo
 
 -- ------------------------------------------------------- photo storage
 insert into storage.buckets (id, name, public) values ('report-photos', 'report-photos', false) on conflict (id) do nothing;
+update storage.buckets set file_size_limit = 15 * 1024 * 1024 where id = 'report-photos';   -- 15 MB a file
 
 create or replace function private.report_from_path(p_name text)
 returns uuid language sql immutable set search_path = '' as $$
-  select case when p_name ~ '^[0-9a-f-]{36}/[0-9a-f-]{36}/[0-9a-f-]{36}\.jpg$' then split_part(p_name, '/', 2)::uuid end
+  select case when p_name ~ '^[0-9a-f-]{36}/[0-9a-f-]{36}/[0-9a-f-]{36}\.[a-z]{3,4}$' and private.attachment_ext_ok(p_name)
+              then split_part(p_name, '/', 2)::uuid end
 $$;
 grant execute on function private.report_from_path(text) to authenticated;
 
@@ -1258,7 +1569,7 @@ select check_name, case when ok then 'ok' else 'MISSING' end as result from (val
      'user_locations','permission_keys','role_permissions','user_permissions','trades','idle_reasons','activities','agencies',
      'activity_norms','reports','report_labour','report_work','report_photos','report_events')) = 18),
   ('row-level security on every table', not exists (select 1 from pg_tables where schemaname = 'public' and not rowsecurity
-     and tablename in ('sites','profiles','reports','report_events','role_permissions','user_permissions'))),
+     and tablename in ('sites','profiles','reports','report_events','role_permissions','user_permissions','app_settings'))),
   ('no direct writes for the app', not exists (select 1 from information_schema.role_table_grants where grantee in ('authenticated','anon')
      and table_schema = 'public' and privilege_type in ('INSERT','UPDATE','DELETE'))),
   ('ticks for every site', (select count(*) from public.role_permissions) = (select count(*) from public.sites) * 5 * (select count(*) from public.permission_keys)),

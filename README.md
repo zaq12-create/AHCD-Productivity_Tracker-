@@ -1,6 +1,6 @@
 # WF Labour & Productivity Tracker
 
-Build 1. A phone app for daily labour and productivity reports on construction sites. It runs on
+Build 2. A phone app for daily labour and productivity reports on construction sites. It runs on
 **Netlify** (the app) and **Supabase** (the database, sign-in and photos), the same way as the Site
 Observation Tracker, and installs on a phone from the browser. It has no build step and no other server.
 
@@ -22,6 +22,10 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
   shift and approved-only. Export to Excel and CSV, WhatsApp summary, print / PDF.
 - **Norms** set by management, with history. Until a norm is set the activity shows "Norm pending" and is left
   out of efficiency. After a few weeks the app suggests a norm from what was achieved on site.
+- **Build 2:** site settings (logo, project name and code, client, contractor, consultant), company logo on the
+  sign-in screen, report numbers (WF-TA-0001), "late" after a due time, photos and files (PDF, Word, Excel) on
+  reports, "Other" reason box, a notification bell, missing-report banner, printable daily summary, report rules,
+  dropdown filters, tap any tile or bar to open the matching reports, colour by efficiency, faster start.
 - English, Hindi, Urdu, Arabic (Urdu and Arabic right to left), sunlight mode.
 
 Efficiency = earned hours ÷ spent hours (earned = quantity ÷ norm; spent = workers on the line × hours),
@@ -65,11 +69,11 @@ Someone already on another site is added with **Add someone from another site**.
 
 ## Checks
 
-- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (65 checks).
-- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (38 checks).
+- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (97 checks).
+- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (54 checks).
 
 ## Status
 
-Build 1 is ready to try. It has been checked on a local copy of the database and in a phone-sized browser,
+Build 2 is ready to try. Run `sql/001_setup.sql` again to upgrade a Build 1 database (it is safe to re-run). It has been checked on a local copy of the database and in a phone-sized browser,
 not yet on a live Supabase project or on real phones. The productivity norms start empty, and Hindi, Urdu and
 Arabic need checking by site staff.

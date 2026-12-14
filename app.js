@@ -1,9 +1,9 @@
-/* WF Labour & Productivity Tracker, build 1.
+/* WF Labour & Productivity Tracker, build 2.
    One page, no framework, no build step (like the Site Observation Tracker).
    Every read and write goes through a database function (see sql/001_setup.sql),
    so the rules live in one place and each screen needs one request. */
 'use strict';
-const APP_BUILD = 1;
+const APP_BUILD = 2;
 const CFG = window.WF_CONFIG || {};
 const sb = window.supabase.createClient(CFG.url, CFG.anonKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'wf-auth' }
@@ -127,13 +127,18 @@ async function flushQueue(){
 window.addEventListener('online', () => { state.online = true; updateSync(); flushQueue(); });
 window.addEventListener('offline', () => { state.online = false; updateSync(); });
 
+// Photos (data URL strings) and files ({name, type, size, data}) go to storage, then onto the report.
 async function uploadPhotos(reportId, siteId, photos){
-  for(const dataUrl of photos){
+  for(const p of photos){
+    const isFile = typeof p !== 'string';
+    const dataUrl = isFile ? p.data : p;
     const blob = await (await fetch(dataUrl)).blob();
-    const path = siteId + '/' + reportId + '/' + uuid() + '.jpg';
-    const { error } = await sb.storage.from('report-photos').upload(path, blob, { contentType: 'image/jpeg', upsert: false });
+    const ext = isFile ? fileExt(p.name, p.type) : 'jpg';
+    const mime = isFile ? (p.type || blob.type || 'application/octet-stream') : 'image/jpeg';
+    const path = siteId + '/' + reportId + '/' + uuid() + '.' + ext;
+    const { error } = await sb.storage.from('report-photos').upload(path, blob, { contentType: mime, upsert: false });
     if(error) throw error;
-    await rpc('add_photo', { p_report: reportId, p_path: path });
+    await rpc('add_attachment', { p_report: reportId, p_path: path, p_name: isFile ? p.name : 'photo.jpg', p_mime: mime, p_size: blob.size });
   }
 }
 // Shrink a camera photo to at most 1280 px and JPEG, so it uploads on a weak signal.
@@ -158,6 +163,7 @@ function loginToEmail(v){
 }
 function showAuth(){
   $('#boot').hidden = true; $('#app').hidden = true; $('#nav').hidden = true; $('#auth').hidden = false;
+  applyBranding(); refreshBranding();
   $('#authLang').innerHTML = LANGS.map(([k, n]) => '<button type="button" class="chip" data-l="' + k + '" aria-pressed="' + (k === lang) + '">' + n + '</button>').join('');
   applyLang();
 }
@@ -190,6 +196,27 @@ async function signOut(){
 const CKEY = 'wf-cache-v1';
 async function start(fresh){
   let boot = null;
+  // Open at once from the copy saved on this phone, then refresh in the background.
+  const cached = store.get(CKEY, {});
+  if(!fresh && cached.boot && cached.site && cached.site[cached.boot.sites[0] ? (store.get('wf-site') || cached.boot.sites[0].id) : ''] && !startedFromCache){
+    startedFromCache = true;
+    showApp(cached.boot);
+    state.data = cached.site[state.siteId] || null;
+    state.view = (can('submit') && !can('loc_dashboard')) ? 'new' : 'dash';
+    render(); updateSync();
+    try{
+      const b = await rpc('app_bootstrap'); const c = store.get(CKEY, {}); c.boot = b; c.uid = b.me.id; store.set(CKEY, c);
+      showApp(b); if(b.company) refreshBranding(b.company);
+      const before = JSON.stringify(state.data);
+      await loadSite().catch(() => {});
+      if(JSON.stringify(state.data) !== before && ['dash', 'exec', 'reg', 'more'].includes(state.view) && !$('#modals').children.length) render();
+      else { renderNav(); applyBranding(); }
+      flushQueue(); startBell();
+    }catch(e){
+      if(/NO_PROFILE|INACTIVE|JWT|not signed/i.test(e.message || '')){ await sb.auth.signOut().catch(() => {}); showAuth(); $('#authErr').textContent = errText(e); }
+    }
+    return;
+  }
   try{
     boot = await rpc('app_bootstrap');
     const c = store.get(CKEY, {}); c.boot = boot; c.uid = boot.me.id; store.set(CKEY, c);
@@ -202,6 +229,14 @@ async function start(fresh){
       showAuth(); $('#authErr').textContent = errText(e); return;
     }
   }
+  showApp(boot, fresh);
+  if(boot.company) refreshBranding(boot.company);
+  await loadSite();
+  state.view = (can('submit') && !can('loc_dashboard')) ? 'new' : 'dash';
+  render(); updateSync(); flushQueue(); startBell();
+}
+let startedFromCache = false;
+function showApp(boot, fresh){
   state.me = boot.me; state.sites = boot.sites || []; state.serverDate = boot.server_date;
   if(boot.me.language && boot.me.language !== lang && fresh){ lang = boot.me.language; store.set('wf-lang', lang); }
   if(!state.sites.find((s) => s.id === state.siteId)) state.siteId = state.sites[0] ? state.sites[0].id : null;
@@ -210,9 +245,6 @@ async function start(fresh){
   applyLang();
   if(store.get('wf-sun')) document.documentElement.classList.add('sun');
   $('#sunBtn').setAttribute('aria-pressed', document.documentElement.classList.contains('sun'));
-  await loadSite();
-  state.view = (can('submit') && !can('loc_dashboard')) ? 'new' : 'dash';
-  render(); updateSync(); flushQueue();
 }
 async function loadSite(){
   if(!state.siteId){ state.data = null; return; }
@@ -239,6 +271,112 @@ $('#langBtn').addEventListener('click', () => {
     '<p class="hint">' + esc(t('machine_translated')) + '</p>',
     (box, close) => box.addEventListener('click', (e) => { const b = e.target.closest('[data-l]'); if(!b) return; close(); setLang(b.dataset.l); }));
 });
+
+/* ------------------------------------------------- branding (build 2) */
+// Company logo for the sign-in screen (readable before sign-in), site logo after.
+const BKEY = 'wf-brand';
+function companyLogo(){ const b = store.get(BKEY, {}); return b.logo || 'logo.png'; }
+function siteSettings(){ return (state.data && state.data.settings) || {}; }
+function applyBranding(){
+  const b = store.get(BKEY, {});
+  $('#authLogo').src = companyLogo();
+  $('#authCompany').textContent = b.name || '';
+  const logo = siteSettings().logo || companyLogo();
+  if($('#hLogo').getAttribute('src') !== logo) $('#hLogo').src = logo;
+}
+async function refreshBranding(fromBoot){
+  try{
+    const b = fromBoot || await rpc('public_branding');
+    if(b){ store.set(BKEY, { name: b.name, logo: b.logo || '' }); applyBranding(); }
+  }catch(e){ /* keep the copy on this phone */ }
+}
+// Header for printouts: logo, company and project details.
+function printHead(title, extra){
+  const st = siteSettings(), b = store.get(BKEY, {});
+  const lines = [st.project_name || (site() && site().name), st.project_code ? t('project_code') + ': ' + st.project_code : '',
+    st.client ? t('client') + ': ' + st.client : '', st.main_contractor ? t('main_contractor') + ': ' + st.main_contractor : '',
+    st.consultant ? t('consultant') + ': ' + st.consultant : ''].filter(Boolean);
+  return '<div class="printhead"><table><tr><td style="width:210px"><img src="' + esc(st.logo || companyLogo()) + '" alt=""></td>' +
+    '<td><div class="pt">' + esc(title) + '</div><div class="pd">' + lines.map(esc).join(' · ') + '</div>' + (extra ? '<div class="pd">' + extra + '</div>' : '') + '</td>' +
+    (st.logo && b.logo !== st.logo ? '<td style="width:150px;text-align:end"><img src="' + esc(companyLogo()) + '" alt="" style="max-height:40px"></td>' : '') +
+    '</tr></table></div>';
+}
+// Shrink an uploaded logo so it stays light (max 600 x 200, PNG keeps a clear background).
+function shrinkLogo(file){
+  return new Promise((res, rej) => {
+    const img = new Image(); const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const k = Math.min(1, 600 / img.width, 200 / img.height);
+      const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k));
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+      let d = c.toDataURL('image/png');
+      if(d.length > 380000){ const c2 = document.createElement('canvas'); c2.width = c.width; c2.height = c.height; const x = c2.getContext('2d');
+        x.fillStyle = '#fff'; x.fillRect(0, 0, c2.width, c2.height); x.drawImage(c, 0, 0); d = c2.toDataURL('image/jpeg', 0.85); }
+      res(d);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('BAD_LOGO')); };
+    img.src = url;
+  });
+}
+
+/* ---------------------------------------------- notifications (build 2) */
+let bellTimer = null, bellData = { unread: 0, items: [] };
+async function refreshBell(){
+  if(!state.me || !state.online) return;
+  try{ bellData = await rpc('my_notifications', { p_limit: 40 }); }catch(e){ return; }
+  const dot = $('#bellDot'); dot.hidden = !bellData.unread; dot.textContent = bellData.unread > 99 ? '99+' : bellData.unread;
+  $('#bellBtn').setAttribute('aria-label', t('notifications') + (bellData.unread ? ' (' + bellData.unread + ')' : ''));
+}
+function startBell(){
+  refreshBell();
+  clearInterval(bellTimer); bellTimer = setInterval(() => { if(document.visibilityState === 'visible') refreshBell(); }, 60000);
+}
+document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible') refreshBell(); });
+function noteText(n){
+  const who = n.actor_name || '', code = n.report_code || '', loc = n.location || '';
+  return t('n_' + n.kind, { who, code, loc });
+}
+$('#bellBtn').addEventListener('click', async () => {
+  await refreshBell();
+  const items = bellData.items || [];
+  openModal('<div class="mhead"><h2>' + esc(t('notifications')) + '</h2><button class="close" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
+    (items.length ? '<ul class="notes">' + items.map((n) => '<li><button type="button" data-n="' + n.id + '" data-r="' + (n.report_id || '') + '" data-s="' + n.site_id + '"' + (n.read_at ? '' : ' class="unread"') + '>' +
+        esc(noteText(n)) + (n.comment ? ': “' + esc(n.comment) + '”' : '') + '<small>' + esc(fmtDate(n.created_at)) + ' ' + esc(fmtTime(n.created_at)) + (state.sites.length > 1 ? ' · ' + esc(n.site_name) : '') + '</small></button></li>').join('') + '</ul>' +
+        (bellData.unread ? '<button class="btn block" id="nAll" style="margin-top:12px">' + esc(t('mark_all_read')) + '</button>' : '')
+      : '<p class="empty">' + esc(t('no_notifications')) + '</p>'),
+    (box, close) => {
+      box.addEventListener('click', async (e) => {
+        if(e.target.closest('#nAll')){ await rpc('read_notifications', { p_ids: null }).catch(() => {}); close(); refreshBell(); return; }
+        const b = e.target.closest('[data-n]'); if(!b) return;
+        rpc('read_notifications', { p_ids: [b.dataset.n] }).then(refreshBell, () => {});
+        close();
+        if(b.dataset.s !== state.siteId && state.sites.find((x) => x.id === b.dataset.s)){
+          state.siteId = b.dataset.s; store.set('wf-site', state.siteId); await loadSite().catch(() => {}); state.view = 'reg'; render();
+        }
+        if(b.dataset.r) openReport(b.dataset.r);
+      });
+    });
+});
+
+/* ------------------------------------------------ attachments (build 2) */
+const FILE_TYPES = '.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.ppt,.pptx,application/pdf,image/*';
+const MAX_FILES = 10, MAX_FILE_MB = 15;
+function fileExt(name, mime){
+  const m = /\.([a-z0-9]{2,4})$/i.exec(name || ''); let x = m ? m[1].toLowerCase() : '';
+  if(!x && mime === 'application/pdf') x = 'pdf';
+  if(x === 'jpeg') x = 'jpg';
+  return /^(jpg|png|webp|heic|pdf|doc|docx|xls|xlsx|csv|txt|ppt|pptx)$/.test(x) ? x : '';
+}
+function fileIcon(mime, name){
+  if(/^image\//.test(mime || '')) return '🖼';
+  if(/pdf/.test(mime || '') || /\.pdf$/i.test(name || '')) return '📄';
+  if(/sheet|excel|csv/.test(mime || '') || /\.(xlsx?|csv)$/i.test(name || '')) return '📊';
+  return '📎';
+}
+function fileSize(b){ if(!b) return ''; return b > 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB'; }
+function readAsDataUrl(file){
+  return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(new Error('file')); r.readAsDataURL(file); });
+}
 
 /* --------------------------------------------------------------- modals */
 function openModal(html, onOpen, opts = {}){
@@ -289,6 +427,7 @@ function render(){
   if(!state.me) return;
   const s = site();
   $('#siteBtn').textContent = s ? s.name + (state.sites.length > 1 ? ' ▾' : '') : t('no_site');
+  applyBranding();
   renderNav(); updateSync();
   const view = $('#view');
   if(!s || !state.data){ view.innerHTML = '<div class="card empty">' + esc(t('no_site_long')) + '</div>' + moreHtml(); bindMore(view); return; }
@@ -345,13 +484,15 @@ async function renderDashboard(mode){
   $('#view').innerHTML =
     '<h1 style="font-size:20px;margin:2px 0 10px">' + esc(mode === 'exec' ? t('exec_dashboard') : t('loc_dashboard')) + '</h1>' +
     '<div class="filters">' +
-      '<div class="chips scrollx" id="fRange">' + [['today', t('today')], ['yesterday', t('yesterday')], ['week', t('this_week')], ['month', t('this_month')], ['ptd', t('ptd')], ['custom', t('custom')]]
-        .map(([k, n]) => '<button type="button" class="chip" data-r="' + k + '" aria-pressed="' + (f.range === k) + '">' + esc(n) + '</button>').join('') + '</div>' +
+      '<div class="row">' +
+        '<div class="grow"><label class="f" for="fRange">' + esc(t('period')) + '</label><select id="fRange">' + [['today', t('today')], ['yesterday', t('yesterday')], ['week', t('this_week')], ['month', t('this_month')], ['ptd', t('ptd')], ['custom', t('custom')]]
+          .map(([k, n]) => '<option value="' + k + '"' + (f.range === k ? ' selected' : '') + '>' + esc(n) + '</option>').join('') + '</select></div>' +
+        (locs.length > 1 ? '<div class="grow"><label class="f" for="fLocs">' + esc(t('location')) + '</label><select id="fLocs"><option value="">' + esc(t('all_locations')) + '</option>' +
+          locs.map((l) => '<option value="' + l.id + '"' + (f.locations[0] === l.id ? ' selected' : '') + '>' + esc(l.name) + '</option>').join('') + '</select></div>' : '') +
+      '</div>' +
       '<div class="row" id="fCustom" style="margin-top:8px"' + (f.range === 'custom' ? '' : ' hidden') + '>' +
         '<div class="grow"><label class="f" for="fFrom">' + esc(t('from')) + '</label><input type="date" id="fFrom" value="' + esc(f.from || todayStr()) + '"></div>' +
         '<div class="grow"><label class="f" for="fTo">' + esc(t('to')) + '</label><input type="date" id="fTo" value="' + esc(f.to || todayStr()) + '"></div></div>' +
-      (locs.length > 1 ? '<div class="chips scrollx" id="fLocs" style="margin-top:8px"><button type="button" class="chip" data-loc="" aria-pressed="' + (!f.locations.length) + '">' + esc(t('all_locations')) + '</button>' +
-        locs.map((l) => '<button type="button" class="chip" data-loc="' + l.id + '" aria-pressed="' + f.locations.includes(l.id) + '">' + esc(l.name) + '</button>').join('') + '</div>' : '') +
       '<details class="more"' + (f.trade_id || f.activity_id || f.agency_id || f.shift || f.approved_only ? ' open' : '') + '><summary>' + esc(t('more_filters')) + '</summary><div class="row" style="margin:4px 0 6px">' +
         '<div class="grow"><label class="f" for="fTrade">' + esc(t('trade')) + '</label><select id="fTrade">' + opt(d.trades, f.trade_id, (x) => L(x.labels, x.key)) + '</select></div>' +
         '<div class="grow"><label class="f" for="fAct">' + esc(t('activity')) + '</label><select id="fAct">' + opt(d.activities, f.activity_id, (x) => L(x.labels, x.key)) + '</select></div>' +
@@ -359,15 +500,14 @@ async function renderDashboard(mode){
         '<div class="grow"><label class="f" for="fShift">' + esc(t('shift')) + '</label><select id="fShift"><option value="">' + esc(t('all')) + '</option><option value="day"' + (f.shift === 'day' ? ' selected' : '') + '>' + esc(t('day')) + '</option><option value="night"' + (f.shift === 'night' ? ' selected' : '') + '>' + esc(t('night')) + '</option></select></div>' +
         '<label class="row" style="align-items:center;gap:8px;min-height:44px"><input type="checkbox" id="fAppr"' + (f.approved_only ? ' checked' : '') + '> ' + esc(t('approved_only')) + '</label>' +
       '</div></details>' +
-    '</div><div id="dashBody"><p class="empty">' + esc(t('loading')) + '</p></div>';
+    '</div><div id="dashBody">' + skeleton() + '</div>';
 
   const reload = () => renderDashboard(mode);
-  $('#fRange').addEventListener('click', (e) => { const b = e.target.closest('[data-r]'); if(!b) return; f.range = b.dataset.r; if(f.range === 'custom' && !f.from){ f.from = addDays(todayStr(), -6); f.to = todayStr(); } reload(); });
+  $('#fRange').addEventListener('change', (e) => { f.range = e.target.value; if(f.range === 'custom' && !f.from){ f.from = addDays(todayStr(), -6); f.to = todayStr(); } reload(); });
   const fc = $('#fCustom');
   fc.addEventListener('change', () => { f.from = $('#fFrom').value; f.to = $('#fTo').value; if(f.from && f.to && f.from <= f.to) reload(); });
   const fl = $('#fLocs');
-  if(fl) fl.addEventListener('click', (e) => { const b = e.target.closest('[data-loc]'); if(!b) return; const id = b.dataset.loc;
-    if(!id) f.locations = []; else f.locations = f.locations.includes(id) ? f.locations.filter((x) => x !== id) : f.locations.concat(id); reload(); });
+  if(fl) fl.addEventListener('change', (e) => { f.locations = e.target.value ? [e.target.value] : []; reload(); });
   [['fTrade', 'trade_id'], ['fAct', 'activity_id'], ['fAg', 'agency_id'], ['fShift', 'shift']].forEach(([id, k]) => $('#' + id).addEventListener('change', (e) => { f[k] = e.target.value || null; reload(); }));
   $('#fAppr').addEventListener('change', (e) => { f.approved_only = e.target.checked; reload(); });
 
@@ -383,10 +523,10 @@ async function renderDashboard(mode){
   bindDashActions(r, filt, mode);
 }
 
-function barsHtml(rows, valKey, labelKey, alt, right){
+function barsHtml(rows, valKey, labelKey, alt, right, tap){
   const max = Math.max(1, ...rows.map((x) => +x[valKey] || 0));
   if(!rows.length) return '<p class="mute">' + esc(t('no_data')) + '</p>';
-  return '<div class="bars">' + rows.map((x) => '<div class="bar' + (alt ? ' alt' : '') + '"><span>' + esc(x[labelKey]) + '</span><div class="trk"><i style="width:' + (100 * (+x[valKey] || 0) / max).toFixed(1) + '%"></i></div><em class="num">' + (right ? right(x) : num(x[valKey])) + '</em></div>').join('') + '</div>';
+  return '<div class="bars">' + rows.map((x) => '<div class="bar' + (alt ? ' alt' : '') + (tap && tap(x) ? ' tap' : '') + '"' + (tap && tap(x) ? tapAttr(tap(x), x[labelKey]) : '') + '><span>' + esc(x[labelKey]) + '</span><div class="trk"><i class="' + (x.eff !== undefined ? 'c-' + effClass(x.eff) : '') + '" style="width:' + (100 * (+x[valKey] || 0) / max).toFixed(1) + '%"></i></div><em class="num">' + (right ? right(x) : num(x[valKey])) + '</em></div>').join('') + '</div>';
 }
 function trendSvg(points){
   const pts = points.filter((p) => p.eff != null);
@@ -410,33 +550,37 @@ function dashboardHtml(r, filt, mode){
   const oneDay = filt.from === filt.to;
   const idlePct = k.workers ? k.idle / k.workers : null;
   const rangeTxt = oneDay ? fmtDate(filt.from) : fmtDate(filt.from) + ' – ' + fmtDate(filt.to);
-  let h = '<p class="mute" style="margin:0 0 8px">' + esc(rangeTxt) + (filt.approved_only ? ' · ' + esc(t('approved_only')) : '') + '</p>';
+  let h = printHead(mode === 'exec' ? t('exec_dashboard') : t('loc_dashboard'), esc(rangeTxt)) +
+    '<div id="dMissing"></div><p class="mute" style="margin:0 0 8px">' + esc(rangeTxt) + (filt.approved_only ? ' · ' + esc(t('approved_only')) : '') + '</p>';
+  const loc1 = (filt.locations || [])[0] || '';
+  const reg = (extra) => ({ reg: Object.assign({ from: filt.from, to: filt.to, location: loc1 }, extra || {}) });
   h += '<div class="kpis">' +
-    '<div class="kpi hero"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b><small>' + (k.pending_lines ? esc(t('lines_norm_pending', { n: k.pending_lines })) : esc(t('earned_over_spent'))) + '</small></div>' +
-    '<div class="kpi"><span>' + esc(oneDay ? t('k_labour') : t('k_labour_days')) + '</span><b class="num">' + num(k.workers) + '</b></div>' +
-    '<div class="kpi"><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(k.manhours) + '</b></div>' +
-    '<div class="kpi"><span>' + esc(t('k_reports')) + '</span><b class="num">' + num(k.location_days) + ' / ' + num(k.expected) + '</b><small>' + esc(t('reports_count', { n: num(k.reports) })) + '</small></div>' +
-    '<div class="kpi"><span>' + esc(t('k_idle')) + '</span><b class="num">' + (idlePct == null ? '–' : Math.round(idlePct * 100) + '%') + '</b><small>' + esc(t('idle_workers_n', { n: num(k.idle) })) + '</small></div>' +
+    '<div class="kpi hero tap lv-' + effClass(k.eff) + '"' + tapAttr({ scroll: 'dActs' }, t('k_eff')) + '><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b><small>' + (k.pending_lines ? esc(t('lines_norm_pending', { n: k.pending_lines })) : esc(t('earned_over_spent'))) + '</small></div>' +
+    '<div class="kpi tap"' + tapAttr(reg(), t('k_labour')) + '><span>' + esc(oneDay ? t('k_labour') : t('k_labour_days')) + '</span><b class="num">' + num(k.workers) + '</b></div>' +
+    '<div class="kpi tap"' + tapAttr(reg(), t('k_manhours')) + '><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(k.manhours) + '</b></div>' +
+    '<div class="kpi tap"' + tapAttr(reg(), t('k_reports')) + '><span>' + esc(t('k_reports')) + '</span><b class="num">' + num(k.location_days) + ' / ' + num(k.expected) + '</b><small>' + esc(t('reports_count', { n: num(k.reports) })) + '</small></div>' +
+    '<div class="kpi tap"' + tapAttr(reg({ extra: { idle: true }, extraLabel: t('with_idle') }), t('k_idle')) + '><span>' + esc(t('k_idle')) + '</span><b class="num">' + (idlePct == null ? '–' : Math.round(idlePct * 100) + '%') + '</b><small>' + esc(t('idle_workers_n', { n: num(k.idle) })) + '</small></div>' +
   '</div>';
+  h += '<p class="legend"><span class="sw c-b-good"></span>' + esc(t('lg_good')) + ' <span class="sw c-b-warn"></span>' + esc(t('lg_warn')) + ' <span class="sw c-b-bad"></span>' + esc(t('lg_bad')) + ' <span class="sw c-b-none"></span>' + esc(t('norm_pending')) + '</p>';
   if(!oneDay) h += '<div class="card"><h2>' + esc(t('eff_trend')) + ' <small>' + esc(k.weekly ? t('by_week') : t('by_day')) + '</small></h2>' + trendSvg(r.trend || []) + '</div>';
   if(r.missing && r.missing.length) h += '<div class="card" style="border-color:var(--amber)"><h2>' + esc(t('missing_reports')) + ' <small>' + esc(fmtDate(r.missing_day)) + '</small></h2><div class="chips">' + r.missing.map((m) => '<span class="badge b-warn" style="font-size:14px">' + esc(m.name) + '</span>').join('') + '</div></div>';
   if(mode === 'exec'){
     h += '<div class="card"><h2>' + esc(t('location_comparison')) + '</h2><div class="scroll"><table><thead><tr><th>' + esc(t('location')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th class="n">' + esc(t('reports')) + '</th><th class="n">' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
-      (r.by_location || []).map((l) => '<tr><td>' + esc(l.name) + '</td><td class="n num">' + num(l.workers) + '</td><td class="n num">' + num(l.manhours) + '</td><td class="n num">' + num(l.reports) + '</td><td class="n">' + effBadge(l.eff) + '</td></tr>').join('') + '</tbody></table></div></div>';
+      (r.by_location || []).map((l) => '<tr class="tap"' + tapAttr(reg({ location: l.id }), l.name) + '><td>' + esc(l.name) + '</td><td class="n num">' + num(l.workers) + '</td><td class="n num">' + num(l.manhours) + '</td><td class="n num">' + num(l.reports) + '</td><td class="n">' + effBadge(l.eff) + '</td></tr>').join('') + '</tbody></table></div></div>';
     h += '<div class="card"><h2>' + esc(t('agency_league')) + '</h2>' + ((r.by_agency || []).length ? '<div class="scroll"><table><thead><tr><th>#</th><th>' + esc(t('agency')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
       r.by_agency.map((a, i) => '<tr><td class="num">' + (i + 1) + '</td><td>' + esc(a.name) + '</td><td class="n num">' + num(a.workers) + '</td><td class="n">' + effBadge(a.eff) + '</td></tr>').join('') + '</tbody></table></div>' : '<p class="mute">' + esc(t('no_data')) + '</p>') + '</div>';
   }
   h += '<div class="grid2">' +
-    '<div class="card"><h2>' + esc(t('labour_by_location')) + '</h2>' + barsHtml((r.by_location || []).filter((x) => x.workers > 0 || mode !== 'exec'), 'workers', 'name', false, (x) => num(x.workers)) + '</div>' +
-    '<div class="card"><h2>' + esc(t('labour_by_trade')) + '</h2>' + barsHtml(r.by_trade || [], 'workers', 'label', true) + '</div></div>';
-  h += '<div class="card"><h2>' + esc(t('prod_by_activity')) + ' <small>' + esc(t('worst_first')) + '</small></h2>' + ((r.by_activity || []).length ?
+    '<div class="card"><h2>' + esc(t('labour_by_location')) + '</h2>' + barsHtml((r.by_location || []).filter((x) => x.workers > 0 || mode !== 'exec'), 'workers', 'name', false, (x) => num(x.workers), (x) => reg({ location: x.id })) + '</div>' +
+    '<div class="card"><h2>' + esc(t('labour_by_trade')) + '</h2>' + barsHtml(r.by_trade || [], 'workers', 'label', true, null, (x) => x.id ? reg({ extra: { trade_id: x.id }, extraLabel: x.label }) : null) + '</div></div>';
+  h += '<div class="card" id="dActs"><h2>' + esc(t('prod_by_activity')) + ' <small>' + esc(t('worst_first')) + '</small></h2>' + ((r.by_activity || []).length ?
     '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('target')) + '</th><th class="n">' + esc(t('actual')) + '</th><th class="n">' + esc(t('eff_short')) + '</th></tr></thead><tbody>' +
-    r.by_activity.map((a) => '<tr><td>' + esc(a.label) + ' <span class="mute">(' + esc(a.unit) + ')</span></td><td class="n num">' + (a.target == null ? '–' : num(a.target, 1)) + '</td><td class="n num">' + num(a.quantity, 1) + '</td><td class="n">' + effBadge(a.eff, a.norm_pending) + '</td></tr>').join('') +
+    r.by_activity.map((a) => '<tr class="tap"' + tapAttr(reg({ extra: { activity_id: a.id }, extraLabel: a.label }), a.label) + '><td>' + esc(a.label) + ' <span class="mute">(' + esc(a.unit) + ')</span></td><td class="n num">' + (a.target == null ? '–' : num(a.target, 1)) + '</td><td class="n num">' + num(a.quantity, 1) + '</td><td class="n">' + effBadge(a.eff, a.norm_pending) + '</td></tr>').join('') +
     '</tbody></table></div><p class="hint">' + esc(t('target_explain')) + '</p>' : '<p class="mute">' + esc(t('no_data')) + '</p>') + '</div>';
-  h += '<div class="card"><h2>' + esc(t('idle_causes')) + '</h2>' + barsHtml(r.idle || [], 'workers', 'label', true) + '</div>';
+  h += '<div class="card"><h2>' + esc(t('idle_causes')) + '</h2>' + barsHtml(r.idle || [], 'workers', 'label', true, null, (x) => reg({ extra: { idle: true, idle_reason_id: x.id || null }, extraLabel: x.label })) + '</div>';
   h += '<div class="row noprint" style="margin-bottom:20px">' +
     (can('export') ? '<button class="btn grow" id="dXlsx">⬇ ' + esc(t('excel')) + '</button><button class="btn grow" id="dCsv">⬇ CSV</button><button class="btn grow" id="dWa">' + esc(t('copy_whatsapp')) + '</button>' : '') +
-    '<button class="btn grow" id="dPrint">🖨 ' + esc(t('print_pdf')) + '</button></div>';
+    '<button class="btn grow" id="dPrint">🖨 ' + esc(t('print_pdf')) + '</button><button class="btn grow" id="dDaily">📋 ' + esc(t('daily_summary')) + '</button></div>';
   return h;
 }
 function whatsappText(r, filt){
@@ -464,10 +608,14 @@ async function exportData(mode, filt, kind){
     const name = 'WF labour ' + site().code + ' ' + filt.from + (filt.to !== filt.from ? ' to ' + filt.to : '');
     if(kind === 'csv') return downloadBlob(new Blob([toCsv(d.reports)], { type: 'text/csv' }), name + '.csv');
     const X = await loadXlsx();
-    const wb = X.utils.book_new();
-    X.utils.book_append_sheet(wb, X.utils.json_to_sheet(d.reports), 'Reports');
-    X.utils.book_append_sheet(wb, X.utils.json_to_sheet(d.work), 'Work done');
-    X.utils.book_append_sheet(wb, X.utils.json_to_sheet(d.labour), 'Labour by trade');
+    const wb = X.utils.book_new(), st = siteSettings(), b = store.get(BKEY, {});
+    // Each sheet starts with the company and project lines, then the table.
+    const head = [[b.name || ''], [[st.project_name || site().name, st.project_code ? t('project_code') + ' ' + st.project_code : '', st.client ? t('client') + ': ' + st.client : ''].filter(Boolean).join(' · ')],
+      [(mode === 'exec' ? t('exec_dashboard') : t('loc_dashboard')) + ' · ' + filt.from + (filt.to !== filt.from ? ' – ' + filt.to : '')]];
+    const sheet = (rows) => { const ws = X.utils.aoa_to_sheet(head); X.utils.sheet_add_json(ws, rows, { origin: 'A5' }); return ws; };
+    X.utils.book_append_sheet(wb, sheet(d.reports), 'Reports');
+    X.utils.book_append_sheet(wb, sheet(d.work), 'Work done');
+    X.utils.book_append_sheet(wb, sheet(d.labour), 'Labour by trade');
     X.writeFile(wb, name + '.xlsx');
   }catch(e){ toast(errText(e)); }
 }
@@ -477,7 +625,71 @@ function bindDashActions(r, filt, mode){
   on('dCsv', () => exportData(mode, filt, 'csv'));
   on('dWa', () => copyText(whatsappText(r, filt)));
   on('dPrint', () => window.print());
+  on('dDaily', () => openDailySummary(filt.to === filt.from ? filt.from : addDays(todayStr(), -1)));
+  showMissingBanner();
 }
+// Checkers see, each morning, which of their locations sent nothing yesterday.
+async function showMissingBanner(){
+  const el = $('#dMissing'); if(!el || !(can('verify') || can('approve') || isAdmin())) return;
+  const day = addDays(todayStr(), -1);
+  let m; try{ m = await rpc('missing_reports', { p_site: state.siteId, p_date: day }); }catch(e){ return; }
+  if(!m || !m.length || !$('#dMissing')) return;
+  $('#dMissing').innerHTML = '<div class="banner noprint tap"' + tapAttr({ dash: { range: 'yesterday' } }, t('missing_yesterday', { n: m.length })) + '><b>' + esc(t('missing_yesterday', { n: m.length })) + '</b> ' + esc(m.map((x) => x.name).join(', ')) + '</div>';
+}
+
+/* ------------------------------------------------ daily summary (build 2) */
+async function openDailySummary(day){
+  const { box } = openModal('<div class="mhead noprint"><h2>' + esc(t('daily_summary')) + '</h2><button class="close" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
+    '<div class="row noprint" style="margin-bottom:10px;align-items:flex-end"><div class="grow"><label class="f" for="dsDate">' + esc(t('date')) + '</label><input type="date" id="dsDate" value="' + esc(day) + '" max="' + todayStr() + '"></div>' +
+    '<button class="btn p" id="dsPrint">🖨 ' + esc(t('print_pdf')) + '</button></div><div id="dsBody"><p class="empty">' + esc(t('loading')) + '</p></div>', null, { noFocus: true });
+  box.parentNode.classList.add('wide');
+  const draw = async () => {
+    const d = $('#dsDate', box).value; if(!d) return;
+    let r; try{ r = await rpc('daily_summary', { p_site: state.siteId, p_date: d }); }catch(e){ $('#dsBody', box).innerHTML = '<p class="err">' + esc(errText(e)) + '</p>'; return; }
+    const k = r.totals || {};
+    $('#dsBody', box).innerHTML = printHead(t('daily_summary') + ' · ' + fmtDate(d), esc(t(r.scope === 'site' ? 'all_locations' : 'my_locations'))) +
+      '<h2 class="noprint" style="font-size:17px;margin:0 0 8px">' + esc(fmtDate(d)) + '</h2>' +
+      '<div class="kpis"><div class="kpi hero"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b></div>' +
+      '<div class="kpi"><span>' + esc(t('k_labour')) + '</span><b class="num">' + num(k.workers) + '</b></div>' +
+      '<div class="kpi"><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(k.manhours, 1) + '</b></div>' +
+      '<div class="kpi"><span>' + esc(t('reports')) + '</span><b class="num">' + num(k.reports) + '</b><small>' + esc(t('approved_n', { n: num(k.approved) })) + (k.late ? ' · ' + esc(t('late_n', { n: num(k.late) })) : '') + '</small></div>' +
+      '<div class="kpi"><span>' + esc(t('k_idle')) + '</span><b class="num">' + num(k.idle) + '</b></div></div>' +
+      (r.missing && r.missing.length ? '<div class="banner"><b>' + esc(t('missing_reports')) + ':</b> ' + esc(r.missing.join(', ')) + '</div>' : '') +
+      '<h3 style="margin:12px 0 6px">' + esc(t('by_location')) + '</h3><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('location')) + '</th><th>' + esc(t('reports')) + '</th><th>' + esc(t('workers')) + '</th><th>' + esc(t('k_manhours')) + '</th><th>' + esc(t('k_idle')) + '</th><th>' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
+        r.by_location.map((l) => '<tr><td>' + esc(l.name) + '</td><td class="num">' + num(l.reports) + '</td><td class="num">' + num(l.workers) + '</td><td class="num">' + num(l.manhours, 1) + '</td><td class="num">' + num(l.idle) + '</td><td>' + pct(l.eff) + '</td></tr>').join('') + '</tbody></table></div>' +
+      (r.by_trade.length ? '<h3 style="margin:12px 0 6px">' + esc(t('labour_by_trade')) + '</h3><p>' + r.by_trade.map((x) => esc(x.label) + ' <b class="num">' + num(x.workers) + '</b>').join(' · ') + '</p>' : '') +
+      '<h3 style="margin:12px 0 6px">' + esc(t('reports')) + '</h3>' + (r.reports.length ? '<div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('report_no')) + '</th><th>' + esc(t('location')) + '</th><th>' + esc(t('floor_zone')) + '</th><th>' + esc(t('shift')) + '</th><th>' + esc(t('by')) + '</th><th>' + esc(t('workers')) + '</th><th>' + esc(t('k_eff')) + '</th><th>' + esc(t('k_idle')) + '</th><th>' + esc(t('status')) + '</th></tr></thead><tbody>' +
+        r.reports.map((x) => '<tr class="tap"' + tapAttr({ report: x.id }, x.code) + '><td class="num">' + esc(x.code || '') + '</td><td>' + esc(x.location) + '</td><td>' + esc(x.floor) + '</td><td>' + esc(t(x.shift)) + '</td><td>' + esc(x.author) + '</td><td class="num">' + num(x.workers) + '</td><td>' + pct(x.eff) + '</td><td>' + (x.idle ? num(x.idle) + (x.idle_reason ? ' – ' + esc(x.idle_reason) : '') : '') + '</td><td>' + esc(t('st_' + x.status)) + (x.late ? ' · ' + esc(t('late')) : '') + '</td></tr>').join('') + '</tbody></table></div>'
+        : '<p class="mute">' + esc(t('no_data')) + '</p>') +
+      '<div class="signrow"><div>' + esc(t('prepared_by')) + '</div><div>' + esc(t('checked_by')) + '</div><div>' + esc(t('approved_by')) + '</div></div>';
+  };
+  $('#dsDate', box).addEventListener('change', draw);
+  $('#dsPrint', box).addEventListener('click', () => { document.body.classList.add('printing-modal'); window.print(); setTimeout(() => document.body.classList.remove('printing-modal'), 500); });
+  draw();
+}
+
+// Grey placeholder tiles while a screen loads (feels quicker than a blank page).
+const skeleton = () => '<div class="kpis" aria-busy="true" aria-label="' + esc(t('loading')) + '">' + '<div class="kpi skel"></div>'.repeat(5) + '</div><div class="card skel" style="height:160px"></div><div class="card skel" style="height:120px"></div>';
+
+/* ---------------------------------------------- tap to open (build 2) */
+// Any tile, bar or row with data-tap opens what it stands for: the register with
+// the same filters, a report, or a dashboard filter.
+const tapAttr = (o, label) => ' data-tap="' + esc(JSON.stringify(o)) + '" role="button" tabindex="0"' + (label ? ' aria-label="' + esc(label) + '"' : '');
+function goRegister(o){
+  const f = regFilters();
+  Object.assign(f, { range: 'custom', from: o.from, to: o.to, location: o.location || '', status: o.status || '', quick: o.quick || '', q: '',
+    extra: o.extra || null, extraLabel: o.extraLabel || '' });
+  go('reg');
+}
+function handleTap(el){
+  let o; try{ o = JSON.parse(el.dataset.tap); }catch(e){ return; }
+  if(o.report) return openReport(o.report);
+  if(o.reg) return goRegister(o.reg);
+  if(o.dash){ const m = state.view === 'exec' ? 'exec' : 'dash'; const f = dashState[m === 'exec' ? 'exec' : 'loc']; if(f){ Object.assign(f, o.dash); renderDashboard(m === 'exec' ? 'exec' : 'loc'); window.scrollTo(0, 0); } return; }
+  if(o.scroll){ const t2 = document.getElementById(o.scroll); if(t2) t2.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+}
+document.addEventListener('click', (e) => { const el = e.target.closest('[data-tap]'); if(el && !e.target.closest('a,input,select,textarea')) handleTap(el); });
+document.addEventListener('keydown', (e) => { if(e.key !== 'Enter' && e.key !== ' ') return; const el = e.target.closest && e.target.closest('[data-tap]'); if(el){ e.preventDefault(); handleTap(el); } });
 
 /* ========================================================= REPORT ENTRY */
 const draftKey = () => 'wf-draft-v1:' + state.siteId;
@@ -486,8 +698,8 @@ function blankEntry(){
   const mine = (state.data.locations || []).filter((l) => l.mine);
   const last = store.get('wf-last-entry:' + state.siteId, {});
   return { client_id: uuid(), report_date: todayStr(), shift: 'day', location_id: mine.length === 1 ? mine[0].id : (last.location_id || ''),
-    floor: '', agency_id: last.agency_id || '', normal_hours: last.normal_hours ?? 8, ot_hours: last.ot_hours ?? 0, labour: {}, work: [],
-    idle_workers: 0, idle_reason_id: '', remarks: '', photos: [], mode: 'new' };
+    floor: '', agency_id: last.agency_id || '', normal_hours: last.normal_hours ?? (siteSettings().default_hours || 8), ot_hours: last.ot_hours ?? 0, labour: {}, work: [],
+    idle_workers: 0, idle_reason_id: '', idle_other: '', remarks: '', photos: [], mode: 'new' };
 }
 function saveDraft(){ if(entry && !store.set(draftKey(), entry)){ entry.photos = []; store.set(draftKey(), entry); toast(t('storage_full')); } }
 function actById(id){ return (state.data.activities || []).find((a) => a.id === id); }
@@ -507,7 +719,7 @@ function calcEntry(e){
 function renderEntry(){
   if(!can('submit') && !(entry && entry.mode === 'edit')){ go('reg'); return; }
   if(!entry || entry.site_id !== state.siteId){ entry = store.get(draftKey()) || blankEntry(); entry.site_id = state.siteId; }
-  const d = state.data, e = entry;
+  const d = state.data, e = entry, st = siteSettings();
   const mine = d.locations.filter((l) => l.mine || l.id === e.location_id);
   const floors = store.get('wf-floors:' + state.siteId, []);
   $('#view').innerHTML =
@@ -522,7 +734,7 @@ function renderEntry(){
         '<div class="grow"><label class="f">' + esc(t('shift')) + '</label><div class="seg" id="eShift" role="group" aria-label="' + esc(t('shift')) + '">' +
           ['day', 'night'].map((s) => '<button type="button" data-v="' + s + '" aria-pressed="' + (e.shift === s) + '">' + esc(t(s)) + '</button>').join('') + '</div></div></div>' +
       '<div style="margin-bottom:10px"><label class="f">' + esc(t('location')) + '</label>' +
-        (mine.length ? '<div class="chips" id="eLoc">' + mine.map((l) => '<button type="button" class="chip" data-id="' + l.id + '" aria-pressed="' + (e.location_id === l.id) + '">' + esc(l.name) + '</button>').join('') + '</div>'
+        (mine.length ? '<select id="eLoc" aria-label="' + esc(t('location')) + '"><option value="">' + esc(t('choose_location')) + '</option>' + mine.map((l) => '<option value="' + l.id + '"' + (e.location_id === l.id ? ' selected' : '') + '>' + esc(l.name) + '</option>').join('') + '</select>'
                      : '<p class="err">' + esc(t('no_locations_assigned')) + '</p>') + '</div>' +
       '<div class="row">' +
         '<div class="grow"><label class="f" for="eFloor">' + esc(t('floor_zone')) + '</label><input id="eFloor" maxlength="40" list="floorList" placeholder="' + esc(t('floor_eg')) + '" value="' + esc(e.floor) + '"></div>' +
@@ -549,11 +761,14 @@ function renderEntry(){
       '<div class="row" style="margin-bottom:10px">' +
         '<div><label class="f">' + esc(t('idle_workers')) + '</label><div class="step" id="eIdle"><button type="button" data-d="-1" aria-label="' + esc(t('less')) + '">−</button><input inputmode="numeric" aria-label="' + esc(t('idle_workers')) + '" value="' + (e.idle_workers || '') + '" placeholder="0"><button type="button" data-d="1" aria-label="' + esc(t('more')) + '">+</button></div></div>' +
         '<div class="grow"><label class="f" for="eReason">' + esc(t('main_reason')) + '</label><select id="eReason"><option value="">' + esc(t('none')) + '</option>' +
-          d.idle_reasons.map((r) => '<option value="' + r.id + '"' + (r.id === e.idle_reason_id ? ' selected' : '') + '>' + esc(L(r.labels, r.key)) + '</option>').join('') + '</select></div></div>' +
-      '<label class="f" for="eRem">' + esc(t('remarks')) + '</label><textarea id="eRem" maxlength="1000" placeholder="' + esc(t('remarks_eg')) + '">' + esc(e.remarks) + '</textarea>' +
-      '<label class="f" style="margin-top:10px">' + esc(t('photos')) + ' <span class="mute">(' + esc(t('optional')) + ')</span></label>' +
-      '<div class="photos" id="ePhotos"></div>' +
-      '<label class="btn s" style="margin-top:8px">📷 ' + esc(t('add_photo')) + '<input type="file" accept="image/*" capture="environment" id="ePhotoIn" hidden multiple></label></div>' +
+          d.idle_reasons.map((r) => '<option value="' + r.id + '" data-key="' + esc(r.key) + '"' + (r.id === e.idle_reason_id ? ' selected' : '') + '>' + esc(L(r.labels, r.key)) + '</option>').join('') + '</select></div></div>' +
+      '<div id="eOtherWrap" style="margin-bottom:10px"' + (isOtherReason(e.idle_reason_id) ? '' : ' hidden') + '><label class="f" for="eOther">' + esc(t('other_reason')) + '</label><input id="eOther" maxlength="200" placeholder="' + esc(t('other_reason_eg')) + '" value="' + esc(e.idle_other || '') + '"></div>' +
+      '<label class="f" for="eRem">' + esc(t('remarks')) + (st.idle_remark_pct ? ' <span class="mute">(' + esc(t('remarks_rule', { n: st.idle_remark_pct })) + ')</span>' : '') + '</label><textarea id="eRem" maxlength="1000" placeholder="' + esc(t('remarks_eg')) + '">' + esc(e.remarks) + '</textarea>' +
+      '<label class="f" style="margin-top:10px">' + esc(t('photos_files')) + ' <span class="mute">(' + esc(st.photos_required ? t('required') : t('optional')) + ')</span></label>' +
+      '<div class="photos" id="ePhotos"></div><div class="files" id="eFiles"></div>' +
+      '<div class="row" style="margin-top:8px"><label class="btn s">📷 ' + esc(t('add_photo')) + '<input type="file" accept="image/*" capture="environment" id="ePhotoIn" hidden multiple></label>' +
+      '<label class="btn s">📎 ' + esc(t('add_file')) + '<input type="file" accept="' + FILE_TYPES + '" id="eFileIn" hidden multiple></label></div>' +
+      '<p class="hint">' + esc(t('files_help', { n: MAX_FILES, mb: MAX_FILE_MB })) + '</p></div>' +
     '<p class="err" id="eErr" role="alert"></p><div style="height:90px"></div>' +
     '<div class="sumbar"><div><div class="st" id="eSum"></div><button class="btn p" id="eSubmit">' + esc(e.mode === 'edit' ? t('send_changes') : t('submit')) + '</button></div></div>';
   bindEntry(); drawWork(); drawPhotos(); updateSum();
@@ -575,9 +790,13 @@ function workLine(ln){
   if(ln.target == null) return '<span class="badge b-none">' + esc(t('norm_pending')) + '</span>';
   return esc(t('target')) + ' <b class="num">' + num(ln.target, 1) + '</b> ' + esc(ln.a.unit) + ' · ' + effBadge(ln.eff);
 }
+// entry.photos holds shrunk camera photos (data URL strings) and files ({name, type, size, data}).
 function drawPhotos(){
-  $('#ePhotos').innerHTML = (entry.photos || []).map((p, i) => '<div class="ph"><img src="' + p + '" alt="' + esc(t('photo')) + ' ' + (i + 1) + '"><button type="button" data-i="' + i + '" aria-label="' + esc(t('remove')) + '">×</button></div>').join('');
+  const all = entry.photos || [];
+  $('#ePhotos').innerHTML = all.map((p, i) => typeof p === 'string' ? '<div class="ph"><img src="' + p + '" alt="' + esc(t('photo')) + ' ' + (i + 1) + '"><button type="button" data-i="' + i + '" aria-label="' + esc(t('remove')) + '">×</button></div>' : '').join('');
+  $('#eFiles').innerHTML = all.map((p, i) => typeof p === 'string' ? '' : '<div class="file"><span class="fi" aria-hidden="true">' + fileIcon(p.type, p.name) + '</span><span class="fn">' + esc(p.name) + '</span><span class="mute">' + esc(fileSize(p.size)) + '</span><button type="button" class="x" data-i="' + i + '" aria-label="' + esc(t('remove')) + ' ' + esc(p.name) + '">×</button></div>').join('');
 }
+function isOtherReason(id){ const r = ((state.data && state.data.idle_reasons) || []).find((x) => x.id === id); return !!(r && r.key === 'other'); }
 function updateSum(){
   const c = calcEntry(entry);
   $('#eSum').innerHTML = '<b class="num">' + num(c.workers) + '</b> ' + esc(t('workers')) + ' · <b class="num">' + num(c.mh, 1) + '</b> ' + esc(t('manhrs')) + '<br>' +
@@ -589,7 +808,7 @@ function bindEntry(){
   const changed = () => { saveDraft(); updateSum(); };
   $('#eDate').addEventListener('change', (ev) => { e.report_date = ev.target.value; changed(); });
   $('#eShift').addEventListener('click', (ev) => { const b = ev.target.closest('[data-v]'); if(!b) return; e.shift = b.dataset.v; $$('#eShift button').forEach((x) => x.setAttribute('aria-pressed', x === b)); changed(); });
-  const loc = $('#eLoc'); if(loc) loc.addEventListener('click', (ev) => { const b = ev.target.closest('[data-id]'); if(!b) return; e.location_id = b.dataset.id; $$('#eLoc .chip').forEach((x) => x.setAttribute('aria-pressed', x === b)); changed(); });
+  const loc = $('#eLoc'); if(loc) loc.addEventListener('change', (ev) => { e.location_id = ev.target.value; changed(); });
   $('#eFloor').addEventListener('input', (ev) => { e.floor = ev.target.value; saveDraft(); });
   $('#eAg').addEventListener('change', (ev) => { e.agency_id = ev.target.value; saveDraft(); });
   $('#eNh').addEventListener('input', (ev) => { e.normal_hours = ev.target.value; changed(); });
@@ -613,13 +832,25 @@ function bindEntry(){
   $('#eWork').addEventListener('click', (ev) => { const b = ev.target.closest('[data-del]'); if(!b) return; e.work.splice(+b.closest('[data-i]').dataset.i, 1); saveDraft(); drawWork(); updateSum(); });
   $('#eIdle').addEventListener('click', (ev) => { const b = ev.target.closest('button[data-d]'); if(!b) return; const inp = $('#eIdle input'); const v = Math.max(0, (+inp.value || 0) + (+b.dataset.d)); inp.value = v || ''; e.idle_workers = v; saveDraft(); });
   $('#eIdle input').addEventListener('input', (ev) => { e.idle_workers = Math.max(0, parseInt(ev.target.value, 10) || 0); saveDraft(); });
-  $('#eReason').addEventListener('change', (ev) => { e.idle_reason_id = ev.target.value; saveDraft(); });
+  $('#eReason').addEventListener('change', (ev) => { e.idle_reason_id = ev.target.value; $('#eOtherWrap').hidden = !isOtherReason(e.idle_reason_id); if(!$('#eOtherWrap').hidden) $('#eOther').focus(); saveDraft(); });
+  $('#eOther').addEventListener('input', (ev) => { e.idle_other = ev.target.value; saveDraft(); });
   $('#eRem').addEventListener('input', (ev) => { e.remarks = ev.target.value; saveDraft(); });
   $('#ePhotoIn').addEventListener('change', async (ev) => {
-    for(const f of ev.target.files){ if((e.photos || []).length >= 4){ toast(t('max_photos')); break; } try{ e.photos.push(await shrinkPhoto(f)); }catch(x){ toast(t('photo_failed')); } }
+    for(const f of ev.target.files){ if((e.photos || []).length >= MAX_FILES){ toast(t('max_photos', { n: MAX_FILES })); break; } try{ e.photos.push(await shrinkPhoto(f)); }catch(x){ toast(t('photo_failed')); } }
     ev.target.value = ''; saveDraft(); drawPhotos();
   });
-  $('#ePhotos').addEventListener('click', (ev) => { const b = ev.target.closest('[data-i]'); if(!b) return; e.photos.splice(+b.dataset.i, 1); saveDraft(); drawPhotos(); });
+  $('#eFileIn').addEventListener('change', async (ev) => {
+    for(const f of ev.target.files){
+      if((e.photos || []).length >= MAX_FILES){ toast(t('max_photos', { n: MAX_FILES })); break; }
+      if(f.size > MAX_FILE_MB * 1048576){ toast(t('e_FILE_TOO_BIG')); continue; }
+      if(/^image\//.test(f.type) && !/heic/i.test(f.type)){ try{ e.photos.push(await shrinkPhoto(f)); }catch(x){ toast(t('photo_failed')); } continue; }
+      if(!fileExt(f.name, f.type)){ toast(t('e_BAD_PATH')); continue; }
+      try{ e.photos.push({ name: f.name.slice(0, 120), type: f.type || '', size: f.size, data: await readAsDataUrl(f) }); }catch(x){ toast(t('photo_failed')); }
+    }
+    ev.target.value = ''; saveDraft(); drawPhotos();
+  });
+  const delFile = (ev) => { const b = ev.target.closest('[data-i]'); if(!b) return; e.photos.splice(+b.dataset.i, 1); saveDraft(); drawPhotos(); };
+  $('#ePhotos').addEventListener('click', delFile); $('#eFiles').addEventListener('click', delFile);
   const copy = $('#eCopy'); if(copy) copy.addEventListener('click', copyYesterday);
   const clr = $('#eClear'); if(clr) clr.addEventListener('click', async () => { if(await confirmBox(t('start_over_q'), t('start_over'))){ entry = blankEntry(); entry.site_id = state.siteId; store.del(draftKey()); renderEntry(); } });
   const cancel = $('#eCancel'); if(cancel) cancel.addEventListener('click', () => { entry = null; store.del(draftKey()); go('reg'); });
@@ -646,12 +877,17 @@ function entryProblems(e){
   if(e.work.some((w) => !w.activity_id || !(+w.quantity > 0) || !(+w.workers > 0))) return t('e_WORK_LINE_INCOMPLETE');
   if(c.onWork > c.workers) return t('e_TOO_MANY_ON_WORK');
   if((+e.idle_workers || 0) > c.workers) return t('e_TOO_MANY_IDLE');
+  const st = siteSettings();
+  if((+e.idle_workers || 0) > 0 && isOtherReason(e.idle_reason_id) && (e.idle_other || '').trim().length < 3) return t('e_IDLE_OTHER_NEEDED');
+  if(st.idle_remark_pct && (+e.idle_workers || 0) * 100 / c.workers > st.idle_remark_pct && (e.remarks || '').trim().length < 3) return t('e_REMARKS_NEEDED_IDLE');
+  if(st.photos_required && !(e.photos || []).length && !e.has_files) return t('e_PHOTO_NEEDED');
   return '';
 }
 function entryPayload(e){
   return { client_id: e.client_id, id: e.id, site_id: state.siteId, report_date: e.report_date, shift: e.shift, location_id: e.location_id,
     floor: (e.floor || '').trim(), agency_id: e.agency_id || null, normal_hours: +e.normal_hours || 0, ot_hours: +e.ot_hours || 0,
     idle_workers: +e.idle_workers || 0, idle_reason_id: e.idle_reason_id || null, remarks: e.remarks || '',
+    idle_other: isOtherReason(e.idle_reason_id) ? (e.idle_other || '').trim() : '', attachments: (e.photos || []).length,
     labour: Object.entries(e.labour).filter(([, v]) => +v > 0).map(([trade_id, workers]) => ({ trade_id, workers: +workers })),
     work: e.work.map((w) => ({ activity_id: w.activity_id, quantity: +w.quantity, workers: +w.workers })) };
 }
@@ -671,10 +907,10 @@ async function submitEntry(){
         }
       }catch(x){ /* the warning is a help only */ }
     }
-    let sent = false;
+    let sent = false, sentCode = '';
     if(state.online){
       try{
-        const res = await rpc('save_report', { p: payload });
+        const res = await rpc('save_report', { p: payload }); sentCode = res.report_code || '';
         try{ await uploadPhotos(res.id, state.siteId, e.photos || []); }catch(x){ toast(t('photos_later')); }
         sent = true;
       }catch(x){
@@ -686,7 +922,7 @@ async function submitEntry(){
     if(payload.floor) store.set('wf-floors:' + state.siteId, [payload.floor].concat(floors.filter((f) => f.toLowerCase() !== payload.floor.toLowerCase())).slice(0, 30));
     store.set('wf-last-entry:' + state.siteId, { location_id: e.location_id, agency_id: e.agency_id, normal_hours: e.normal_hours, ot_hours: e.ot_hours });
     store.del(draftKey()); entry = null;
-    toast(sent ? t('sent') : t('saved_offline'), 3500);
+    toast(sent ? (sentCode ? t('sent_code', { code: sentCode }) : t('sent')) : t('saved_offline'), 3500);
     go('reg');
   }catch(x){ err.textContent = errText(x); btn.disabled = false; }
 }
@@ -712,10 +948,11 @@ async function renderRegister(append){
       '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px"><h1 style="font-size:20px">' + esc(t('register')) + '</h1>' +
         (can('export') ? '<button class="btn s" id="rXlsx">⬇ ' + esc(t('excel')) + '</button>' : '') + '</div>' +
       '<div class="filters">' +
-        '<div class="chips scrollx" id="rQuick">' + [['', t('all')], ['todo', t('waiting_on_me')], ['mine', t('mine')], ['returned', t('st_returned')]]
-          .map(([k, n]) => '<button type="button" class="chip" data-q="' + k + '" aria-pressed="' + (f.quick === k) + '">' + esc(n) + '</button>').join('') + '</div>' +
-        '<div class="row" style="margin-top:8px">' +
+        '<div class="row">' +
+          '<div class="grow"><label class="f" for="rQuick">' + esc(t('show')) + '</label><select id="rQuick">' + [['', t('all_reports')], ['todo', t('waiting_on_me')], ['mine', t('mine')], ['returned', t('st_returned')]]
+            .map(([k, n]) => '<option value="' + k + '"' + (f.quick === k ? ' selected' : '') + '>' + esc(n) + '</option>').join('') + '</select></div>' +
           '<div class="grow"><label class="f" for="rRange">' + esc(t('dates')) + '</label><select id="rRange">' + [['today', t('today')], ['yesterday', t('yesterday')], ['week', t('this_week')], ['month', t('this_month')], ['last30', t('last_30')], ['ptd', t('ptd')]]
+            .concat(f.range === 'custom' ? [['custom', fmtDate(f.from) + (f.to && f.to !== f.from ? ' – ' + fmtDate(f.to) : '')]] : [])
             .map(([k, n]) => '<option value="' + k + '"' + (f.range === k ? ' selected' : '') + '>' + esc(n) + '</option>').join('') + '</select></div>' +
           '<div class="grow"><label class="f" for="rLoc">' + esc(t('location')) + '</label><select id="rLoc"><option value="">' + esc(t('all')) + '</option>' +
             visible.map((l) => '<option value="' + l.id + '"' + (f.location === l.id ? ' selected' : '') + '>' + esc(l.name) + '</option>').join('') + '</select></div>' +
@@ -723,12 +960,14 @@ async function renderRegister(append){
             ['submitted', 'verified', 'approved', 'returned'].map((s) => '<option value="' + s + '"' + (f.status === s ? ' selected' : '') + '>' + esc(t('st_' + s)) + '</option>').join('') + '</select></div>' +
           '<div class="grow"><label class="f" for="rSearch">' + esc(t('search')) + '</label><input id="rSearch" type="search" value="' + esc(f.q) + '" placeholder="' + esc(t('search_eg')) + '"></div>' +
         '</div></div>' +
+      (f.extra ? '<div class="banner" style="margin-top:8px">' + esc(t('filtered_by')) + ': <b>' + esc(f.extraLabel || '') + '</b> <button class="btn s" id="rClearX">✕ ' + esc(t('clear')) + '</button></div>' : '') +
       queuedHtml() +
       '<p class="mute" id="rCount" style="margin:6px 0"></p>' +
-      '<div class="sheet"><table><thead><tr><th>' + esc(t('date')) + '</th><th>' + esc(t('location')) + '</th><th>' + esc(t('floor_zone')) + '</th><th class="n">' + esc(t('workers')) + '</th><th>' + esc(t('eff_short')) + '</th><th>' + esc(t('status')) + '</th><th>' + esc(t('shift')) + '</th><th class="n">' + esc(t('manhrs')) + '</th><th class="n">' + esc(t('idle_short')) + '</th><th>' + esc(t('agency')) + '</th><th>' + esc(t('reported_by')) + '</th></tr></thead><tbody id="rBody"><tr><td colspan="11" class="empty">' + esc(t('loading')) + '</td></tr></tbody></table></div>' +
+      '<div class="sheet"><table><thead><tr><th>' + esc(t('report_no')) + '</th><th>' + esc(t('date')) + '</th><th>' + esc(t('location')) + '</th><th>' + esc(t('floor_zone')) + '</th><th class="n">' + esc(t('workers')) + '</th><th>' + esc(t('eff_short')) + '</th><th>' + esc(t('status')) + '</th><th>' + esc(t('shift')) + '</th><th class="n">' + esc(t('manhrs')) + '</th><th class="n">' + esc(t('idle_short')) + '</th><th>' + esc(t('agency')) + '</th><th>' + esc(t('reported_by')) + '</th></tr></thead><tbody id="rBody"><tr><td colspan="12" class="empty">' + esc(t('loading')) + '</td></tr></tbody></table></div>' +
       '<button class="btn block" id="rMore" style="margin-top:10px" hidden>' + esc(t('load_more')) + '</button>';
-    $('#rQuick').addEventListener('click', (e) => { const b = e.target.closest('[data-q]'); if(!b) return; f.quick = b.dataset.q; renderRegister(); });
+    $('#rQuick').addEventListener('change', (e) => { f.quick = e.target.value; renderRegister(); });
     $('#rRange').addEventListener('change', (e) => { f.range = e.target.value; renderRegister(); });
+    const cx = $('#rClearX'); if(cx) cx.addEventListener('click', () => { f.extra = null; f.extraLabel = ''; renderRegister(); });
     $('#rLoc').addEventListener('change', (e) => { f.location = e.target.value; renderRegister(); });
     $('#rStat').addEventListener('change', (e) => { f.status = e.target.value; renderRegister(); });
     let tm; $('#rSearch').addEventListener('input', (e) => { clearTimeout(tm); tm = setTimeout(() => { f.q = e.target.value.trim(); renderRegister(); }, 400); });
@@ -741,20 +980,21 @@ async function renderRegister(append){
   const fl = regQuery(f);
   let res;
   try{ res = await rpc('list_reports', { p_site: state.siteId, f: fl, p_offset: f.offset, p_limit: 50 }); }
-  catch(e){ $('#rBody').innerHTML = '<tr><td colspan="11" class="empty">' + esc(errText(e)) + '</td></tr>'; return; }
+  catch(e){ $('#rBody').innerHTML = '<tr><td colspan="12" class="empty">' + esc(errText(e)) + '</td></tr>'; return; }
   if(state.view !== 'reg') return;
-  const rows = res.rows.map((r) => '<tr tabindex="0" data-id="' + r.id + '"><td class="num">' + esc(fmtDate(r.report_date)) + '</td><td>' + esc(r.location) + '</td><td>' + esc(r.floor) + '</td><td class="n num">' + num(r.workers) + '</td><td>' + effBadge(r.eff, r.norm_pending) + '</td><td>' + statusBadge(r.status) + '</td>' +
+  const rows = res.rows.map((r) => '<tr tabindex="0" data-id="' + r.id + '"><td class="num"><b>' + esc(r.report_code || '–') + '</b></td><td class="num">' + esc(fmtDate(r.report_date)) + '</td><td>' + esc(r.location) + '</td><td>' + esc(r.floor) + (r.files ? ' <span class="mute" title="' + esc(t('photos_files')) + '">📎' + r.files + '</span>' : '') + '</td><td class="n num">' + num(r.workers) + '</td><td>' + effBadge(r.eff, r.norm_pending) + '</td><td>' + statusBadge(r.status) + (r.late ? ' <span class="badge b-warn">' + esc(t('late')) + '</span>' : '') + '</td>' +
     '<td>' + esc(t(r.shift)) + '</td><td class="n num">' + num(r.manhours, 1) + '</td><td class="n num">' + num(r.idle) + '</td><td>' + esc(r.agency || '') + '</td><td>' + esc(r.author_name) + '</td></tr>').join('');
   if(append) $('#rBody').insertAdjacentHTML('beforeend', rows);
-  else $('#rBody').innerHTML = rows || '<tr><td colspan="11" class="empty">' + esc(t('no_reports')) + '</td></tr>';
+  else $('#rBody').innerHTML = rows || '<tr><td colspan="12" class="empty">' + esc(t('no_reports')) + '</td></tr>';
   $('#rCount').textContent = t('showing_n_of', { n: Math.min(f.offset + 50, res.total), total: res.total });
   $('#rMore').hidden = f.offset + 50 >= res.total;
 }
 function regQuery(f){
   const today = todayStr();
-  const from = { today, yesterday: addDays(today, -1), week: rangeDates({ range: 'week' })[0], month: today.slice(0, 8) + '01', last30: addDays(today, -29), ptd: null }[f.range];
-  const to = f.range === 'yesterday' ? addDays(today, -1) : null;
-  const q = { from, to, locations: f.location ? [f.location] : [], status: f.status, q: f.q };
+  let from = { today, yesterday: addDays(today, -1), week: rangeDates({ range: 'week' })[0], month: today.slice(0, 8) + '01', last30: addDays(today, -29), ptd: null }[f.range];
+  let to = f.range === 'yesterday' ? addDays(today, -1) : null;
+  if(f.range === 'custom'){ from = f.from || null; to = f.to || null; }
+  const q = Object.assign({ from, to, locations: f.location ? [f.location] : [], status: f.status, q: f.q }, f.extra || {});
   if(f.quick === 'mine') q.mine = true;
   if(f.quick === 'returned') q.status = 'returned';
   if(f.quick === 'todo') q.todo = true;
@@ -775,7 +1015,7 @@ function editQueued(clientId){
   const p = item.payload;
   entry = { client_id: p.client_id, id: p.id, site_id: state.siteId, report_date: p.report_date, shift: p.shift, location_id: p.location_id, floor: p.floor,
     agency_id: p.agency_id || '', normal_hours: p.normal_hours, ot_hours: p.ot_hours, idle_workers: p.idle_workers, idle_reason_id: p.idle_reason_id || '',
-    remarks: p.remarks, labour: Object.fromEntries(p.labour.map((l) => [l.trade_id, l.workers])), work: p.work.map((w) => Object.assign({}, w)),
+    idle_other: p.idle_other || '', remarks: p.remarks, labour: Object.fromEntries(p.labour.map((l) => [l.trade_id, l.workers])), work: p.work.map((w) => Object.assign({}, w)),
     photos: item.photos || [], mode: p.id ? 'edit' : 'new' };
   setQueue(queue().filter((x) => x.payload.client_id !== clientId));
   saveDraft(); go('new');
@@ -790,8 +1030,9 @@ async function openReport(id){
   const hrs = (+r.normal_hours) + (+r.ot_hours);
   const STEP = { submit: t('ev_submit'), edit: t('ev_edit'), resubmit: t('ev_resubmit'), verify: t('ev_verify'), approve: t('ev_approve'), return: t('ev_return'), reopen: t('ev_reopen') };
   m.box.innerHTML =
-    '<div class="mhead"><h2>' + esc(r.location) + (r.floor ? ' · ' + esc(r.floor) : '') + '</h2><button class="close noprint" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
-    '<p style="margin:-4px 0 6px">' + esc(fmtDate(r.report_date)) + ' · ' + esc(t(r.shift)) + ' · ' + statusBadge(r.status) + '</p>' + flowBar(r.status) +
+    printHead(t('daily_report') + (r.report_code ? ' ' + r.report_code : ''), esc(r.location + (r.floor ? ' · ' + r.floor : '') + ' · ' + fmtDate(r.report_date) + ' · ' + t(r.shift))) +
+    '<div class="mhead"><h2>' + (r.report_code ? '<span class="num" style="color:var(--red)">' + esc(r.report_code) + '</span> ' : '') + esc(r.location) + (r.floor ? ' · ' + esc(r.floor) : '') + '</h2><button class="close noprint" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
+    '<p style="margin:-4px 0 6px">' + esc(fmtDate(r.report_date)) + ' · ' + esc(t(r.shift)) + ' · ' + statusBadge(r.status) + (r.late ? ' <span class="badge b-warn">' + esc(t('late')) + '</span>' : '') + '</p>' + flowBar(r.status) +
     '<p class="mute">' + esc(t('reported_by')) + ': <b>' + esc(r.author_name) + '</b>' + (r.agency ? ' · ' + esc(t('agency')) + ': ' + esc(r.agency) : '') + '</p>' +
     '<div class="kpis">' +
       '<div class="kpi hero"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(d.eff) + '</b></div>' +
@@ -802,8 +1043,8 @@ async function openReport(id){
     '<div class="card"><h2>' + esc(t('step_work')) + '</h2>' + (d.work.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('quantity')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('target')) + '</th><th>' + esc(t('eff_short')) + '</th></tr></thead><tbody>' +
       d.work.map((w) => '<tr><td>' + esc(L(w.labels, w.key)) + '</td><td class="n num">' + num(w.quantity, 2) + ' ' + esc(w.unit) + '</td><td class="n num">' + num(w.workers) + '</td><td class="n num">' + (w.target == null ? '–' : num(w.target, 1)) + '</td><td>' + effBadge(w.eff, w.rate == null) + '</td></tr>').join('') +
       '</tbody></table></div>' : '<p class="mute">' + esc(t('no_work_yet')) + '</p>') + '</div>' +
-    '<div class="card"><h2>' + esc(t('step_idle')) + '</h2><p style="margin:0">' + esc(t('idle_workers')) + ': <b class="num">' + num(r.idle_workers) + '</b>' + (r.idle_reason ? ' · ' + esc(L(r.idle_reason.labels, r.idle_reason.key)) : '') + '</p>' +
-      (r.remarks ? '<p style="white-space:pre-wrap;margin:8px 0 0">' + esc(r.remarks) + '</p>' : '') + '<div class="photos" id="dPhotos" style="margin-top:8px"></div></div>' +
+    '<div class="card"><h2>' + esc(t('step_idle')) + '</h2><p style="margin:0">' + esc(t('idle_workers')) + ': <b class="num">' + num(r.idle_workers) + '</b>' + (r.idle_reason ? ' · ' + esc(L(r.idle_reason.labels, r.idle_reason.key)) : '') + (r.idle_other ? ': ' + esc(r.idle_other) : '') + '</p>' +
+      (r.remarks ? '<p style="white-space:pre-wrap;margin:8px 0 0">' + esc(r.remarks) + '</p>' : '') + '<div class="photos" id="dPhotos" style="margin-top:8px"></div><div class="files" id="dFiles"></div></div>' +
     '<div class="card signoffs"><h2>' + esc(t('signoffs')) + '</h2><div class="scroll"><table><thead><tr><th>' + esc(t('step')) + '</th><th>' + esc(t('name')) + '</th><th>' + esc(t('signature')) + '</th><th>' + esc(t('date_time')) + '</th><th>' + esc(t('comment')) + '</th></tr></thead><tbody>' +
       d.events.map((ev) => '<tr><td><b>' + esc(STEP[ev.action] || ev.action) + '</b></td><td>' + esc(ev.name) + '<br><span class="mute">' + esc(roleName(ev.role)) + '</span></td><td>' + (ev.signature && /^data:image\/png;base64,/.test(ev.signature) ? '<img src="' + ev.signature + '" alt="' + esc(t('signature_of', { n: ev.name })) + '">' : '<span class="mute">–</span>') + '</td><td class="num">' + esc(fmtTime(ev.at)) + '</td><td>' + esc(ev.comment) + '</td></tr>').join('') +
       '</tbody></table></div></div>' +
@@ -815,11 +1056,17 @@ async function openReport(id){
       (can_.edit ? '<button class="btn grow" data-act="edit">✎ ' + esc(t('edit')) + '</button>' : '') +
       '<button class="btn grow" data-act="print">🖨 ' + esc(t('print_pdf')) + '</button></div>';
   // photos: private, so each gets a short-lived link
-  d.photos.forEach(async (p) => {
+  // files: listed straight away, each opens through its own short-lived link
+  const files = d.photos.filter((p) => !/^image\//.test(p.mime || 'image/jpeg'));
+  $('#dFiles', m.box).innerHTML = files.map((p) => '<div class="file"><span class="fi" aria-hidden="true">' + fileIcon(p.mime, p.name) + '</span><span class="fn">' + esc(p.name || p.path.split('/').pop()) + '</span><span class="mute">' + esc(fileSize(p.size)) + '</span><button type="button" class="btn s" data-open="' + esc(p.path) + '">' + esc(t('open')) + '</button></div>').join('');
+  d.photos.filter((p) => /^image\//.test(p.mime || 'image/jpeg')).forEach(async (p) => {
     const { data } = await sb.storage.from('report-photos').createSignedUrl(p.path, 3600).catch(() => ({}));
     if(data && data.signedUrl){ const el = $('#dPhotos', m.box); if(el) el.insertAdjacentHTML('beforeend', '<a href="' + esc(data.signedUrl) + '" target="_blank" rel="noopener"><img src="' + esc(data.signedUrl) + '" alt="' + esc(t('photo')) + '"></a>'); }
   });
-  m.box.addEventListener('click', (e) => {
+  m.box.addEventListener('click', async (e) => {
+    const fb = e.target.closest('[data-open]');
+    if(fb){ const w = window.open('', '_blank'); const { data } = await sb.storage.from('report-photos').createSignedUrl(fb.dataset.open, 600).catch(() => ({}));
+      if(data && data.signedUrl){ if(w) w.location = data.signedUrl; else location.href = data.signedUrl; } else { if(w) w.close(); toast(t('e_OFFLINE')); } return; }
     const b = e.target.closest('[data-act]'); if(!b) return;
     const a = b.dataset.act;
     if(a === 'print'){ document.body.classList.add('printing-modal'); window.print(); setTimeout(() => document.body.classList.remove('printing-modal'), 500); return; }
@@ -827,7 +1074,7 @@ async function openReport(id){
       const ret = [...d.events].reverse().find((ev) => ev.action === 'return' || ev.action === 'reopen');
       entry = { client_id: r.client_id, id: r.id, site_id: state.siteId, report_date: r.report_date, shift: r.shift, location_id: r.location_id, floor: r.floor,
         agency_id: r.agency_id || '', normal_hours: r.normal_hours, ot_hours: r.ot_hours, idle_workers: r.idle_workers, idle_reason_id: r.idle_reason_id || '',
-        remarks: r.remarks, labour: Object.fromEntries(d.labour.map((l) => [l.trade_id, l.workers])),
+        idle_other: r.idle_other || '', has_files: d.photos.length > 0, remarks: r.remarks, labour: Object.fromEntries(d.labour.map((l) => [l.trade_id, l.workers])),
         work: d.work.map((w) => ({ activity_id: w.activity_id, quantity: w.quantity, workers: w.workers })), photos: [], mode: 'edit',
         return_comment: r.status === 'returned' && ret ? ret.name + ': ' + ret.comment : '' };
       saveDraft(); m.close(); go('new'); return;
@@ -947,18 +1194,18 @@ function renderMore(){ $('#view').innerHTML = moreHtml(); bindMore($('#view')); 
 
 /* ================================================================ ADMIN */
 const ROLES = ['chargehand', 'super_foreman', 'engineer', 'manager', 'executive'];
-let adminTab = 'people', adminData = null;
+let adminTab = 'settings', adminData = null;
 async function renderAdmin(){
   if(!isAdmin()){ go('more'); return; }
   $('#view').innerHTML = '<button class="btn s" id="aBack" style="margin-bottom:10px">← ' + esc(t('back')) + '</button>' +
     '<h1 style="font-size:20px;margin-bottom:8px">' + esc(t('admin')) + ': ' + esc(site().name) + '</h1>' +
-    '<div class="tabs" id="aTabs">' + [['people', t('people')], ['ticks', t('permissions')], ['locations', t('locations')], ['lists', t('lists')]].concat(state.me.is_main_admin ? [['sites', t('sites')]] : [])
+    '<div class="tabs" id="aTabs">' + [['settings', t('site_settings')], ['people', t('people')], ['ticks', t('permissions')], ['locations', t('locations')], ['lists', t('lists')]].concat(state.me.is_main_admin ? [['sites', t('sites')]] : [])
       .map(([k, n]) => '<button class="chip" data-tab="' + k + '" aria-pressed="' + (adminTab === k) + '">' + esc(n) + '</button>').join('') + '</div><div id="aBody"><p class="empty">' + esc(t('loading')) + '</p></div>';
   $('#aBack').addEventListener('click', () => go('more'));
   $('#aTabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if(!b) return; adminTab = b.dataset.tab; renderAdmin(); });
   try{ adminData = await rpc('admin_site', { p_site: state.siteId }); }catch(e){ $('#aBody').innerHTML = '<p class="err">' + esc(errText(e)) + '</p>'; return; }
   if(state.view !== 'admin') return;
-  ({ people: adminPeople, ticks: adminTicks, locations: adminLocations, lists: adminLists, sites: adminSites }[adminTab])($('#aBody'));
+  ({ settings: adminSettings, people: adminPeople, ticks: adminTicks, locations: adminLocations, lists: adminLists, sites: adminSites }[adminTab])($('#aBody'));
 }
 const reloadAdmin = async () => { await loadSite().catch(() => {}); renderAdmin(); };
 // Adding people, passwords and switching off all run as database functions: no Edge Function to set up.
@@ -968,6 +1215,53 @@ async function callUsersFn(body){
   if(body.action === 'reset_password') return rpc('admin_reset_password', { p_user: body.user_id, p_password: body.password });
   if(body.action === 'set_active') return rpc('admin_set_active', { p_user: body.user_id, p_active: !!body.active });
   throw new Error('BAD_ACTION');
+}
+// Site settings: the configuration page (branding, project details, report numbers, working day, rules, language).
+function adminSettings(el){
+  const S = Object.assign({}, adminData.settings || {});
+  let logo = S.logo || '';
+  const inp = (id, key, label, ph, max) => '<div class="grow" style="min-width:200px"><label class="f" for="' + id + '">' + esc(label) + '</label><input id="' + id + '" data-s="' + key + '" maxlength="' + (max || 120) + '" value="' + esc(S[key] ?? '') + '" placeholder="' + esc(ph || '') + '"></div>';
+  const group = (title, sub, body, open) => '<details class="sg"' + (open ? ' open' : '') + '><summary><span class="sg-title">' + esc(title) + '</span><span class="sg-sub">' + esc(sub) + '</span></summary><div class="card">' + body + '</div></details>';
+  el.innerHTML =
+    group(t('sg_brand'), t('sg_brand_sub'),
+      '<label class="f">' + esc(t('site_logo')) + '</label><div class="logo-preview"><img id="ssLogo" alt=""></div>' +
+      '<div class="row"><label class="btn s">⬆ ' + esc(t('upload_logo')) + '<input type="file" accept="image/png,image/jpeg,image/webp" id="ssLogoIn" hidden></label><button type="button" class="btn s" id="ssLogoDel">' + esc(t('use_company_logo')) + '</button></div>' +
+      '<p class="hint">' + esc(t('logo_help')) + '</p>' +
+      '<div class="row">' + inp('ssName', 'name', t('site_name'), '', 80) + inp('ssProj', 'project_name', t('project_name'), 'Al Hamra Waterfront') + '</div>' +
+      '<div class="row">' + inp('ssCode', 'project_code', t('project_code'), '18039', 30) + inp('ssClient', 'client', t('client')) + '</div>' +
+      '<div class="row">' + inp('ssMc', 'main_contractor', t('main_contractor')) + inp('ssCons', 'consultant', t('consultant')) + '</div>', true) +
+    group(t('sg_reports'), t('sg_reports_sub'),
+      '<div class="row">' + inp('ssPrefix', 'report_prefix', t('report_prefix'), S.code, 12) +
+        '<div class="grow" style="min-width:200px"><label class="f" for="ssHours">' + esc(t('default_hours')) + '</label><input id="ssHours" data-s="default_hours" type="number" inputmode="decimal" min="1" max="16" step="0.5" value="' + esc(S.default_hours ?? 8) + '"></div>' +
+        '<div class="grow" style="min-width:200px"><label class="f" for="ssCut">' + esc(t('cutoff_time')) + '</label><input id="ssCut" data-s="cutoff_time" type="time" value="' + esc(S.cutoff_time || '') + '"></div></div>' +
+      '<p class="hint" id="ssPrefixEg"></p><p class="hint">' + esc(t('cutoff_help')) + '</p>') +
+    group(t('sg_rules'), t('sg_rules_sub'),
+      '<label class="chk"><input type="checkbox" id="ssPhotos"' + (S.photos_required ? ' checked' : '') + '> ' + esc(t('rule_photos')) + '</label>' +
+      '<div style="max-width:320px"><label class="f" for="ssIdle">' + esc(t('rule_idle')) + '</label><input id="ssIdle" type="number" inputmode="numeric" min="1" max="100" placeholder="' + esc(t('off')) + '" value="' + esc(S.idle_remark_pct ?? '') + '"></div>' +
+      '<p class="hint">' + esc(t('rules_help')) + '</p>') +
+    group(t('sg_language'), t('sg_language_sub'),
+      '<label class="f" for="ssLang">' + esc(t('default_language')) + '</label><select id="ssLang">' + LANGS.map(([k, n]) => '<option value="' + k + '"' + (S.default_language === k ? ' selected' : '') + '>' + n + '</option>').join('') + '</select>' +
+      '<p class="hint">' + esc(t('default_language_help')) + '</p>') +
+    '<p class="err" id="ssErr" role="alert"></p><button class="btn p block" id="ssSave">' + esc(t('save_settings')) + '</button>' +
+    (S.updated_at ? '<p class="hint">' + esc(t('last_changed', { n: S.updated_by || '', d: fmtDate(S.updated_at) + ' ' + fmtTime(S.updated_at) })) + '</p>' : '');
+  const showLogo = () => { $('#ssLogo', el).src = logo || companyLogo(); $('#ssLogoDel', el).hidden = !logo; };
+  const showPrefix = () => { const p = ($('#ssPrefix', el).value.trim() || S.code || '').toUpperCase(), l = (adminData.locations[0] || {}).code || 'TA';
+    $('#ssPrefixEg', el).textContent = t('prefix_example', { code: p + '-' + l + '-0001' }); };
+  showLogo(); showPrefix();
+  $('#ssPrefix', el).addEventListener('input', showPrefix);
+  $('#ssLogoIn', el).addEventListener('change', async (e) => { const f = e.target.files[0]; if(!f) return; try{ logo = await shrinkLogo(f); showLogo(); }catch(x){ toast(t('e_BAD_LOGO')); } e.target.value = ''; });
+  $('#ssLogoDel', el).addEventListener('click', () => { logo = ''; showLogo(); });
+  $('#ssSave', el).addEventListener('click', async () => {
+    const err = $('#ssErr', el); err.textContent = '';
+    const p = { logo, photos_required: $('#ssPhotos', el).checked, idle_remark_pct: $('#ssIdle', el).value.trim(), default_language: $('#ssLang', el).value };
+    $$('[data-s]', el).forEach((i) => { p[i.dataset.s] = i.value.trim(); });
+    p.report_prefix = (p.report_prefix || '').toUpperCase();
+    if(p.report_prefix === (S.code || '')) p.report_prefix = '';
+    const b = $('#ssSave', el); b.disabled = true;
+    try{ adminData.settings = await rpc('admin_save_site_settings', { p_site: state.siteId, p });
+      const boot = await rpc('app_bootstrap'); state.sites = boot.sites; await loadSite().catch(() => {}); render(); toast(t('saved')); }
+    catch(x){ err.textContent = errText(x); b.disabled = false; }
+  });
 }
 function adminPeople(el){
   const A = adminData, locName = (id) => (A.locations.find((l) => l.id === id) || {}).name || '';
@@ -1101,9 +1395,22 @@ function listItemForm(kind, item){
     }));
 }
 function adminSites(el){
-  el.innerHTML = '<div class="card"><h2>' + esc(t('sites')) + '</h2><table><tbody>' + state.sites.map((s) => '<tr><td><b>' + esc(s.code) + '</b></td><td>' + esc(s.name) + '</td></tr>').join('') + '</tbody></table></div>' +
+  const C = adminData.company || {};
+  let clogo = C.logo || '';
+  el.innerHTML = '<div class="card"><h2>' + esc(t('company')) + '</h2><p class="hint" style="margin-top:0">' + esc(t('company_help')) + '</p>' +
+    '<div class="logo-preview"><img id="coLogo" alt=""></div><div class="row"><label class="btn s">⬆ ' + esc(t('upload_logo')) + '<input type="file" accept="image/png,image/jpeg,image/webp" id="coLogoIn" hidden></label><button type="button" class="btn s" id="coLogoDel">' + esc(t('standard_logo')) + '</button></div>' +
+    '<div class="row" style="margin-top:8px"><div class="grow"><label class="f" for="coName">' + esc(t('company_name')) + '</label><input id="coName" maxlength="80" value="' + esc(C.name || '') + '"></div><button class="btn p" id="coSave">' + esc(t('save')) + '</button></div><p class="err" id="coErr"></p></div>' +
+    '<div class="card"><h2>' + esc(t('sites')) + '</h2><table><tbody>' + state.sites.map((s) => '<tr><td><b>' + esc(s.code) + '</b></td><td>' + esc(s.name) + '</td></tr>').join('') + '</tbody></table></div>' +
     '<div class="card"><h2>' + esc(t('add_site')) + '</h2><div class="row"><div style="flex:0 1 120px"><label class="f" for="nsCode">' + esc(t('code')) + '</label><input id="nsCode" maxlength="12" placeholder="WF2"></div>' +
     '<div class="grow"><label class="f" for="nsName">' + esc(t('name')) + '</label><input id="nsName" maxlength="80"></div><button class="btn p" id="nsAdd">' + esc(t('add')) + '</button></div><p class="hint">' + esc(t('add_site_help')) + '</p><p class="err" id="nsErr"></p></div>';
+  const showC = () => { $('#coLogo', el).src = clogo || 'logo.png'; $('#coLogoDel', el).hidden = !clogo; };
+  showC();
+  $('#coLogoIn', el).addEventListener('change', async (e) => { const f = e.target.files[0]; if(!f) return; try{ clogo = await shrinkLogo(f); showC(); }catch(x){ toast(t('e_BAD_LOGO')); } e.target.value = ''; });
+  $('#coLogoDel', el).addEventListener('click', () => { clogo = ''; showC(); });
+  $('#coSave', el).addEventListener('click', async () => {
+    try{ await rpc('admin_save_company', { p: { name: $('#coName', el).value, logo: clogo } }); await refreshBranding(); adminData.company = { name: $('#coName', el).value, logo: clogo }; toast(t('saved')); }
+    catch(e){ $('#coErr', el).textContent = errText(e); }
+  });
   $('#nsAdd', el).addEventListener('click', async () => {
     try{ const id = await rpc('admin_create_site', { p_code: $('#nsCode', el).value, p_name: $('#nsName', el).value });
       const boot = await rpc('app_bootstrap'); state.sites = boot.sites; state.siteId = id; store.set('wf-site', id); adminTab = 'locations'; await reloadAdmin(); toast(t('saved')); }

@@ -15,13 +15,13 @@ begin
     else perform t.ok(p_name || ' (got: ' || sqlerrm || ')', false); end if;
   end;
 end $$;
-grant usage on schema t to authenticated; grant execute on all functions in schema t to authenticated;
+grant usage on schema t to authenticated, anon; grant execute on all functions in schema t to authenticated, anon;
 
 create table t.ids (name text primary key, id uuid);
 grant select, insert on t.ids to authenticated;
 create or replace function t.id(p text) returns uuid language sql stable as $$ select id from t.ids where name = p $$;
 create or replace function t.sig() returns text language sql immutable as $$ select 'data:image/png;base64,' || repeat('iVBORw0KGgo', 40) $$;
-grant execute on all functions in schema t to authenticated;
+grant execute on all functions in schema t to authenticated, anon;
 
 -- people
 do $$ declare r record; v uuid; begin
@@ -62,7 +62,7 @@ create or replace function t.report(p_client uuid, p_loc uuid, p_carp int defaul
     'labour', jsonb_build_array(jsonb_build_object('trade_id', t.id('trade_carp'), 'workers', p_carp), jsonb_build_object('trade_id', t.id('trade_help'), 'workers', 4)),
     'work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 100, 'workers', p_work)))
 $$;
-grant execute on all functions in schema t to authenticated;
+grant execute on all functions in schema t to authenticated, anon;
 insert into t.ids values ('c1', gen_random_uuid()), ('c2', gen_random_uuid()), ('c3', gen_random_uuid()), ('c4', gen_random_uuid());
 
 -- ---- reporting and who sees what
@@ -218,3 +218,84 @@ do $$ begin perform public.setup_main_admin('Boss@Example.com', 'Big Boss', 'man
   perform t.ok('setup_main_admin makes the sign-in and the main admin in one line', exists (select 1 from public.profiles p join auth.users u on u.id = p.id
     where u.email = 'boss@example.com' and p.is_main_admin and u.encrypted_password = extensions.crypt('bosspass99', u.encrypted_password))); end $$;
 select t.fails('setup_main_admin without a password for a new email explains what to add', $q$ select public.setup_main_admin('nobody@example.com', 'No Body', 'manager') $q$, '4th value');
+
+-- ================================================================ build 2
+select t.ok('report numbers: first report on Tower A is WF-TA-0001', (select report_code from public.reports where id = t.id('r1')) = 'WF-TA-0001');
+select t.ok('numbers run per location', (select report_code from public.reports where client_id = t.id('c3')) = 'WF-TA-0002');
+-- notifications from the reports above
+select t.login(t.id('eng'));
+select t.ok('engineer on the tower was told about the new reports', (public.my_notifications() -> 'items') @> '[{"kind":"submitted"}]');
+do $$ begin perform public.read_notifications(null); end $$;
+select t.ok('mark all read', (public.my_notifications() ->> 'unread')::int = 0);
+select t.logout();
+select t.login(t.id('mgr'));
+select t.ok('manager was told when a report was verified', (public.my_notifications() -> 'items') @> '[{"kind":"verified"}]');
+select t.logout();
+select t.login(t.id('f3'));
+select t.ok('foreman on another tower got nothing about Tower A', (public.my_notifications() ->> 'unread')::int = 0);
+select t.fails('nobody can write notifications directly', $q$ insert into public.notifications (user_id, site_id, kind) values (t.id('f3'), t.id('wf'), 'approved') $q$, 'permission denied');
+select t.logout();
+select t.login(t.id('f1'));
+select t.ok('the writer was told when the report was approved', (public.my_notifications() -> 'items') @> '[{"kind":"approved","report_code":"WF-TA-0001"}]');
+select t.ok('people only see their own notifications', (select count(*) from public.notifications where user_id <> t.id('f1')) = 0);
+select t.logout();
+
+-- site settings
+select t.login(t.id('f1'));
+select t.fails('a foreman cannot change site settings', $q$ select public.admin_save_site_settings(t.id('wf'), '{"project_name":"X"}') $q$, 'ADMINS_ONLY');
+select t.fails('a foreman cannot change the company logo', $q$ select public.admin_save_company('{"name":"X Co"}') $q$, 'MAIN_ADMIN_ONLY');
+select t.logout();
+select t.login(t.id('admin'));
+do $$ declare r jsonb; begin
+  r := public.admin_save_site_settings(t.id('wf'), jsonb_build_object('project_name', 'Waterfront Towers', 'project_code', '18039', 'client', 'Al Hamra',
+    'report_prefix', 'awf', 'default_language', 'hi', 'default_hours', 10, 'cutoff_time', '00:01', 'photos_required', true, 'idle_remark_pct', 20,
+    'logo', 'data:image/png;base64,' || repeat('iVBORw0KGgo', 30)));
+  perform t.ok('admin saves the site settings', r ->> 'project_code' = '18039' and r ->> 'report_prefix' = 'AWF' and r ->> 'cutoff_time' = '00:01');
+end $$;
+select t.fails('a logo that is not an image is refused', $q$ select public.admin_save_site_settings(t.id('wf'), '{"logo":"javascript:alert(1)"}') $q$, 'BAD_LOGO');
+select t.fails('silly hours are refused', $q$ select public.admin_save_site_settings(t.id('wf'), '{"default_hours":40}') $q$, 'BAD_SETTING');
+do $$ begin perform public.admin_save_company('{"name":"Al Hamra Construction & Development","logo":""}'); perform t.ok('main admin saves the company name', true); end $$;
+select t.ok('site settings reach everyone on the site', public.site_data(t.id('wf')) -> 'settings' ->> 'project_name' = 'Waterfront Towers');
+do $$ declare r jsonb; begin
+  r := public.admin_create_person(t.id('wf'), 'wf7777', 'firstpass1', 'Hindi Speaker', 'chargehand', false, array[t.id('loc_ta')]);
+  perform t.ok('new people start in the site language', (select language from public.profiles where id = (r ->> 'id')::uuid) = 'hi');
+end $$;
+select t.logout();
+set role anon;
+select t.ok('the sign-in screen can read the company name before sign-in', public.public_branding() ->> 'name' = 'Al Hamra Construction & Development');
+select t.fails('but not the site settings', $q$ select count(*) from public.sites $q$, 'permission denied');
+reset role;
+
+-- rules, late, "Other" reason
+insert into t.ids values ('c5', gen_random_uuid()), ('c6', gen_random_uuid());
+insert into t.ids select 'idle_other', id from public.idle_reasons where key = 'other';
+select t.login(t.id('f1'));
+select t.fails('photo needed when the site asks for one', $q$ select public.save_report(t.report(t.id('c5'), t.id('loc_ta'))) $q$, 'PHOTO_NEEDED');
+select t.fails('many idle workers need a remark', $q$ select public.save_report(t.report(t.id('c5'), t.id('loc_ta')) || '{"attachments":1,"idle_workers":5}') $q$, 'REMARKS_NEEDED_IDLE');
+select t.fails('"Other" idle reason needs the reason typed', $q$ select public.save_report(t.report(t.id('c5'), t.id('loc_ta')) || jsonb_build_object('attachments', 1, 'idle_reason_id', t.id('idle_other'))) $q$, 'IDLE_OTHER_NEEDED');
+do $$ declare r jsonb; begin
+  r := public.save_report(t.report(t.id('c5'), t.id('loc_ta')) || jsonb_build_object('attachments', 1, 'idle_reason_id', t.id('idle_other'), 'idle_other', 'Waiting for the hoist'));
+  perform t.ok('report with the new prefix and typed reason', r ->> 'report_code' = 'AWF-TA-0003'
+    and (select idle_other from public.reports where client_id = t.id('c5')) = 'Waiting for the hoist');
+  perform t.ok('sent after the cut-off time is marked late', (select late from public.reports where client_id = t.id('c5')));
+end $$;
+insert into t.ids select 'r5', id from public.reports where client_id = t.id('c5');
+-- attachments
+do $$ begin
+  perform public.add_attachment(t.id('r5'), t.id('wf') || '/' || t.id('r5') || '/' || gen_random_uuid() || '.pdf', 'delivery note.pdf', 'application/pdf', 120000);
+  perform t.ok('a PDF can be attached', (select mime from public.report_photos where report_id = t.id('r5')) = 'application/pdf');
+end $$;
+select t.fails('program files cannot be attached', $q$ select public.add_attachment(t.id('r5'), t.id('wf') || '/' || t.id('r5') || '/' || gen_random_uuid() || '.exe', 'x.exe', '', 10) $q$, 'BAD_PATH');
+select t.fails('files over 15 MB are refused', $q$ select public.add_attachment(t.id('r5'), t.id('wf') || '/' || t.id('r5') || '/' || gen_random_uuid() || '.pdf', 'big.pdf', 'application/pdf', 20000000) $q$, 'FILE_TOO_BIG');
+do $$ begin insert into storage.objects (bucket_id, name) values ('report-photos', t.id('wf') || '/' || t.id('r5') || '/' || gen_random_uuid() || '.xlsx');
+  perform t.ok('storage takes an Excel file for his report', true); end $$;
+select t.ok('register shows the report number and file count', (public.list_reports(t.id('wf'), '{"q":"AWF-TA-0003"}') -> 'rows' -> 0 ->> 'files')::int = 1);
+select t.logout();
+select t.login(t.id('eng'));
+select t.ok('daily summary adds up the day', (public.daily_summary(t.id('wf'), (now() at time zone 'Asia/Dubai')::date) -> 'totals' ->> 'reports')::int >= 2
+  and public.daily_summary(t.id('wf'), (now() at time zone 'Asia/Dubai')::date) -> 'missing' ? 'Tower B');
+select t.ok('missing reports lists towers with nothing today', public.missing_reports(t.id('wf'), (now() at time zone 'Asia/Dubai')::date) @> '[{"code":"TB"}]');
+select t.logout();
+select t.login(t.id('ch'));
+select t.ok('the charge hand only sees his own towers in the missing list', not (public.missing_reports(t.id('wf'), (now() at time zone 'Asia/Dubai')::date) @> '[{"code":"TB"}]'));
+select t.logout();
