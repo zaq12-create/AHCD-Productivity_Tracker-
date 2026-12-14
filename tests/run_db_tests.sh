@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Database rule checks on a throwaway local Postgres:
+#   PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"; db="${TEST_DB:-wf_test}"
+psql -X -q -d postgres -c "drop database if exists $db" -c "create database $db" >/dev/null
+P="psql -X -q -v ON_ERROR_STOP=1 -d $db"
+$P -f "$here/supabase_shim.sql" >/dev/null
+for i in 1 2; do out="$($P -f "$here/../sql/001_setup.sql" 2>&1)" || { echo "$out"; exit 1; }; done   # twice: it must be safe to re-run
+echo "$out" | grep -q MISSING && { echo "$out"; echo "FAIL a setup check says MISSING"; exit 1; }
+out="$($P -f "$here/db_tests.sql" 2>&1)" || { echo "$out"; exit 1; }
+echo "$out" | grep -o 'RESULT|.*' | sed -E 's/^RESULT\|ok\|/ok   /; s/^RESULT\|FAIL\|/FAIL /'
+n=$(echo "$out" | grep -c 'RESULT|'); bad=$(echo "$out" | grep -c 'RESULT|FAIL' || true)
+echo "$((n - bad)) passed, $bad failed"; [ "$bad" = 0 ]
