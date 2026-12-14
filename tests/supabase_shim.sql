@@ -10,8 +10,19 @@ end $$;
 create schema auth; create schema extensions; create schema storage;
 create extension pgcrypto with schema extensions;
 
-create table auth.users (id uuid primary key default gen_random_uuid(), email text, encrypted_password text,
-  raw_user_meta_data jsonb not null default '{}', updated_at timestamptz default now());
+-- auth.users and auth.identities carry the same columns as Supabase's own (nullable, as there),
+-- so the in-app "add a person" functions are tested against the real shape.
+create table auth.users (instance_id uuid, id uuid primary key default gen_random_uuid(), aud varchar(255), role varchar(255),
+  email varchar(255), encrypted_password varchar(255), email_confirmed_at timestamptz,
+  raw_app_meta_data jsonb, raw_user_meta_data jsonb not null default '{}', created_at timestamptz, updated_at timestamptz default now(),
+  confirmation_token varchar(255), recovery_token varchar(255), email_change_token_new varchar(255), email_change varchar(255),
+  email_change_token_current varchar(255) default '', phone_change text default '', phone_change_token varchar(255) default '',
+  reauthentication_token varchar(255) default '', banned_until timestamptz, last_sign_in_at timestamptz,
+  is_sso_user boolean not null default false, is_anonymous boolean not null default false);
+create table auth.identities (provider_id text not null, user_id uuid not null references auth.users (id) on delete cascade,
+  identity_data jsonb not null, provider text not null, last_sign_in_at timestamptz, created_at timestamptz, updated_at timestamptz,
+  email text generated always as (lower(identity_data ->> 'email')) stored, id uuid primary key default gen_random_uuid(),
+  unique (provider_id, provider));
 create table auth.sessions (id uuid primary key default gen_random_uuid(), user_id uuid);
 create table auth.mfa_factors (id uuid primary key default gen_random_uuid(), user_id uuid, status text);
 

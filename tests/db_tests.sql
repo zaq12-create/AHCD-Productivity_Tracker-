@@ -18,7 +18,7 @@ end $$;
 grant usage on schema t to authenticated; grant execute on all functions in schema t to authenticated;
 
 create table t.ids (name text primary key, id uuid);
-grant select on t.ids to authenticated;
+grant select, insert on t.ids to authenticated;
 create or replace function t.id(p text) returns uuid language sql stable as $$ select id from t.ids where name = p $$;
 create or replace function t.sig() returns text language sql immutable as $$ select 'data:image/png;base64,' || repeat('iVBORw0KGgo', 40) $$;
 grant execute on all functions in schema t to authenticated;
@@ -175,3 +175,46 @@ select t.logout();
 select t.login(t.id('ch'));
 select t.fails('charge hand cannot export by default', $q$ select public.export_data(t.id('wf'), 'loc', jsonb_build_object('from', current_date, 'to', current_date)) $q$, 'NOT_ALLOWED_EXPORT');
 select t.logout();
+
+-- ---- people accounts made inside the database (no Edge Function)
+select t.login(t.id('admin'));
+do $$ declare r jsonb; begin
+  r := public.admin_create_person(t.id('wf'), ' WF1234 ', 'firstpass1', 'New Foreman', 'super_foreman', false, array[t.id('loc_ta')]);
+  insert into t.ids values ('new', (r ->> 'id')::uuid);
+  perform t.ok('admin adds a person by employee ID', r ->> 'login' = 'wf1234');
+end $$;
+select t.fails('the same ID cannot be added twice', $q$ select public.admin_create_person(t.id('wf'), 'wf1234', 'firstpass1', 'Copy', 'engineer') $q$, 'LOGIN_TAKEN');
+select t.fails('short passwords are refused', $q$ select public.admin_create_person(t.id('wf'), 'wf9999', 'short', 'Some One', 'engineer') $q$, 'PASSWORD_8_CHARACTERS');
+select t.fails('odd IDs are refused', $q$ select public.admin_create_person(t.id('wf'), 'wf 99/9', 'firstpass1', 'Some One', 'engineer') $q$, 'BAD_LOGIN_ID');
+select t.fails('admins cannot reach the sign-in tables directly', $q$ select count(*) from auth.users $q$, 'permission denied');
+select t.fails('admins cannot call the inner account maker', $q$ select private.make_login('x@y.com', 'firstpass1', 'X') $q$, 'permission denied');
+select t.logout();
+select t.ok('the new sign-in is confirmed, with its email identity', exists (select 1 from auth.users u join auth.identities i on i.user_id = u.id
+  where u.id = t.id('new') and u.email = 'wf1234@wf.local' and u.email_confirmed_at is not null and u.aud = 'authenticated'
+  and u.confirmation_token = '' and i.provider = 'email' and i.provider_id = u.id::text));
+select t.ok('the password works', exists (select 1 from auth.users where id = t.id('new') and encrypted_password = extensions.crypt('firstpass1', encrypted_password)));
+select t.ok('the new person is on the site and tower', exists (select 1 from public.user_locations where user_id = t.id('new') and location_id = t.id('loc_ta'))
+  and exists (select 1 from public.profiles where id = t.id('new') and role = 'super_foreman' and login_id = 'wf1234'));
+select t.login(t.id('f1'));
+select t.fails('a foreman cannot add people', $q$ select public.admin_create_person(t.id('wf'), 'wf5555', 'firstpass1', 'Some One', 'engineer') $q$, 'ADMINS_ONLY');
+select t.fails('a foreman cannot reset passwords', $q$ select public.admin_reset_password(t.id('new'), 'hacked1234') $q$, 'ADMINS_ONLY');
+select t.logout();
+select t.login(t.id('z'));
+select t.fails('someone on another site cannot switch them off', $q$ select public.admin_set_active(t.id('new'), false) $q$, 'ADMINS_ONLY');
+select t.logout();
+select t.login(t.id('admin'));
+do $$ begin perform public.admin_reset_password(t.id('new'), 'secondpass2'); perform public.admin_set_active(t.id('new'), false); end $$;
+select t.fails('admin cannot switch himself off', $q$ select public.admin_set_active(t.id('admin'), false) $q$, 'CANNOT_SWITCH_OFF_SELF');
+select t.logout();
+select t.ok('reset password works', exists (select 1 from auth.users where id = t.id('new') and encrypted_password = extensions.crypt('secondpass2', encrypted_password)));
+select t.ok('switched off: banned from signing in', (select banned_until > now() + interval '10 years' from auth.users where id = t.id('new'))
+  and not (select active from public.profiles where id = t.id('new')));
+select t.login(t.id('admin'));
+do $$ begin perform public.admin_set_active(t.id('new'), true); end $$;
+select t.logout();
+select t.ok('switched back on', (select banned_until is null from auth.users where id = t.id('new')) and (select active from public.profiles where id = t.id('new')));
+-- first admin made straight from the SQL editor
+do $$ begin perform public.setup_main_admin('Boss@Example.com', 'Big Boss', 'manager', 'bosspass99');
+  perform t.ok('setup_main_admin makes the sign-in and the main admin in one line', exists (select 1 from public.profiles p join auth.users u on u.id = p.id
+    where u.email = 'boss@example.com' and p.is_main_admin and u.encrypted_password = extensions.crypt('bosspass99', u.encrypted_password))); end $$;
+select t.fails('setup_main_admin without a password for a new email explains what to add', $q$ select public.setup_main_admin('nobody@example.com', 'No Body', 'manager') $q$, '4th value');

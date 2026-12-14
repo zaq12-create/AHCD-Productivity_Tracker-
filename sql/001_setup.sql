@@ -1053,6 +1053,88 @@ begin
   insert into public.report_photos (report_id, storage_path, added_by) values (p_report, p_path, (select auth.uid())) on conflict do nothing;
 end $$;
 
+-- ------------------------------------------------ sign-in accounts (no Edge Function needed)
+-- Admins add people, reset passwords and switch people off from inside the app. These functions
+-- write Supabase's own sign-in tables directly, so there is no Edge Function and no secret key anywhere.
+create or replace function private.login_to_email(p_login text)
+returns text language plpgsql immutable set search_path = '' as $$
+declare v text := lower(trim(coalesce(p_login, '')));
+begin
+  if v like '%@%' then
+    if v !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' then raise exception 'BAD_LOGIN_ID'; end if;
+    return v;
+  end if;
+  if v !~ '^[a-z0-9._-]{2,40}$' then raise exception 'BAD_LOGIN_ID'; end if;
+  return v || '@wf.local';
+end $$;
+
+create or replace function private.check_password(p_password text)
+returns void language plpgsql immutable set search_path = '' as $$
+begin
+  if p_password is null or length(p_password) < 8 or length(p_password) > 72 then raise exception 'PASSWORD_8_CHARACTERS'; end if;
+end $$;
+
+-- Makes a confirmed email/password sign-in account, the same rows Supabase's own "Add user" makes.
+create or replace function private.make_login(p_email text, p_password text, p_full_name text)
+returns uuid language plpgsql security definer set search_path = '' as $$
+declare v_id uuid := gen_random_uuid();
+begin
+  perform private.check_password(p_password);
+  if exists (select 1 from auth.users where lower(email) = lower(p_email)) then raise exception 'LOGIN_TAKEN'; end if;
+  insert into auth.users (instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
+    raw_app_meta_data, raw_user_meta_data, created_at, updated_at,
+    confirmation_token, recovery_token, email_change_token_new, email_change,
+    email_change_token_current, phone_change, phone_change_token, reauthentication_token)
+  values ('00000000-0000-0000-0000-000000000000', v_id, 'authenticated', 'authenticated', lower(p_email),
+    extensions.crypt(p_password, extensions.gen_salt('bf', 10)), now(),
+    '{"provider":"email","providers":["email"]}', jsonb_build_object('full_name', p_full_name), now(), now(),
+    '', '', '', '', '', '', '', '');
+  insert into auth.identities (id, user_id, provider_id, provider, identity_data, last_sign_in_at, created_at, updated_at)
+  values (gen_random_uuid(), v_id, v_id::text, 'email',
+    jsonb_build_object('sub', v_id::text, 'email', lower(p_email), 'email_verified', true, 'phone_verified', false),
+    now(), now(), now());
+  return v_id;
+end $$;
+revoke execute on function private.login_to_email(text), private.check_password(text), private.make_login(text, text, text) from public, anon, authenticated;
+
+create or replace function public.admin_create_person(p_site uuid, p_login text, p_password text, p_full_name text,
+  p_role text, p_is_admin boolean default false, p_locations uuid[] default '{}')
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare v_email text; v_login text; v_id uuid; v_name text := trim(coalesce(p_full_name, ''));
+begin
+  if not private.is_site_admin(p_site) then raise exception 'ADMINS_ONLY'; end if;
+  if length(v_name) < 2 or length(v_name) > 80 then raise exception 'NAME_NEEDED'; end if;
+  if p_role not in ('chargehand', 'super_foreman', 'engineer', 'manager', 'executive') then raise exception 'BAD_ROLE'; end if;
+  v_email := private.login_to_email(p_login);
+  v_login := case when v_email like '%@wf.local' then left(v_email, length(v_email) - 9) else v_email end;
+  v_id := private.make_login(v_email, p_password, v_name);
+  insert into public.profiles (id, full_name, login_id, role) values (v_id, v_name, v_login, p_role);
+  insert into public.site_members (site_id, user_id, is_admin) values (p_site, v_id, coalesce(p_is_admin, false));
+  insert into public.user_locations (user_id, location_id)
+    select v_id, l.id from public.locations l where l.site_id = p_site and l.id = any(coalesce(p_locations, '{}'));
+  return jsonb_build_object('id', v_id, 'login', v_login);
+end $$;
+
+create or replace function public.admin_reset_password(p_user uuid, p_password text)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.can_manage_user(p_user) then raise exception 'ADMINS_ONLY'; end if;
+  perform private.check_password(p_password);
+  update auth.users set encrypted_password = extensions.crypt(p_password, extensions.gen_salt('bf', 10)), updated_at = now()
+  where id = p_user;
+end $$;
+
+create or replace function public.admin_set_active(p_user uuid, p_active boolean)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.can_manage_user(p_user) then raise exception 'ADMINS_ONLY'; end if;
+  if p_user = (select auth.uid()) then raise exception 'CANNOT_SWITCH_OFF_SELF'; end if;
+  update auth.users set banned_until = case when p_active then null else 'infinity'::timestamptz end, updated_at = now()
+  where id = p_user;
+  if not p_active then delete from auth.sessions where user_id = p_user; end if;   -- signs them out on every phone
+  update public.profiles set active = coalesce(p_active, false) where id = p_user;
+end $$;
+
 -- Grants: the app calls only these functions.
 revoke execute on all functions in schema public from public, anon;
 do $$ declare f text; begin
@@ -1063,7 +1145,8 @@ do $$ declare f text; begin
     'admin_add_existing(uuid,text)','admin_remove_member(uuid,uuid)','admin_set_role_perm(uuid,text,text,boolean)',
     'admin_set_user_perm(uuid,uuid,text,boolean)','admin_save_location(uuid,jsonb)','admin_save_agency(uuid,jsonb)',
     'admin_save_list_item(uuid,text,jsonb)','admin_create_site(text,text)','admin_rename_site(uuid,text,boolean)',
-    'can_manage_user(uuid)','add_photo(uuid,text)'] loop
+    'can_manage_user(uuid)','add_photo(uuid,text)','admin_create_person(uuid,text,text,text,text,boolean,uuid[])',
+    'admin_reset_password(uuid,text)','admin_set_active(uuid,boolean)'] loop
     execute 'grant execute on function public.' || f || ' to authenticated';
   end loop;
 end $$;
@@ -1087,22 +1170,34 @@ create policy "wf_photos_add" on storage.objects for insert to authenticated
       and r.status in ('submitted', 'returned') and split_part(name, '/', 1) = r.site_id::text));
 
 -- ------------------------------------------------- first admin (SQL editor only)
--- After you add yourself under Authentication > Users, run for example:
---   select public.setup_main_admin('you@example.com', 'Your Name', 'executive');
-create or replace function public.setup_main_admin(p_email text, p_full_name text, p_role text default 'executive')
+-- Run once, after this file, with your own details (the password is your first password, 8+ characters):
+--   select public.setup_main_admin('you@example.com', 'Your Name', 'manager', 'YourPassword1');
+-- Roles: chargehand, super_foreman, engineer, manager, executive.
+drop function if exists public.setup_main_admin(text, text, text);
+create or replace function public.setup_main_admin(p_email text, p_full_name text, p_role text default 'manager', p_password text default null)
 returns text language plpgsql security definer set search_path = '' as $$
-declare v_id uuid;
+declare v_id uuid; v_email text := lower(trim(p_email));
 begin
-  select id into v_id from auth.users where lower(email) = lower(trim(p_email));
-  if v_id is null then raise exception 'Add this person under Authentication > Users first: %', p_email; end if;
+  if p_role not in ('chargehand', 'super_foreman', 'engineer', 'manager', 'executive') then
+    raise exception 'The role must be one of: chargehand, super_foreman, engineer, manager, executive'; end if;
+  select id into v_id from auth.users where lower(email) = v_email;
+  if v_id is null then
+    if p_password is null or length(p_password) < 8 then
+      raise exception 'Add a password of at least 8 characters as the 4th value, for example: select public.setup_main_admin(''%'', ''%'', ''%'', ''YourPassword1'');', v_email, p_full_name, p_role;
+    end if;
+    v_id := private.make_login(v_email, p_password, trim(p_full_name));
+  elsif p_password is not null then
+    perform private.check_password(p_password);
+    update auth.users set encrypted_password = extensions.crypt(p_password, extensions.gen_salt('bf', 10)), banned_until = null, updated_at = now() where id = v_id;
+  end if;
   insert into public.profiles (id, full_name, login_id, role, is_main_admin)
-  values (v_id, trim(p_full_name), lower(trim(p_email)), p_role, true)
-  on conflict (id) do update set is_main_admin = true, active = true, full_name = excluded.full_name;
+  values (v_id, trim(p_full_name), v_email, p_role, true)
+  on conflict (id) do update set is_main_admin = true, active = true, full_name = excluded.full_name, role = excluded.role;
   insert into public.site_members (site_id, user_id, is_admin) select id, v_id, true from public.sites
   on conflict (site_id, user_id) do update set is_admin = true;
-  return 'ok: ' || p_email || ' is the main admin';
+  return 'ok: ' || v_email || ' is the main admin. Sign in to the app with this email and password.';
 end $$;
-revoke execute on function public.setup_main_admin(text, text, text) from public, anon, authenticated;
+revoke execute on function public.setup_main_admin(text, text, text, text) from public, anon, authenticated;
 
 -- ------------------------------------------------------------------ seed
 insert into public.sites (code, name) values ('WF', 'Al Hamra Waterfront') on conflict (code) do nothing;

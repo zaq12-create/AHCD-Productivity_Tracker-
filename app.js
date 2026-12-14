@@ -961,11 +961,13 @@ async function renderAdmin(){
   ({ people: adminPeople, ticks: adminTicks, locations: adminLocations, lists: adminLists, sites: adminSites }[adminTab])($('#aBody'));
 }
 const reloadAdmin = async () => { await loadSite().catch(() => {}); renderAdmin(); };
+// Adding people, passwords and switching off all run as database functions: no Edge Function to set up.
 async function callUsersFn(body){
-  const { data, error } = await sb.functions.invoke('admin-users', { body });
-  if(error){ let m = error.message; try{ const j = await error.context.json(); m = j.error || m; }catch(e){} throw new Error(m); }
-  if(data && data.error) throw new Error(data.error);
-  return data;
+  if(body.action === 'create') return rpc('admin_create_person', { p_site: body.site_id, p_login: body.login, p_password: body.password,
+    p_full_name: body.full_name, p_role: body.role, p_is_admin: !!body.is_admin, p_locations: body.locations || [] });
+  if(body.action === 'reset_password') return rpc('admin_reset_password', { p_user: body.user_id, p_password: body.password });
+  if(body.action === 'set_active') return rpc('admin_set_active', { p_user: body.user_id, p_active: !!body.active });
+  throw new Error('BAD_ACTION');
 }
 function adminPeople(el){
   const A = adminData, locName = (id) => (A.locations.find((l) => l.id === id) || {}).name || '';

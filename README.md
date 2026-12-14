@@ -34,26 +34,27 @@ using the norm in force on the report date. It is never an average of percentage
 | `index.html`, `app.js`, `lang.js`, `config.js`, `supabase.js`, `sw.js`, `manifest.json`, icons | The app. Upload these to Netlify. |
 | `config.js` | Your Supabase project URL and publishable key. The only file you edit. |
 | `lang.js` | Screen words in four languages (Hindi, Urdu, Arabic machine-translated: please have them checked). |
-| `sql/001_setup.sql` | The whole database: tables, rules, functions, starting data. |
-| `supabase/functions/admin-users/index.ts` | Edge Function for adding people and setting passwords. |
+| `sql/001_setup.sql` | The whole database: tables, rules, functions, starting data, and adding people (no Edge Function). |
 | `netlify.toml` | Netlify settings (no build; setup and test files are not served). |
 | `tests/` | Database checks and browser checks (see below). |
 
 ## Setting it up (once)
 
-1. **Supabase:** create a new project (separate from the health and safety one).
-   In **Authentication › Sign In / Providers**, turn **off** "Allow new users to sign up" (people are added by admins only).
+Only two things to do: run one SQL file in Supabase, and drag one folder into Netlify.
+
+1. **Supabase:** in **Authentication › Sign In / Providers**, turn **off** "Allow new users to sign up"
+   (people are added by admins inside the app).
 2. **Database:** SQL Editor › paste all of `sql/001_setup.sql` › Run. The last result lists 8 checks; every row must say `ok`.
-3. **You as main admin:** Authentication › Users › **Add user** › your email and a password, tick "Auto confirm".
-   Then in the SQL Editor run, with your details:
-   `select public.setup_main_admin('you@example.com', 'Your Name', 'manager');`
-   (the last word is your role: `chargehand`, `super_foreman`, `engineer`, `manager` or `executive`).
-4. **Edge Function:** Edge Functions › Deploy a new function › Via editor › name it `admin-users` ›
-   paste `supabase/functions/admin-users/index.ts` › Deploy. Leave "Verify JWT" on.
-5. **App settings:** in `config.js`, put the Project URL and the **publishable (anon)** key from
-   Project Settings › API. Never the secret / service_role key.
-6. **Netlify:** new site › drag in the repo folder (or connect this repo with no build command and publish folder `.`).
-7. Open the Netlify address on a phone, sign in, and use "Add to Home Screen" / "Install app".
+3. **You as main admin:** in the SQL Editor run this one line with your own email, name, role and first password:
+   `select public.setup_main_admin('you@example.com', 'Your Name', 'manager', 'YourPassword1');`
+   (roles: `chargehand`, `super_foreman`, `engineer`, `manager`, `executive`).
+4. **App settings:** `config.js` holds the Project URL and the **publishable** key (already filled in for the WF project).
+   Never the secret / service_role key.
+5. **Netlify:** Add new site › Deploy manually › drag in the app folder (or connect this repo, no build command, publish folder `.`).
+6. Open the Netlify address on a phone, sign in, and use "Add to Home Screen" / "Install app".
+
+There is no Edge Function: adding people, resetting passwords and switching people off are database functions
+that only site admins can use, so no secret key exists anywhere in the app.
 
 ## Adding people
 
@@ -64,7 +65,7 @@ Someone already on another site is added with **Add someone from another site**.
 
 ## Checks
 
-- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (47 checks).
+- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (65 checks).
 - The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (38 checks).
 
 ## Status
