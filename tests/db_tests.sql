@@ -68,6 +68,10 @@ insert into t.ids values ('c1', gen_random_uuid()), ('c2', gen_random_uuid()), (
 -- ---- reporting and who sees what
 select t.login(t.id('f1'));
 do $$ begin perform public.save_report(t.report(t.id('c1'), t.id('loc_ta'))); perform t.ok('foreman submits a report for his location', true); end $$;
+select t.fails('a foreman cannot change his report before it is checked (default)', $q$ select public.save_report(t.report(t.id('c1'), t.id('loc_ta'), 12)) $q$, 'NOT_ALLOWED_EDIT');
+select t.logout();
+update public.role_permissions set allowed = true where perm = 'edit_own' and role = 'super_foreman' and site_id = t.id('wf');   -- as an admin would tick it
+select t.login(t.id('f1'));
 do $$ begin perform public.save_report(t.report(t.id('c1'), t.id('loc_ta'), 12)); perform t.ok('sending the same report again changes it, not a second copy', (select count(*) from public.reports where client_id = t.id('c1')) = 1 and (select workers from public.reports where client_id = t.id('c1')) = 16); end $$;
 select t.fails('foreman cannot report for a location he is not on', $q$ select public.save_report(t.report(t.id('c2'), t.id('loc_tb'))) $q$, 'LOCATION_NOT_YOURS');
 select t.fails('more workers on activities than engaged is refused', $q$ select public.save_report(t.report(t.id('c2'), t.id('loc_ta'), 2, 20)) $q$, 'TOO_MANY_ON_WORK');
@@ -96,7 +100,10 @@ select t.ok('executive dashboard works for the executive', (public.dashboard(t.i
 select t.logout();
 select t.login(t.id('f1'));
 select t.fails('foreman cannot open the executive dashboard', $q$ select public.dashboard(t.id('wf'), 'exec', jsonb_build_object('from', current_date, 'to', current_date)) $q$, 'NOT_ALLOWED_EXEC');
-select t.ok('foreman location dashboard counts his tower', (public.dashboard(t.id('wf'), 'loc', jsonb_build_object('from', current_date - 1, 'to', current_date + 1)) -> 'kpi' ->> 'workers')::int = 16);
+select t.fails('foreman starts without the dashboard (Home screen instead)', $q$ select public.dashboard(t.id('wf'), 'loc', jsonb_build_object('from', current_date, 'to', current_date)) $q$, 'NOT_ALLOWED_DASHBOARD');
+select t.logout(); select t.login(t.id('eng'));
+select t.ok('engineer location dashboard counts the tower', (public.dashboard(t.id('wf'), 'loc', jsonb_build_object('from', current_date - 1, 'to', current_date + 1)) -> 'kpi' ->> 'workers')::int = 16);
+select t.logout(); select t.login(t.id('f1'));
 select t.logout();
 
 -- ---- charge hand
@@ -298,4 +305,196 @@ select t.ok('missing reports lists towers with nothing today', public.missing_re
 select t.logout();
 select t.login(t.id('ch'));
 select t.ok('the charge hand only sees his own towers in the missing list', not (public.missing_reports(t.id('wf'), (now() at time zone 'Asia/Dubai')::date) @> '[{"code":"TB"}]'));
+select t.logout();
+
+-- ---- build 3: idle lines, hours per line, equipment, floors, weather, plans, alerts
+insert into t.ids values ('c7', gen_random_uuid()), ('c8', gen_random_uuid()), ('c9', gen_random_uuid());
+insert into t.ids select 'idle_mat', id from public.idle_reasons where key = 'material';
+insert into t.ids select 'eq_crane', id from public.equipment_types where key = 'tower_crane';
+create or replace function t.report3(p_client uuid, p_extra jsonb default '{}') returns jsonb language sql as $$
+  select (t.report(p_client, t.id('loc_ta')) - 'idle_workers') || jsonb_build_object('attachments', 1, 'remarks', 'Build 3 test', 'floor', 'Roof deck',
+    'work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 100, 'workers', 8, 'hours', 5)),
+    'idle', jsonb_build_array(jsonb_build_object('reason_id', t.id('idle_mat'), 'workers', 4, 'hours', 3),
+                              jsonb_build_object('reason_id', t.id('idle_other'), 'workers', 2, 'hours', 2, 'note', 'Crane broke down')),
+    'equipment', jsonb_build_array(jsonb_build_object('equipment_id', t.id('eq_crane'), 'units', 1, 'hours_used', 6, 'hours_idle', 2)),
+    'weather', jsonb_build_object('temp_max', 41.23, 'humidity', 60, 'junk', 'x')) || p_extra
+$$;
+grant execute on all functions in schema t to authenticated, anon;
+select t.login(t.id('f1'));
+do $$ declare r jsonb; v uuid; begin
+  r := public.save_report(t.report3(t.id('c7')));
+  v := (r ->> 'id')::uuid; insert into t.ids values ('r7', v);
+  perform t.ok('report with two idle causes, own hours on a line and a crane', (select count(*) from public.report_idle where report_id = v) = 2
+    and (select count(*) from public.report_equipment where report_id = v) = 1);
+  perform t.ok('lost man-hours are workers x hours per cause', (select sum(workers * hours) from public.report_idle where report_id = v) = 16);
+  perform t.ok('first cause and total idle are kept for older screens', (select idle_workers from public.reports where id = v) = 6
+    and (select idle_reason_id from public.reports where id = v) = t.id('idle_mat'));
+  perform t.ok('efficiency uses the hours on the line', (public.get_report(v) -> 'work' -> 0 ->> 'hours')::numeric = 5 and (public.get_report(v) -> 'work' -> 0 ->> 'target')::numeric = 50);
+  perform t.ok('weather is kept, rounded, without unknown keys', (select weather from public.reports where id = v) = '{"temp_max":41.2,"humidity":60}'::jsonb);
+  perform t.ok('a new floor joins the tower''s list', public.site_data(t.id('wf')) -> 'locations' @> jsonb_build_array(jsonb_build_object('code', 'TA', 'floors', jsonb_build_array('Roof deck'))));
+  perform t.ok('the report shows idle lines, machines and line hours', jsonb_array_length(public.get_report(v) -> 'idle') = 2
+    and public.get_report(v) -> 'equipment' -> 0 ->> 'key' = 'tower_crane' and (public.get_report(v) -> 'work' -> 0 ->> 'own_hours')::numeric = 5);
+end $$;
+select t.fails('more man-hours on work and idle than worked is refused', $q$ select public.save_report(t.report3(t.id('c8'),
+  jsonb_build_object('work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 10, 'workers', 14))))) $q$, 'TOO_MANY_HOURS');
+select t.fails('hours on a line cannot be more than the day', $q$ select public.save_report(t.report3(t.id('c8'),
+  jsonb_build_object('work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 10, 'workers', 2, 'hours', 11))))) $q$, 'WORK_HOURS');
+select t.fails('"Other" on an idle line needs the reason typed', $q$ select public.save_report(t.report3(t.id('c8'),
+  jsonb_build_object('idle', jsonb_build_array(jsonb_build_object('reason_id', t.id('idle_other'), 'workers', 2, 'hours', 2))))) $q$, 'IDLE_OTHER_NEEDED');
+select t.fails('a machine cannot run more than 24 hours', $q$ select public.save_report(t.report3(t.id('c8'),
+  jsonb_build_object('equipment', jsonb_build_array(jsonb_build_object('equipment_id', t.id('eq_crane'), 'hours_used', 20, 'hours_idle', 10))))) $q$, 'EQUIP_HOURS');
+do $$ begin
+  perform public.save_report(t.report3(t.id('c8'), jsonb_build_object('idle', '[]'::jsonb, 'equipment', '[]'::jsonb,
+    'work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 10, 'workers', 8)))));
+  perform t.ok('a slow report is saved', true);
+end $$;
+select t.ok('an older phone''s single idle reason becomes an idle line', (select note from public.report_idle where report_id = t.id('r5')) = 'Waiting for the hoist');
+do $$ begin
+  perform public.add_attachment(t.id('r7'), t.id('wf') || '/' || t.id('r7') || '/' || gen_random_uuid() || '.jpg', 'shutter.jpg', 'image/jpeg', 1000, 'w:' || t.id('act_shut'));
+  perform public.add_attachment(t.id('r7'), t.id('wf') || '/' || t.id('r7') || '/' || gen_random_uuid() || '.jpg', 'x.jpg', 'image/jpeg', 1000, 'drop table');
+  perform t.ok('a photo can belong to a work line, odd tags are dropped', (select array_agg(tag order by tag) from public.report_photos where report_id = t.id('r7')) = array['', 'w:' || t.id('act_shut')]);
+end $$;
+select t.fails('a foreman cannot set planned quantities', $q$ select public.admin_save_plan(t.id('wf'), jsonb_build_object('activity_id', t.id('act_shut'), 'planned_qty', 1000)) $q$, 'NOT_ALLOWED_NORMS');
+select t.logout();
+
+select t.login(t.id('eng'));
+do $$ declare p jsonb; begin
+  perform public.admin_save_plan(t.id('wf'), jsonb_build_object('activity_id', t.id('act_shut'), 'location_id', t.id('loc_ta'), 'planned_qty', 1000,
+    'finish_date', (now() at time zone 'Asia/Dubai')::date + 30));
+  p := public.plans(t.id('wf')) -> 0;
+  perform t.ok('engineer sets a planned quantity; % complete counts reports not returned', (p ->> 'done')::numeric >= 110 and (p ->> 'pct')::numeric > 0.1
+    and p ->> 'forecast' is not null);
+  perform public.admin_save_plan(t.id('wf'), jsonb_build_object('activity_id', t.id('act_shut'), 'location_id', t.id('loc_ta'), 'planned_qty', 2000));
+  perform t.ok('saving the same plan again changes it', (select count(*) from public.activity_plans) = 1 and (select planned_qty from public.activity_plans) = 2000);
+end $$;
+do $$ declare d jsonb; begin
+  d := public.dashboard(t.id('wf'), 'loc', jsonb_build_object('from', (now() at time zone 'Asia/Dubai')::date - 1, 'to', (now() at time zone 'Asia/Dubai')::date));
+  perform t.ok('dashboard: lost hours by cause', (d -> 'kpi' ->> 'lost_hours')::numeric >= 16 and d -> 'idle' @> '[{"key":"material","hours":12}]');
+  perform t.ok('dashboard: crane hours', d -> 'equipment' @> '[{"key":"tower_crane","used":6,"idle":2}]' and (d -> 'kpi' ->> 'equip_used')::numeric = 6);
+  perform t.ok('dashboard: plan progress', jsonb_array_length(d -> 'plans') = 1);
+end $$;
+select t.ok('register filters by idle cause and low efficiency', (public.list_reports(t.id('wf'), jsonb_build_object('idle_reason_id', t.id('idle_mat'))) ->> 'total')::int = 1
+  and (public.list_reports(t.id('wf'), '{"low_eff":true}') ->> 'total')::int >= 1
+  and not (public.list_reports(t.id('wf'), '{"low_eff":true}') -> 'rows' @> jsonb_build_array(jsonb_build_object('id', t.id('r7')))));
+do $$ declare n jsonb; begin
+  n := public.my_notifications(10) -> 'alerts';
+  perform t.ok('bell alert: reports waiting for the engineer', n @> '[{"kind":"waiting"}]');
+  perform t.ok('bell alert: a tower with no report after the cut-off', n @> '[{"kind":"missing","names":["Tower B"]}]');
+  perform t.ok('bell alert: a report under 80%', n @> '[{"kind":"low_eff"}]');
+end $$;
+select t.ok('export has idle and equipment sheets', jsonb_array_length(public.export_data(t.id('wf'), 'loc', jsonb_build_object('from', (now() at time zone 'Asia/Dubai')::date - 1, 'to', (now() at time zone 'Asia/Dubai')::date)) -> 'equipment') = 1);
+select t.logout();
+select t.login(t.id('f1'));
+select t.ok('a foreman gets no checker alerts', not (public.my_notifications(10) -> 'alerts' @> '[{"kind":"waiting"}]'));
+select t.logout();
+
+select t.login(t.id('admin'));
+do $$ begin
+  perform public.admin_save_location(t.id('wf'), jsonb_build_object('id', t.id('loc_ta'), 'code', 'TA', 'name', 'Tower A', 'floors', jsonb_build_array('B1', 'G', 'L1', 'L2', 'L10')));
+  perform t.ok('admin sets the floor list in order', public.site_data(t.id('wf')) -> 'locations' @> '[{"code":"TA","floors":["B1","G","L1","L2","L10"]}]' and (select jsonb_path_query_first(public.admin_site(t.id('wf')), '$.locations[*] ? (@.code == "TA").floors')) = '["B1","G","L1","L2","L10"]'::jsonb);
+  perform public.admin_save_list_item(t.id('wf'), 'equipment_types', '{"labels":{"en":"Pile rig"}}');
+  perform t.ok('admin adds a machine to the list', exists (select 1 from public.equipment_types where key = 'pile_rig' and site_id = t.id('wf')));
+  perform public.admin_save_site_settings(t.id('wf'), '{"latitude":"25.7","longitude":"55.8","midday_break":false}');
+  perform t.ok('admin sets the site position for the weather', (public.site_data(t.id('wf')) -> 'settings' ->> 'latitude')::numeric = 25.7);
+end $$;
+select t.fails('a position off the map is refused', $q$ select public.admin_save_site_settings(t.id('wf'), '{"latitude":"125"}') $q$, 'BAD_PLACE');
+select t.logout();
+
+-- ---- build 3: QR sign-in, adding an activity with its norm, copying and deleting sites, the bin
+create table t.qrc (code text); grant select, insert on t.qrc to anon, authenticated;
+update auth.users set encrypted_password = extensions.crypt('adminpass1', extensions.gen_salt('bf', 4)) where id = t.id('admin');
+select t.login(t.id('admin'));
+do $$ declare r jsonb; begin
+  r := public.admin_make_login_code(t.id('ch'), 24);
+  insert into t.qrc values (r ->> 'code');
+  perform t.ok('admin makes a sign-in code; only its hash is kept', length(r ->> 'code') >= 30
+    and not exists (select 1 from public.login_codes where code_hash = r ->> 'code'));
+  perform t.ok('the People list shows the open code', public.admin_login_codes(t.id('wf')) ? t.id('ch')::text);
+end $$;
+select t.logout();
+select t.login(t.id('f1'));
+select t.fails('a foreman cannot make sign-in codes', $q$ select public.admin_make_login_code(t.id('ch'), 24) $q$, 'ADMINS_ONLY');
+select t.logout();
+set role anon;
+do $$ declare r jsonb; begin
+  r := public.qr_sign_in((select code from t.qrc));
+  perform t.ok('scanning the code gives a one-time sign-in', r ->> 'email' = 'ch@wf.local' and length(r ->> 'password') >= 30);
+end $$;
+select t.fails('the same code cannot be used twice', $q$ select public.qr_sign_in((select code from t.qrc)) $q$, 'QR_USED');
+select t.fails('a made-up code is refused', $q$ select public.qr_sign_in('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa') $q$, 'QR_BAD');
+reset role;
+select t.login(t.id('admin'));
+do $$ begin perform public.admin_make_login_code(t.id('ch'), 24); perform public.admin_cancel_login_codes(t.id('ch'));
+  perform t.ok('admin cancels a code', not (public.admin_login_codes(t.id('wf')) ? t.id('ch')::text)); end $$;
+select t.logout();
+update public.login_codes set code_hash = 'x', used_at = null, revoked_at = null, expires_at = now() - interval '1 hour' where id = (select id from public.login_codes order by created_at limit 1);
+update public.login_codes set code_hash = encode(extensions.digest('expiredcodeexpiredcode1', 'sha256'), 'hex') where code_hash = 'x';
+set role anon;
+select t.fails('an expired code is refused', $q$ select public.qr_sign_in('expiredcodeexpiredcode1') $q$, 'QR_EXPIRED');
+reset role;
+
+select t.login(t.id('eng'));
+do $$ declare v uuid; begin
+  v := public.add_activity(t.id('wf'), '{"labels":{"en":"Kerb stones"},"unit":"m","rate":3.5}');
+  perform t.ok('engineer adds an activity with its norm in one step', (select rate from public.activity_norms where activity_id = v) = 3.5
+    and public.site_data(t.id('wf')) -> 'activities' @> '[{"key":"kerb_stones","rate":3.5}]');
+end $$;
+select t.fails('the same activity twice is refused', $q$ select public.add_activity(t.id('wf'), '{"labels":{"en":"Kerb Stones"},"unit":"m"}') $q$, 'ACTIVITY_EXISTS');
+select t.logout();
+select t.login(t.id('ch'));
+select t.fails('a charge hand cannot add activities', $q$ select public.add_activity(t.id('wf'), '{"labels":{"en":"Paving"},"unit":"m²"}') $q$, 'NOT_ALLOWED_NORMS');
+select t.logout();
+
+select t.login(t.id('admin'));
+do $$ declare v uuid; begin
+  v := public.admin_create_site('wf2', 'Waterfront Phase 2', t.id('wf'), '{"settings":true,"locations":true,"lists":true,"norms":true,"ticks":true,"people":true}');
+  insert into t.ids values ('wf2', v);
+  perform t.ok('new site copies locations and floors', (select count(*) from public.locations where site_id = v) = (select count(*) from public.locations where site_id = t.id('wf'))
+    and exists (select 1 from public.location_floors f join public.locations l on l.id = f.location_id where l.site_id = v and l.code = 'TA' and f.name = 'L10'));
+  perform t.ok('new site copies the site''s own activities and all norms', exists (select 1 from public.activities where site_id = v and key = 'kerb_stones')
+    and (select count(*) from public.activity_norms where site_id = v) = (select count(*) from public.activity_norms where site_id = t.id('wf')));
+  perform t.ok('new site copies people and their towers, not reports', exists (select 1 from public.site_members where site_id = v and user_id = t.id('f1'))
+    and exists (select 1 from public.user_locations ul join public.locations l on l.id = ul.location_id where l.site_id = v and ul.user_id = t.id('f1') and l.code = 'TA')
+    and not exists (select 1 from public.reports where site_id = v));
+  perform t.ok('new site copies settings', (select project_name from public.sites where id = v) = '' and (select default_hours from public.sites where id = v) = 10);
+end $$;
+select t.fails('deleting needs the admin''s password', $q$ select public.admin_delete_reports(t.id('wf'), array[t.id('r7')], 'wrong') $q$, 'WRONG_PASSWORD');
+do $$ declare n int; begin
+  n := public.admin_delete_reports(t.id('wf'), array[t.id('r7'), t.id('r5')], 'adminpass1', 'test entries');
+  perform t.ok('admin deletes two reports from the register', n = 2 and not exists (select 1 from public.reports where id in (t.id('r7'), t.id('r5'))));
+  perform t.ok('they are in the bin and the log', jsonb_array_length(public.admin_bin(t.id('wf')) -> 'reports') = 2
+    and public.admin_bin(t.id('wf')) -> 'log' -> 0 ->> 'action' = 'delete_reports');
+  perform public.admin_restore_report(t.id('r7'));
+  perform t.ok('a deleted report comes back with its lines and photos', (select count(*) from public.report_idle where report_id = t.id('r7')) = 2
+    and (select count(*) from public.report_photos where report_id = t.id('r7')) = 2 and (select count(*) from public.report_events where report_id = t.id('r7')) >= 1);
+end $$;
+do $$ begin
+  perform public.admin_delete_site(t.id('wf2'), 'adminpass1');
+  perform t.ok('a deleted site disappears from the app', not (public.app_bootstrap() -> 'sites' @> jsonb_build_array(jsonb_build_object('code', 'WF2'))));
+  perform t.ok('and sits in the bin for 30 days', public.admin_bin(t.id('wf')) -> 'sites' @> jsonb_build_array(jsonb_build_object('code', 'WF2')));
+  perform public.admin_restore_site(t.id('wf2'));
+  perform t.ok('a deleted site can be put back', public.app_bootstrap() -> 'sites' @> jsonb_build_array(jsonb_build_object('code', 'WF2')));
+end $$;
+select t.logout();
+select t.login(t.id('eng'));
+select t.fails('only admins delete reports', $q$ select public.admin_delete_reports(t.id('wf'), array[t.id('r7')], 'x') $q$, 'ADMINS_ONLY');
+select t.logout();
+
+-- build 3: my reminder and my week
+select t.login(t.id('f1'));
+do $$ declare j jsonb; begin
+  j := public.set_my_reminder('00:01', '{1,2,3,4,5,6,7}');
+  perform t.ok('a foreman sets their own reminder', j ->> 'remind_at' = '00:01' and public.app_bootstrap() -> 'me' ->> 'remind_at' = '00:01');
+  perform t.ok('the bell reminds them when no report is sent today',
+    (public.my_notifications() -> 'alerts') @> '[{"kind":"reminder"}]'
+    or exists (select 1 from public.reports where author_id = t.id('f1') and report_date = (now() at time zone 'Asia/Dubai')::date));
+  j := public.set_my_reminder('', null);
+  perform t.ok('the reminder can be switched off', public.app_bootstrap() -> 'me' ->> 'remind_at' is null
+    and not ((public.my_notifications() -> 'alerts') @> '[{"kind":"reminder"}]'));
+  j := public.my_week(t.id('wf'));
+  perform t.ok('my week counts only my own reports', (j ->> 'reports')::int = (select count(*) from public.reports where author_id = t.id('f1')
+    and site_id = t.id('wf') and report_date > (now() at time zone 'Asia/Dubai')::date - 7));
+end $$;
+select t.fails('a reminder needs at least one day', $q$ select public.set_my_reminder('07:00', '{}') $q$, 'PICK_DAYS');
+select t.fails('my week only on my own sites', $q$ select public.my_week(t.id('s2')) $q$, 'NOT_ON_SITE');
 select t.logout();

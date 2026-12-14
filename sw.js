@@ -1,7 +1,7 @@
 // Service worker: lets the app open with no signal once it has been opened with signal.
 // Change CACHE_NAME whenever any app file changes, so phones pick up the new build.
-const CACHE_NAME = 'wf-labour-b2';
-const SHELL = ['./', './index.html', './app.js', './lang.js', './config.js', './supabase.js', './manifest.json', './icon-192.png', './icon-512.png', './logo.png'];
+const CACHE_NAME = 'wf-labour-b3';
+const SHELL = ['./', './index.html', './app.js', './lang.js', './tools.js', './config.js', './supabase.js', './manifest.json', './icon-192.png', './icon-512.png', './logo.png'];
 const RUNTIME = ['https://cdn.sheetjs.com/'];   // Excel tool: kept after its first use
 
 self.addEventListener('install', (e) => {
@@ -27,5 +27,14 @@ self.addEventListener('fetch', (e) => {
   e.respondWith(caches.match(req, { ignoreSearch: true }).then((hit) => {
     const net = fetch(req).then((r) => { if(r.ok){ const copy = r.clone(); caches.open(CACHE_NAME).then((c) => c.put(req, copy)); } return r; }).catch(() => hit);
     return hit || net;
+  }));
+});
+
+// Tapping the daily reminder opens the app (or brings it to the front).
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((cs) => {
+    const c = cs.find((x) => 'focus' in x);
+    return c ? c.focus() : self.clients.openWindow((e.notification.data && e.notification.data.url) || './');
   }));
 });

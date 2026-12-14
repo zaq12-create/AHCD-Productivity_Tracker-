@@ -1,6 +1,6 @@
-# WF Labour & Productivity Tracker
+# AHCD Productivity Tracker
 
-Build 2. A phone app for daily labour and productivity reports on construction sites. It runs on
+Build 3. A phone app for daily labour and productivity reports on construction sites. It runs on
 **Netlify** (the app) and **Supabase** (the database, sign-in and photos), the same way as the Site
 Observation Tracker, and installs on a phone from the browser. It has no build step and no other server.
 
@@ -26,7 +26,48 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
   sign-in screen, report numbers (WF-TA-0001), "late" after a due time, photos and files (PDF, Word, Excel) on
   reports, "Other" reason box, a notification bell, missing-report banner, printable daily summary, report rules,
   dropdown filters, tap any tile or bar to open the matching reports, colour by efficiency, faster start.
+- **Build 3:**
+  - **Home screen** with a big New report button, what is waiting on me, what was sent back, and which places
+    have no report yet. Charge hands and foremen also see **My crew today** (start a report with yesterday's crew
+    in one tap) and **My crew this week** (their own efficiency against last week) instead of a dashboard.
+  - **New defaults for charge hands and foremen:** Home, New report and a read-only register. No dashboard,
+    and they change a report only when it is sent back to them. All still adjustable in the ticks.
+  - **Lost man-hours by cause:** several idle lines per report (cause from picture tiles, workers, hours, note),
+    hours per work line, and an "every worker accounted for" bar.
+  - **Cranes and equipment:** hours working and hours standing idle per machine.
+  - **Floors list** per location (admin adds L1 to L40 in one go), **planned quantities** with % complete and a
+    forecast finish, **weather and heat** on each report (Open-Meteo, no key), the UAE summer midday break.
+  - **Alerts** in the bell: reports waiting, missing reports, efficiency under 80%, and each person's own
+    **daily reminder** (see below).
+  - **Quantity calculator** (sum, wall area minus openings, volume, rebar weight d²/162), **pictograms**, colour
+    coded steps, a **?** help on each step in four languages, **voice to text** for remarks, big status icons.
+  - **Norms:** "+ Add new activity and norm" in one step, search, activities waiting for a norm shown first.
+  - **QR sign-in:** admin makes a single-use QR code for a person (1, 3 or 7 days) and shares it by WhatsApp or
+    print. Making a new code or pressing Cancel stops the old one. Switching a person off signs them out everywhere.
+  - **Sites:** the main admin can make a site by copying the setup of another (settings, locations and floors,
+    lists, norms, ticks, people; never reports), and delete a site.
+  - **Deleting:** admins can delete one report or tick several in the register (computer screen), and the main
+    admin can delete a site. Every delete asks for the admin's own password, is written in a log, and goes to
+    **Recently deleted** for 30 days, where it can be put back.
+  - **Phone and computer:** the phone shows the essentials; wide tables (location comparison, agency league,
+    the ticks grid, extra register columns) are on the computer. The menu sits above the Netlify badge.
 - English, Hindi, Urdu, Arabic (Urdu and Arabic right to left), sunlight mode.
+
+### How norms work
+
+A norm is how much one worker should finish in one hour for an activity (for example 1.2 m² of blockwork per
+man-hour). For each work line the app works out the target (workers × hours × norm) and compares it with the
+quantity done. A norm applies from a date: changing it never changes older reports. Until an activity has a
+norm it shows "Norm pending" and is left out of efficiency. Engineers, managers and executives (the "set norms"
+tick) add activities and norms under More › Productivity norms.
+
+### The daily reminder
+
+Each person sets their own time and days under More › My daily reminder. After that time, if they have not
+sent a report that day, the bell shows a reminder and, while the app is open, the phone shows a notification.
+For an alarm that rings even when the app is closed, they add it once to their phone calendar (iPhone/Outlook
+file or Google Calendar link). Real push notifications to a closed app need a small server function and are
+not part of this build.
 
 Efficiency = earned hours ÷ spent hours (earned = quantity ÷ norm; spent = workers on the line × hours),
 using the norm in force on the report date. It is never an average of percentages.
@@ -35,7 +76,8 @@ using the norm in force on the report date. It is never an average of percentage
 
 | Path | What it is |
 | --- | --- |
-| `index.html`, `app.js`, `lang.js`, `config.js`, `supabase.js`, `sw.js`, `manifest.json`, icons | The app. Upload these to Netlify. |
+| `index.html`, `app.js`, `tools.js`, `lang.js`, `config.js`, `supabase.js`, `sw.js`, `manifest.json`, icons, `vendor/` | The app. Upload these to Netlify. |
+| `vendor/qrcode.js` | QR code maker (MIT licence, Kazuhiko Arase). |
 | `config.js` | Your Supabase project URL and publishable key. The only file you edit. |
 | `lang.js` | Screen words in four languages (Hindi, Urdu, Arabic machine-translated: please have them checked). |
 | `sql/001_setup.sql` | The whole database: tables, rules, functions, starting data, and adding people (no Edge Function). |
@@ -48,7 +90,8 @@ Only two things to do: run one SQL file in Supabase, and drag one folder into Ne
 
 1. **Supabase:** in **Authentication › Sign In / Providers**, turn **off** "Allow new users to sign up"
    (people are added by admins inside the app).
-2. **Database:** SQL Editor › paste all of `sql/001_setup.sql` › Run. The last result lists 8 checks; every row must say `ok`.
+2. **Database:** SQL Editor › paste all of `sql/001_setup.sql` › Run. The last result lists 9 checks; every row must say `ok`.
+   Run the same file again to upgrade an older build: it keeps all data.
 3. **You as main admin:** in the SQL Editor run this one line with your own email, name, role and first password:
    `select public.setup_main_admin('you@example.com', 'Your Name', 'manager', 'YourPassword1');`
    (roles: `chargehand`, `super_foreman`, `engineer`, `manager`, `executive`).
@@ -56,24 +99,27 @@ Only two things to do: run one SQL file in Supabase, and drag one folder into Ne
    Never the secret / service_role key.
 5. **Netlify:** Add new site › Deploy manually › drag in the app folder (or connect this repo, no build command, publish folder `.`).
 6. Open the Netlify address on a phone, sign in, and use "Add to Home Screen" / "Install app".
+7. Optional: to hide the Netlify badge, Netlify › Project configuration › Collaboration tools (Netlify Drawer) › off.
+   The app already lifts its menu above the badge, so nothing is hidden either way.
 
 There is no Edge Function: adding people, resetting passwords and switching people off are database functions
 that only site admins can use, so no secret key exists anywhere in the app.
 
 ## Adding people
 
-More › Admin › People › **Add a person**: employee ID (for example `WF1234`) or email, first password, name,
-role, locations and the admin tick. People with an ID sign in with the ID; behind the scenes it is
+More › Admin › People › **Add a person**: employee ID (for example `WF1234`) or email, name, role, locations
+and the admin tick. Type a first password, or leave it empty and the app shows a **QR code** to send instead. People with an ID sign in with the ID; behind the scenes it is
 `wf1234@wf.local`. Tap a person to change their role, locations, own ticks or password, or to switch them off.
 Someone already on another site is added with **Add someone from another site**.
 
 ## Checks
 
-- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (97 checks).
-- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (54 checks).
+- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (158 checks).
+- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (109 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
 
 ## Status
 
-Build 2 is ready to try. Run `sql/001_setup.sql` again to upgrade a Build 1 database (it is safe to re-run). It has been checked on a local copy of the database and in a phone-sized browser,
+Build 3 is ready to try. Run `sql/001_setup.sql` again to upgrade a Build 1 or Build 2 database (it is safe to
+re-run). It has been checked on a local copy of the database and in phone-sized and computer-sized browsers,
 not yet on a live Supabase project or on real phones. The productivity norms start empty, and Hindi, Urdu and
 Arabic need checking by site staff.

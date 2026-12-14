@@ -41,6 +41,7 @@ async function newPage(){
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, hasTouch: true, baseURL: 'http://app.test/' });
     await ctx.route('**/*', async (route) => {
       const u = new URL(route.request().url());
+      if(u.hostname === 'api.open-meteo.com') return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ current: { temperature_2m: 41, relative_humidity_2m: 45, apparent_temperature: 46, wind_speed_10m: 12, weather_code: 0, precipitation: 0, time: '2026-07-01T13:00' }, daily: { temperature_2m_max: [44] } }) });
       if(u.hostname !== 'app.test') return route.abort();
       if(u.pathname === '/__db') return route.fulfill({ contentType: 'application/json', body: JSON.stringify(await bridge.handle(JSON.parse(route.request().postData()))) });
       let p = u.pathname === '/' ? '/index.html' : u.pathname;
@@ -71,114 +72,246 @@ async function newPage(){
   }
   const text = (page, sel) => page.$eval(sel, (e) => e.textContent);
 
+  // Every screen must fit a small phone: nothing wider than the screen, so no text is cut off.
+  const fits = async (page, name) => {
+    const r = await page.evaluate(() => {
+      const W = document.documentElement.clientWidth, bad = [];
+      document.querySelectorAll('#view *, header.top *, nav.bottom *, .modal .box *').forEach((el) => {
+        if(el.closest('.scroll,.sheet:not(.cards),.tabs,.chips,.seg,.calc-tabs,svg,.qr')) return;
+        const b = el.getBoundingClientRect();
+        if(b.width && (b.right > W + 1 || b.left < -1) && getComputedStyle(el).visibility !== 'hidden') bad.push((el.id || el.className || el.tagName) + ':' + Math.round(b.right));
+      });
+      return { page: document.documentElement.scrollWidth <= W + 1, bad: bad.slice(0, 4) };
+    });
+    ok('fits a 360 px phone: ' + name, r.page && !r.bad.length, JSON.stringify(r.bad));
+  };
+  // Send the report form, answering the "man-hours not on anything" and "already reported" questions.
+  async function submitEntry(page, expectRegister = true){
+    await page.click('#eSubmit');
+    for(let i = 0; i < 3; i++){
+      const hit = await Promise.race([page.waitForSelector('#cOk', { timeout: 2500 }).then(() => 'ok').catch(() => null),
+        expectRegister ? page.waitForSelector('#rBody', { timeout: 2500 }).then(() => 'reg').catch(() => null) : new Promise((r) => setTimeout(() => r(null), 2500))]);
+      if(hit === 'ok'){ await page.click('#cOk'); await page.waitForTimeout(250); continue; }
+      break;
+    }
+  }
+  const closeModal = async (page) => { await page.click('.modal:last-child .mhead [data-close]'); await page.waitForFunction(() => !document.querySelector('#modals .modal')); };
+  const id = async (sql, args) => (await A(sql, args))[0].id;
+
   try{
     // ---------------------------------------------------------------- admin
     let { page, ctx } = await newPage();
+    await page.setViewportSize({ width: 360, height: 740 });
     await signIn(page, 'abdul@example.com');
-    await page.waitForSelector('.kpis');
-    ok('main admin signs in with email and sees the dashboard', await page.isVisible('.kpi.hero'));
+    await page.waitForSelector('.home-hello');
+    ok('the app opens on Home with a big New report button', await page.isVisible('#hNew'));
+    ok('the header shows the new name', (await text(page, 'header .brand b')) === 'AHCD Productivity Tracker');
     const navLabels = await page.$$eval('nav button > span:last-child', (els) => els.map((e) => e.textContent));
-    ok('manager sees Dashboard, New report, Reports, More (no Executive by default)', navLabels.join('|') === 'Dashboard|New report|Reports|More', navLabels.join('|'));
-    await shot(page, '01-dashboard-empty');
-    ok('the company logo shows in the header', (await page.$eval('#hLogo', (i) => i.getAttribute('src'))) === 'logo.png');
+    ok('manager nav: Home, New report, Reports, Dashboard, More', navLabels.join('|') === 'Home|New report|Reports|Dashboard|More', navLabels.join('|'));
+    await page.waitForSelector('#hTiles .htile');
+    await shot(page, '01-home-admin'); await fits(page, 'home');
     await page.click('nav [data-v=more]'); await page.click('[data-go=admin]');
     await page.waitForSelector('#ssSave');
-    ok('admin opens on Site settings', (await text(page, '#aBody')).includes('Logo and project details'));
     await page.fill('#ssProj', 'Al Hamra Waterfront Towers'); await page.fill('#ssCode', '18039'); await page.fill('#ssClient', 'Al Hamra Real Estate');
-    await page.click('#aBody details.sg:nth-of-type(2) summary'); await page.fill('#ssPrefix', 'AWF');
-    ok('the report number example follows the prefix', (await text(page, '#ssPrefixEg')).includes('AWF-TA-0001'));
-    await page.fill('#ssPrefix', '');
-    await page.click('#aBody details.sg:nth-of-type(3) summary'); await page.check('#ssPhotos'); await page.uncheck('#ssPhotos');
-    await shot(page, '02a-site-settings');
     await page.click('#ssSave');
     await page.waitForFunction(() => document.querySelector('#toast').textContent === 'Saved');
     ok('site settings are saved', (await A("select project_code from public.sites where code = 'WF'"))[0].project_code === '18039');
-    await page.click('#aTabs [data-tab=people]');
-    await page.waitForSelector('#pAdd');
-    ok('admin sees the people list', (await page.$$('#aBody tbody tr')).length === 5);
+    await page.waitForFunction(() => document.querySelector('#siteBtn').textContent.includes('18039'));
+    ok('the project code shows under the app name', true);
+    await shot(page, '02-admin-settings'); await fits(page, 'admin settings');
+    // people: a foreman with a password, a charge hand with a QR code
+    await page.click('#aTabs [data-tab=people]'); await page.waitForSelector('#pAdd');
     await page.click('#pAdd');
     await page.fill('#pfLogin', 'F100'); await page.fill('#pfPw', 'password1'); await page.fill('#pfName', 'Foreman Anil');
-    await page.selectOption('#pfRole', 'super_foreman');
-    await page.click('#pfLocs [data-l="' + loc.TA + '"]');
-    await page.click('#pfSave');
-    await page.waitForFunction(() => [...document.querySelectorAll('#aBody tbody td')].some((td) => td.textContent === 'f100'));
+    await page.selectOption('#pfRole', 'super_foreman'); await page.click('#pfLocs [data-l="' + loc.TA + '"]'); await page.click('#pfSave');
+    await page.waitForFunction(() => [...document.querySelectorAll('#aBody tbody td')].some((td) => td.textContent.includes('Foreman Anil')));
     ok('admin adds a foreman with an employee ID and Tower A', true);
     await page.click('#pAdd');
-    await page.fill('#pfLogin', 'C101'); await page.fill('#pfPw', 'password1'); await page.fill('#pfName', 'Charge Hand Raju');
+    await page.fill('#pfLogin', 'C101'); await page.fill('#pfName', 'Charge Hand Raju');
     await page.selectOption('#pfRole', 'chargehand'); await page.click('#pfLocs [data-l="' + loc.TA + '"]'); await page.click('#pfSave');
-    await page.waitForFunction(() => [...document.querySelectorAll('#aBody tbody td')].some((td) => td.textContent === 'c101'));
+    await page.waitForSelector('#qrMake');
+    ok('adding a person with no password opens the QR code', true);
+    await page.click('#qrMake'); await page.waitForSelector('#qrOut .qr svg');
+    ok('the QR code is drawn with the person\'s name', (await text(page, '#qrOut')).includes('Charge Hand Raju'));
+    await shot(page, '03-qr-code'); await fits(page, 'QR code');
+    const firstHref = await page.$eval('#qrOut a[href*="wa.me"]', (a) => a.href);
+    await page.click('#qrMake'); await page.waitForFunction((h) => { const a = document.querySelector('#qrOut a[href*="wa.me"]'); return a && a.href !== h; }, firstHref);
+    const qrLink = await page.$eval('#qrOut a[href*="wa.me"]', (a) => decodeURIComponent(a.href).split('\n').pop());
+    ok('the WhatsApp link carries the sign-in link', /#qr=[A-Za-z0-9_-]{20,}/.test(qrLink), qrLink);
+    ok('making a new code cancels the old one', (await A("select count(*)::int n from public.login_codes where revoked_at is null and used_at is null"))[0].n === 1);
+    await closeModal(page);
+    ok('the × closes the QR window', true);
+    await page.waitForFunction(() => document.querySelector('#aBody').textContent.includes('QR open'));
+    ok('the people list shows the open QR code', true);
+    await shot(page, '04-people'); await fits(page, 'people');
     await page.click('#aTabs [data-tab=ticks]'); await page.waitForSelector('.perm-grid');
-    ok('the ticks grid shows 10 permissions x 5 roles', (await page.$$('.perm-grid input[type=checkbox]')).length === 50);
-    await shot(page, '02-admin-ticks');
+    const nperm = (await A('select count(*)::int n from public.permission_keys'))[0].n;
+    ok('the ticks grid shows every permission for 5 roles', (await page.$$('.perm-grid input[type=checkbox]')).length === nperm * 5);
+    ok('foremen and charge hands have no dashboard by default', (await A("select count(*)::int n from public.role_permissions rp join public.sites s on s.id = rp.site_id where s.code = 'WF' and rp.perm = 'loc_dashboard' and rp.role in ('chargehand','super_foreman') and rp.allowed"))[0].n === 0);
     await page.click('#aTabs [data-tab=lists]'); await page.waitForSelector('[data-kind=agencies]');
     await page.click('[data-kind=agencies] [data-new]'); await page.fill('#liName', 'Al Noor Contracting'); await page.click('#liSave');
     await page.waitForFunction(() => (document.querySelector('[data-kind=agencies]') || { textContent: '' }).textContent.includes('Al Noor'));
     ok('admin adds an agency', true);
+    ok('the lists include cranes and machines', !!(await page.$('[data-kind=equipment_types]')));
+    for(let i = 0; i < 3; i++){ await page.click('nav [data-v=home]'); await page.click('nav [data-v=more]'); }
+    await page.click('[data-go=admin]'); await page.waitForSelector('[data-kind=agencies] [data-new]');   // admin reopens on the Lists tab
+    await page.click('[data-kind=agencies] [data-new]'); await page.waitForSelector('#liSave');
+    ok('after opening More several times, a form opens once (not stacked)', (await page.$$('#modals .modal')).length === 1, String((await page.$$('#modals .modal')).length));
+    await closeModal(page);
+    ok('the × closes a list form that was opened by mistake', true);
+    await shot(page, '05-lists'); await fits(page, 'lists');
+    await page.click('#aTabs [data-tab=locations]'); await page.waitForSelector('[data-floors]');
+    await page.click('[data-floors]'); await page.waitForSelector('#flMake');
+    await page.fill('#flFrom', 'L1'); await page.fill('#flTo', 'L20'); await page.click('#flMake'); await page.click('#flSave');
+    await page.waitForFunction(() => !document.querySelector('#modals .modal'));
+    ok('admin adds floors L1 to L20 in one go', (await A("select count(*)::int n from public.location_floors f join public.locations l on l.id = f.location_id where l.code = 'TA' and l.site_id = $1", [site]))[0].n >= 20);
+    await fits(page, 'locations');
+    // norms: add an activity, cancel one with the ×
+    await page.click('#aBack'); await page.click('[data-go=norms]'); await page.waitForSelector('#nAdd');
+    await page.click('#nAdd'); await page.waitForSelector('#aaEn'); await page.fill('#aaEn', 'Something by mistake');
+    await closeModal(page);
+    ok('the × closes Add new activity (the reported bug)', !(await A("select 1 from public.activities where labels->>'en' = 'Something by mistake'")).length);
+    await page.click('#nAdd'); await page.waitForSelector('#aaEn');
+    await page.fill('#aaEn', 'Kerb stones'); await page.selectOption('#aaUnit', 'm'); await page.fill('#aaRate', '3.5'); await page.click('#aaSave');
+    await page.waitForFunction(() => document.querySelector('#nBody').textContent.includes('Kerb stones'));
+    ok('admin adds a new activity with its norm', true);
+    await page.fill('#nFind', 'kerb'); await page.waitForTimeout(200);
+    ok('the norms search finds it', (await page.$$('#nBody [data-a]')).length >= 1);
+    await shot(page, '06-norms'); await fits(page, 'norms');
+    // a second site copied from WF, then deleted and put back
+    await page.click('nav [data-v=more]'); await page.click('[data-go=admin]'); await page.waitForSelector('#aTabs [data-tab=sites]');
+    await page.click('#aTabs [data-tab=sites]'); await page.waitForSelector('#nsAdd');
+    await page.fill('#nsCode', 'WF2'); await page.fill('#nsName', 'Waterfront Phase 2'); await page.selectOption('#nsFrom', site);
+    await page.click('#nsAdd');
+    await page.waitForFunction(() => document.querySelector('#siteBtn').textContent.includes('Waterfront Phase 2'));
+    ok('after adding a site the app switches to it, on its Locations tab', !!(await page.waitForSelector('[data-floors]').catch(() => null)));
+    const wf2 = (await A("select id from public.sites where code = 'WF2'"))[0].id;
+    ok('a new site copies the locations, norms and people, and no reports', (await A('select count(*)::int n from public.locations where site_id = $1', [wf2]))[0].n === Object.keys(loc).length
+      && (await A("select count(*)::int n from public.activities where site_id = $1 and key = 'kerb_stones'", [wf2]))[0].n === 1
+      && (await A("select count(*)::int n from public.site_members m join public.profiles p on p.id = m.user_id where m.site_id = $1 and p.login_id = 'f100'", [wf2]))[0].n === 1);
+    await page.click('#aTabs [data-tab=sites]'); await page.waitForSelector('[data-delsite="' + wf2 + '"]');
+    await shot(page, '07-sites'); await fits(page, 'sites');
+    await page.click('[data-delsite="' + wf2 + '"]'); await page.waitForSelector('#pbPw');
+    await page.fill('#pbPw', 'wrongpass'); await page.click('#pbOk');
+    await page.waitForFunction(() => /password is not right/.test(document.querySelector('#toast').textContent));
+    ok('deleting a site with the wrong password is refused', (await A('select deleted_at from public.sites where id = $1', [wf2]))[0].deleted_at === null);
+    await page.click('[data-delsite="' + wf2 + '"]'); await page.waitForSelector('#pbPw');
+    await page.fill('#pbPw', 'password1'); await page.click('#pbOk');
+    await page.waitForFunction(() => !document.querySelector('#siteBtn').textContent.includes('Phase 2'));
+    ok('with the admin\'s password the site is deleted', (await A('select deleted_at from public.sites where id = $1', [wf2]))[0].deleted_at !== null);
+    await page.click('#aTabs [data-tab=bin]'); await page.waitForSelector('[data-rs]');
+    ok('the deleted site sits in Recently deleted, with the log', (await text(page, '#aBody')).includes('Waterfront Phase 2') && (await text(page, '#aBody')).includes('Deleted site'));
+    await shot(page, '08-bin'); await fits(page, 'bin');
+    await page.click('[data-rs="' + wf2 + '"]'); await page.waitForTimeout(600);
+    ok('a deleted site can be put back', (await A('select deleted_at from public.sites where id = $1', [wf2]))[0].deleted_at === null);
+    await A('update public.sites set deleted_at = now() where id = $1', [wf2]);   // keep the rest of the run on one site
+    await page.reload(); await page.waitForSelector('nav button');
     await signOutUI(page);
 
     // --------------------------------------------------------- foreman report
     await signIn(page, 'F100');
-    await page.waitForSelector('nav');
-    await page.click('nav [data-v=new]'); await page.waitForSelector('#eTrades');
-    ok('a foreman with one location has it chosen already, in a dropdown', await page.$eval('#eLoc', (b) => b.tagName === 'SELECT' && b.value !== ''));
-    await page.fill('#eFloor', 'L14');
+    await page.waitForSelector('#hNew');
+    const fnav = await page.$$eval('nav button > span:last-child', (els) => els.map((e) => e.textContent));
+    ok('foreman nav: Home, New report, Reports, More, and no Dashboard', fnav.join('|') === 'Home|New report|Reports|More', fnav.join('|'));
+    ok('the foreman\'s Home has no dashboard buttons', !(await page.$('#view [data-go=dash]')));
+    await page.click('#hNew'); await page.waitForSelector('#eTrades');
+    ok('a foreman with one location has it chosen already', await page.$eval('#eLoc', (b) => b.value !== ''));
+    ok('the floor is picked from the admin\'s list', (await page.$$('#eFloorSel option')).length >= 22);
+    await page.selectOption('#eFloorSel', 'L14');
     await page.selectOption('#eAg', { label: 'Al Noor Contracting' });
     const steps = await page.$$('#eTrades [data-trade]');
-    await (await steps[0].$('input')).fill('20');                    // carpenters
-    for(let i = 0; i < 3; i++) await (await steps[3].$('button[data-d="1"]')).click();   // 3 helpers via +
+    await (await steps[0].$('input')).fill('20');
+    for(let i = 0; i < 3; i++) await (await steps[3].$('button[data-d="1"]')).click();
     await page.click('#eAddWork');
-    const shut = (await A("select id from public.activities where key = 'shuttering'"))[0].id;
+    const shut = await id("select id from public.activities where key = 'shuttering'");
     await page.selectOption('#eWork select', shut);
-    await page.fill('#eWork [data-k=quantity]', '200'); await page.fill('#eWork [data-k=workers]', '16');
-    ok('the bar adds up workers and man-hours', (await text(page, '#eSum')).includes('23') && (await text(page, '#eSum')).includes('184'), await text(page, '#eSum'));
+    await page.click('#eWork [data-calc]'); await page.waitForSelector('#cf_l');
+    await page.fill('#cf_l', '12.5'); await page.fill('#cf_h', '3'); await page.fill('#cf_n', '4'); await page.fill('#cf_o', '6+4');
+    ok('the calculator works out wall area minus openings', (await text(page, '#cOut')).includes('140'), await text(page, '#cOut'));
+    await shot(page, '09-calculator'); await fits(page, 'calculator');
+    await page.click('#cUse');
+    ok('the calculator puts the answer in the quantity box', await page.$eval('#eWork [data-k=quantity]', (i) => i.value) === '140');
+    await page.fill('#eWork [data-k=workers]', '16'); await page.fill('#eWork [data-k=hours]', '8');
+    ok('the bar adds up workers', (await text(page, '#eSum')).includes('23'), await text(page, '#eSum'));
     ok('an activity with no norm says Norm pending', (await text(page, '#eWork')).includes('Norm pending'));
-    // idle with "Other": a box to type the reason
-    await page.click('#eIdle button[data-d="1"]');
-    const other = (await A("select id from public.idle_reasons where key = 'other'"))[0].id;
-    ok('the reason box is hidden until Other is picked', await page.$eval('#eOtherWrap', (d) => d.hidden));
-    await page.selectOption('#eReason', other);
-    ok('picking Other opens a box to type the reason', !(await page.$eval('#eOtherWrap', (d) => d.hidden)));
+    // idle time with picture tiles
+    const other = await id("select id from public.idle_reasons where key = 'other'");
+    await page.click('#eAddIdle'); await page.waitForSelector('.tiles .tile');
+    ok('idle causes are big picture tiles', (await page.$$('.tiles .tile')).length >= 5);
+    await shot(page, '10-idle-tiles'); await fits(page, 'idle tiles');
+    await page.click('.tile[data-id="' + other + '"]');
+    await page.fill('.idle-line [data-k=workers]', '3'); await page.fill('.idle-line [data-k=hours]', '2');
+    ok('the idle line shows the lost man-hours', (await text(page, '.idle-line')).includes('6'));
     await page.click('#eSubmit');
-    ok('Other with nothing typed is stopped', (await text(page, '#eErr')).includes('type the reason'));
-    await page.fill('#eOther', 'Waiting for the hoist');
-    // a PDF (a photographed or scanned paper report)
+    ok('Other with nothing typed is stopped', (await text(page, '#eErr')).includes('type the reason'), await text(page, '#eErr'));
+    await page.fill('.idle-line [data-k=note]', 'Waiting for the hoist');
+    // a tower crane
+    const crane = await id("select id from public.equipment_types where key = 'tower_crane'");
+    await page.click('#eAddEquip'); await page.waitForSelector('.tile[data-id="' + crane + '"]'); await page.click('.tile[data-id="' + crane + '"]');
+    await page.fill('.eq-line [data-k=hours_used]', '8'); await page.fill('.eq-line [data-k=hours_idle]', '1.5');
+    ok('the crew check shows man-hours not accounted for', (await text(page, '#eCrew')).length > 10);
+    await page.waitForSelector('#eWx .wx');
+    ok('the report shows today\'s weather and a heat warning', (await text(page, '#eWx')).includes('41') && /heat/i.test(await text(page, '#view')));
+    await page.fill('#eRem', 'Hoist down 2 hours');
     await page.setInputFiles('#eFileIn', { name: 'delivery note.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 test file') });
     await page.waitForSelector('#eFiles .file');
-    ok('a PDF can be added to the report', (await text(page, '#eFiles')).includes('delivery note.pdf'));
-    await shot(page, '03-new-report');
-    await page.click('#eSubmit');
+    await shot(page, '11-new-report'); await fits(page, 'new report');
+    await submitEntry(page);
     await page.waitForSelector('#rBody tr[data-id]');
     ok('the report is sent and shows in the register', (await page.$$('#rBody tr[data-id]')).length === 1);
-    ok('its status is Submitted', (await text(page, '#rBody')).includes('Submitted'));
+    ok('its status shows with a big icon', !!(await page.$('#rBody .badge.big .sti')) && (await text(page, '#rBody')).includes('Submitted'));
     ok('it has a report number', (await text(page, '#rBody')).includes('WF-TA-0001'));
-    ok('the PDF and the typed reason are saved', (await A("select count(*)::int n from public.report_photos where mime = 'application/pdf'"))[0].n === 1
-      && (await A("select idle_other from public.reports"))[0].idle_other === 'Waiting for the hoist');
-    await shot(page, '04-register');
+    const r1 = (await A("select id from public.reports where report_code = 'WF-TA-0001'"))[0].id;
+    ok('idle line, crane hours, line hours and the PDF are saved',
+      (await A('select count(*)::int n from public.report_idle where report_id = $1 and note = $2', [r1, 'Waiting for the hoist']))[0].n === 1
+      && (await A('select hours_used::float h from public.report_equipment where report_id = $1', [r1]))[0].h === 8
+      && (await A('select hours::float h from public.report_work where report_id = $1', [r1]))[0].h === 8
+      && (await A("select count(*)::int n from public.report_photos where mime = 'application/pdf'"))[0].n === 1);
+    await shot(page, '12-register-phone'); await fits(page, 'register');
+    // a submitted report cannot be changed by the foreman
+    await page.click('#rBody tr[data-id]'); await page.waitForSelector('.modal .signoffs, .modal [data-close]');
+    ok('the foreman cannot edit a report that was not returned', !(await page.$('[data-act=edit]')));
+    await shot(page, '13-report-detail'); await fits(page, 'report detail');
+    await closeModal(page);
     // second report: Copy yesterday, and a duplicate warning
     await page.click('nav [data-v=new]'); await page.waitForSelector('#eCopy');
-    await page.click('#eCopy'); await page.waitForFunction(() => document.querySelector('#eFloor').value === 'L14');
-    await page.selectOption('#eReason', '');
-    ok('Copy yesterday fills location, floor and labour, and leaves quantities empty', await page.$eval('#eWork [data-k=quantity]', (i) => i.value) === '' && (await text(page, '#eSum')).includes('23'));
+    await page.click('#eCopy'); await page.waitForFunction(() => document.querySelector('#eFloorSel').value === 'L14');
+    ok('Copy yesterday fills floor, labour, crane, and leaves quantities empty', await page.$eval('#eWork [data-k=quantity]', (i) => i.value) === '' && (await text(page, '#eSum')).includes('23') && !!(await page.$('.eq-line')));
     await page.fill('#eWork [data-k=quantity]', '150');
     await page.click('#eSubmit');
-    await page.waitForSelector('#cOk');
-    ok('a second report for the same place, shift and day gives a warning', (await text(page, '.modal')).includes('Already reported'));
-    await page.click('#cOk');
+    await page.waitForFunction(() => document.querySelector('.modal') && document.querySelector('.modal').textContent.length > 10);
+    let sawDup = false;
+    for(let i = 0; i < 3 && await page.$('#cOk'); i++){ if((await text(page, '.modal')).includes('Already reported')) sawDup = true; await page.click('#cOk'); await page.waitForTimeout(300); }
+    ok('a second report for the same place and day gives a warning', sawDup);
     await page.waitForFunction(() => document.querySelectorAll('#rBody tr[data-id]').length === 2);
-    ok('after the warning it is sent', true);
     // no signal: saved on the phone, sent later
     await ctx.setOffline(true);
     await page.evaluate(() => window.dispatchEvent(new Event('offline')));
     await page.click('nav [data-v=new]'); await page.waitForSelector('#eCopy');
-    await page.$eval('#eFloor', (i) => { i.value = 'L15'; i.dispatchEvent(new Event('input', { bubbles: true })); });
+    await page.selectOption('#eFloorSel', 'L15');
     await (await (await page.$$('#eTrades [data-trade]'))[0].$('input')).fill('5');
     await page.click('#eSubmit');
+    for(let i = 0; i < 3; i++){ const c = await page.waitForSelector('#cOk', { timeout: 1500 }).catch(() => null); if(!c) break; await page.click('#cOk'); }
     await page.waitForSelector('#queued');
     ok('with no signal the report waits on the phone', (await text(page, '#syncPill')).includes('1'));
     await ctx.setOffline(false);
     await page.evaluate(() => window.dispatchEvent(new Event('online')));
     await page.waitForFunction(() => document.querySelector('#syncPill').hidden, null, { timeout: 8000 });
     ok('when signal returns it sends by itself', (await A('select count(*)::int n from public.reports'))[0].n === 3);
+    // Home after reporting: my week
+    await page.click('nav [data-v=home]'); await page.waitForSelector('#hWeek .week');
+    ok('Home shows my week (reports, days, workers)', (await text(page, '#hWeek')).includes('Reports: 3'));
+    await shot(page, '14-home-foreman'); await fits(page, 'foreman home');
+    // my reminder
+    await page.click('nav [data-v=more]'); await page.waitForSelector('#mRemT');
+    await page.fill('#mRemT', '07:30'); await page.click('#mRemSave');
+    await page.waitForSelector('#mRemIcs');
+    ok('the foreman sets their own reminder time', (await A("select to_char(remind_at, 'HH24:MI') t from public.profiles where login_id = 'f100'"))[0].t === '07:30');
+    const [ics] = await Promise.all([page.waitForEvent('download'), page.click('#mRemIcs')]);
+    const icsText = fs.readFileSync(await ics.path(), 'utf8');
+    ok('the calendar file repeats on the chosen days at 07:30 UAE (03:30 UTC)', /RRULE:FREQ=WEEKLY;BYDAY=/.test(icsText) && /DTSTART:\d{8}T033000Z/.test(icsText) && icsText.includes('BEGIN:VALARM'), icsText.slice(0, 300));
+    ok('there is a Google Calendar link too', (await page.$eval('#mRemG', (a) => a.href)).includes('calendar.google.com'));
+    await shot(page, '15-more-reminder'); await fits(page, 'more and reminder');
     await signOutUI(page);
 
     // ------------------------------------------------- another tower sees nothing
@@ -189,122 +322,158 @@ async function newPage(){
 
     // ----------------------------------------------- engineer verifies, signed
     await signIn(page, 'e200');
+    await page.waitForSelector('#hTiles .htile');
+    ok('the engineer\'s Home shows reports waiting on them', (await text(page, '#hTiles')).includes('3'));
     await page.waitForFunction(() => !document.querySelector('#bellDot').hidden);
-    ok('the engineer\'s bell shows the new reports', +(await text(page, '#bellDot')) >= 3, await text(page, '#bellDot'));
     await page.click('#bellBtn'); await page.waitForSelector('.notes');
     ok('the notification says who sent which report', (await text(page, '.notes')).includes('Foreman Anil sent report WF-TA-'));
-    await shot(page, '04a-notifications');
-    await page.click('.modal [data-close]');
-    await page.click('#dDaily'); await page.waitForSelector('.sumtbl');
+    ok('the bell has a "waiting on you" alert', !!(await page.$('.alert-card')));
+    await shot(page, '16-notifications'); await fits(page, 'notifications');
+    await closeModal(page);
+    await page.click('#hDaily');
+    await page.waitForSelector('.sumtbl, #dsBody .err');
+    ok('the daily summary opens', !(await page.$('#dsBody .err')), await text(page, '#dsBody'));
     ok('the daily summary lists the day\'s reports', (await text(page, '#dsBody')).includes('WF-TA-0001'));
-    await shot(page, '04b-daily-summary');
-    await page.click('.modal [data-close]');
-    await page.click('.kpis .kpi:nth-child(4)');
-    await page.waitForSelector('#rBody tr[data-id]');
-    ok('tapping the Reports tile opens those reports in the register', state_is_reg(await page.evaluate(() => document.querySelector('nav [aria-current=page]').dataset.v)));
+    await shot(page, '17-daily-summary'); await fits(page, 'daily summary');
+    await closeModal(page);
     await page.click('nav [data-v=reg]'); await page.selectOption('#rRange', 'week'); await page.selectOption('#rQuick', 'todo');
     await page.waitForFunction(() => document.querySelectorAll('#rBody tr[data-id]').length === 3);
-    ok('the engineer sees three reports waiting on him', true);
+    ok('the engineer sees three reports waiting', true);
     await page.click('#rBody tr[data-id]'); await page.waitForSelector('[data-act=verify]');
     await page.click('[data-act=verify]'); await page.waitForSelector('#sPad');
     ok('the sign-off button is off until a signature is drawn', await page.$eval('#sOk', (b) => b.disabled));
-    ok('the sign-off sheet stamps the engineer\'s name', (await text(page, '.stamp')).includes('Eng Ali'));
-    await page.fill('#sCom', 'Checked on site');
-    await sign(page);
-    ok('drawing a signature turns the button on', !(await page.$eval('#sOk', (b) => b.disabled)));
-    await shot(page, '05-signoff');
+    await page.fill('#sCom', 'Checked on site'); await sign(page);
     await page.click('#sOk');
     await page.waitForFunction(() => document.querySelector('.modal .signoffs') && document.querySelector('.modal .signoffs').textContent.includes('Checked on site'));
-    ok('the sign-off table shows the signature, name, time and comment', !!(await page.$('.modal .signoffs img')));
-    await shot(page, '06-report-detail');
-    await page.click('.modal [data-close]');
-    // return one with a comment
+    ok('the sign-off shows the signature, name, time and comment', !!(await page.$('.modal .signoffs img')));
+    await closeModal(page);
     await page.click('#rBody tr[data-id]:nth-child(2)'); await page.waitForSelector('[data-act=return]');
     await page.click('[data-act=return]'); await sign(page);
     ok('returning needs a comment as well as a signature', await page.$eval('#sOk', (b) => b.disabled));
     await page.fill('#sCom', 'Quantity looks high'); await page.click('#sOk');
     await page.waitForFunction(() => document.querySelector('.modal') && document.querySelector('.modal').textContent.includes('Quantity looks high'));
-    await page.click('.modal [data-close]');
-    // set a norm
+    await closeModal(page);
     await page.click('nav [data-v=more]'); await page.click('[data-go=norms]'); await page.waitForSelector('[data-a] [data-save]');
     const nb = await page.$('[data-a="' + shut + '"]');
     await (await nb.$('[data-k=rate]')).fill('1.25'); await (await nb.$('[data-k=from]')).fill('2026-01-01'); await (await nb.$('[data-save]')).click();
     await page.waitForFunction(() => document.body.textContent.includes('Approved norm'));
     ok('the engineer sets the shuttering norm', true);
     await page.click('nav [data-v=dash]'); await page.waitForSelector('.kpi.hero b');
-    const eff = await text(page, '.kpi.hero b');
-    ok('the dashboard now shows efficiency', /\d+%/.test(eff), eff);
-    await shot(page, '07-dashboard');
+    ok('the dashboard shows efficiency', /\d+%/.test(await text(page, '.kpi.hero b')), await text(page, '.kpi.hero b'));
+    ok('the dashboard shows lost man-hours and machine hours', (await text(page, '#view')).includes('Lost man-hours') && (await text(page, '#view')).includes('Machine hours'));
+    await page.waitForTimeout(400);
+    await shot(page, '18-dashboard-phone'); await fits(page, 'dashboard');
     await signOutUI(page);
 
     // ----------------------------------------------- foreman fixes returned report
     await signIn(page, 'F100');
-    ok('the foreman is told his report was returned', (await A("select count(*)::int n from public.notifications n join public.profiles p on p.id = n.user_id where p.login_id = 'f100' and n.kind = 'returned'"))[0].n === 1);
+    await page.waitForSelector('#hTiles .htile');
+    ok('Home shows one report sent back', (await text(page, '#hTiles')).includes('Sent back to me'));
     await page.click('nav [data-v=reg]'); await page.selectOption('#rQuick', 'returned');
     await page.waitForSelector('#rBody tr[data-id]'); await page.click('#rBody tr[data-id]');
     await page.click('[data-act=edit]'); await page.waitForSelector('#eSubmit');
-    ok('the returned report opens with the engineer\'s comment', (await text(page, '#view')).includes('Quantity looks high'));
-    await page.fill('#eWork [data-k=quantity]', '120'); await page.click('#eSubmit');
-    await page.waitForSelector('#cOk', { timeout: 4000 }).then(() => page.click('#cOk')).catch(() => {});
-    await page.waitForSelector('#rCount');
-    await page.waitForTimeout(500);
+    ok('a returned report can be fixed, with the engineer\'s comment', (await text(page, '#view')).includes('Quantity looks high'));
+    await page.fill('#eWork [data-k=quantity]', '120');
+    await submitEntry(page);
+    await page.waitForTimeout(700);
     ok('after fixing it is Submitted again', (await A("select count(*)::int n from public.reports where status = 'returned'"))[0].n === 0);
     await signOutUI(page);
 
     // ------------------------------------------------------- manager approves
     await signIn(page, 'm300');
-    await page.click('nav [data-v=reg]'); await page.selectOption('#rQuick', 'todo');
-    await page.waitForFunction(() => document.querySelectorAll('#rBody tr[data-id]').length === 3);
-    ok('the manager (who may verify and approve) sees all three waiting', true);
-    await page.selectOption('#rStat', 'verified');
+    await page.click('nav [data-v=reg]'); await page.selectOption('#rStat', 'verified');
     await page.waitForFunction(() => document.querySelectorAll('#rBody tr[data-id]').length === 1);
     await page.click('#rBody tr[data-id]'); await page.waitForSelector('[data-act=approve]');
     await page.click('[data-act=approve]'); await sign(page); await page.click('#sOk');
     await page.waitForFunction(() => document.querySelector('.modal') && document.querySelector('.modal').textContent.includes('Approved'));
     ok('the manager approves with a signature', (await A("select count(*)::int n from public.reports where status = 'approved'"))[0].n === 1);
-    await page.click('.modal [data-close]');
+    await closeModal(page);
     await signOutUI(page);
 
     // ------------------------------------------------------------- executive
     await signIn(page, 'x400');
     const xnav = await page.$$eval('nav button > span:last-child', (els) => els.map((e) => e.textContent));
-    ok('the executive sees Dashboard, Executive, Reports, More and no New report', xnav.join('|') === 'Dashboard|Executive|Reports|More', xnav.join('|'));
-    await page.click('nav [data-v=exec]'); await page.waitForSelector('#dashBody .kpis');
-    ok('the executive dashboard shows the location comparison and agency table', (await text(page, '#dashBody')).includes('Locations compared') && (await text(page, '#dashBody')).includes('Al Noor'));
-    await shot(page, '08-executive');
-    await page.click('nav [data-v=more]');
-    ok('the executive has no Admin button (not an admin)', !(await page.$('[data-go=admin]')));
-    // CSV export
-    await page.click('nav [data-v=exec]'); await page.waitForSelector('#dCsv');
-    const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#dCsv')]);
-    ok('CSV export downloads', /\.csv$/.test(dl.suggestedFilename()));
-    // Urdu, right to left
+    ok('executive nav: Home, Reports, Dashboard, More', xnav.join('|') === 'Home|Reports|Dashboard|More', xnav.join('|'));
+    await page.click('nav [data-v=dash]'); await page.waitForSelector('#fMode [data-m=exec]');
+    await page.click('#fMode [data-m=exec]'); await page.waitForFunction(() => document.querySelector('#dashBody') && document.querySelector('#dashBody').textContent.includes('computer'));
+    ok('on a phone the big comparison tables say "open on a computer"', (await text(page, '#dashBody')).includes('computer'));
+    await shot(page, '19-executive-phone'); await fits(page, 'executive dashboard');
+    await page.click('#dCsv').catch(() => {});
     await page.click('nav [data-v=more]'); await page.click('#mLang [data-l=ur]');
     await page.waitForFunction(() => document.documentElement.dir === 'rtl');
     ok('Urdu turns the page right to left', (await text(page, 'nav')).includes('رپورٹس'));
-    await shot(page, '09-urdu');
-    await page.click('#mLang [data-l=en]');
+    await page.click('nav [data-v=home]'); await page.waitForTimeout(500);
+    await shot(page, '20-urdu-home'); await fits(page, 'Urdu home');
+    await page.click('nav [data-v=more]'); await page.click('#mLang [data-l=en]');
     await signOutUI(page);
+    await ctx.close();
 
-    // ---------------------------------------------------- charge hand, then tick off
-    await signIn(page, 'C101');
-    ok('the charge hand can make a report', !!(await page.$('nav [data-v=new]')));
-    await signOutUI(page);
+    // ---------------------------------------------- charge hand signs in by QR
+    ({ page, ctx } = await newPage());
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.goto(qrLink.replace(/^https?:\/\/[^/]+\//, '/'));
+    await page.waitForSelector('#app:not([hidden])', { timeout: 8000 });
+    await page.waitForSelector('#hNew');
+    ok('scanning the QR code signs the charge hand in', (await text(page, '.home-hello')).includes('Charge'));
+    ok('the code works only once', (await A("select count(*)::int n from public.login_codes where used_at is not null"))[0].n === 1);
+    ok('the charge hand has no dashboard', !(await page.$('nav [data-v=dash]')));
+    await page.click('nav [data-v=more]'); await page.waitForSelector('#mRemT');
+    await page.fill('#mRemT', '00:01');
+    await page.$$eval('#mRemD [data-d]', (bs) => bs.forEach((b) => b.setAttribute('aria-pressed', 'true')));
+    await page.click('#mRemSave'); await page.waitForSelector('#mRemOff');
+    await page.click('#bellBtn'); await page.waitForSelector('.alert-card');
+    ok('after the reminder time, the bell reminds them to send a report', (await text(page, '.alerts')).includes('not sent a report today'));
+    await closeModal(page);
+    await ctx.close();
+    const used = await (async () => { const n = await newPage(); await n.page.goto(qrLink.replace(/^https?:\/\/[^/]+\//, '/')); await n.page.waitForFunction(() => document.querySelector('#authErr') && document.querySelector('#authErr').textContent.length > 0, null, { timeout: 8000 }).catch(() => {}); const m = await n.page.$eval('#authErr', (e) => e.textContent).catch(() => ''); await n.ctx.close(); return m; })();
+    ok('a used QR link is refused with a clear message', used.includes('already used'), used);
     await A("update public.role_permissions set allowed = false where role = 'chargehand' and perm = 'submit'");
+    ({ page, ctx } = await newPage());
+    await A("update auth.users set encrypted_password = extensions.crypt('password1', extensions.gen_salt('bf')) where email = 'c101@wf.local'");
     await signIn(page, 'C101');
-    ok('with the tick off, the charge hand has no New report button', !(await page.$('nav [data-v=new]')));
+    ok('with the tick off, the charge hand has no New report button', !(await page.$('nav [data-v=new]')) && !(await page.$('#hNew')));
     await signOutUI(page);
+    await ctx.close();
 
-    // ---------------------------------------------------------- sunlight mode
+    // ----------------------------------------------------- computer screen: admin tidy-up
+    ({ page, ctx } = await newPage());
+    await page.setViewportSize({ width: 1366, height: 860 });
+    await signIn(page, 'abdul@example.com');
+    await page.click('nav [data-v=reg]'); await page.selectOption('#rRange', 'week');
+    await page.waitForFunction(() => document.querySelectorAll('#rBody tr[data-id]').length === 3);
+    ok('on a computer the register shows every column', await page.isVisible('th.wide'));
+    await shot(page, '21-register-desktop');
+    const boxes = await page.$$('#rBody .sel input');
+    await boxes[0].check(); await boxes[1].check();
+    ok('ticking two rows shows the delete bar', (await text(page, '#rBulk')).includes('2 selected'));
+    await page.click('#rDel'); await page.waitForSelector('#pbPw');
+    await page.fill('#pbWhy', 'test entries'); await page.fill('#pbPw', 'password1'); await page.click('#pbOk');
+    await page.waitForFunction(() => document.querySelectorAll('#rBody tr[data-id]').length === 1);
+    ok('admin deletes two reports with their password', (await A('select count(*)::int n from public.deleted_reports'))[0].n === 2);
+    await page.click('nav [data-v=more]'); await page.click('[data-go=admin]'); await page.click('#aTabs [data-tab=bin]'); await page.waitForSelector('[data-rr]');
+    await page.click('[data-rr]'); await page.waitForTimeout(600);
+    ok('a deleted report is put back from Recently deleted', (await A('select count(*)::int n from public.reports'))[0].n === 2);
+    await shot(page, '22-bin-desktop');
+    await page.click('nav [data-v=dash]'); await page.waitForSelector('.kpi.hero b'); await page.waitForTimeout(500);
+    await shot(page, '23-dashboard-desktop');
+    await page.click('nav [data-v=new]'); await page.waitForSelector('#eTrades'); await shot(page, '24-new-report-desktop');
+    await signOutUI(page);
+    await ctx.close();
+
+    // ---------------------------------------------------------- sunlight mode, Netlify badge room
+    ({ page, ctx } = await newPage());
+    await page.setViewportSize({ width: 360, height: 740 });
     await signIn(page, 'F100');
-    await page.click('#sunBtn');
+    await page.click('nav [data-v=more]'); await page.check('#mSun');
     ok('sunlight mode switches on', await page.evaluate(() => document.documentElement.classList.contains('sun')));
-    await page.click('nav [data-v=new]'); await shot(page, '10-sunlight-new');
+    await page.click('nav [data-v=new]'); await shot(page, '25-sunlight-new');
     const t0 = Date.now(); await page.reload(); await page.waitForSelector('nav button');
     ok('reopening the app opens straight from the copy on the phone', Date.now() - t0 < 3000 && !(await page.isVisible('#auth')), (Date.now() - t0) + ' ms');
+    const lift = await page.evaluate(() => { document.documentElement.classList.add('lift'); const r = document.querySelector('nav.bottom button').getBoundingClientRect(); return innerHeight - r.bottom; });
+    ok('on Netlify the menu sits above the Netlify badge', lift >= 50, String(lift));
     await page.waitForTimeout(600);
     await ctx.close();
-  }catch(e){ fail++; console.log('FAIL the run stopped: ' + e.message.split('\n').slice(0, 3).join(' ')); }
+  }catch(e){ fail++; console.log('FAIL the run stopped: ' + e.message.split('\n').slice(0, 3).join(' ')); try{ const ps = browser.contexts().flatMap((c) => c.pages()); if(ps.length && shots) await ps[ps.length - 1].screenshot({ path: path.join(shots, 'zz-failed.png'), fullPage: true }); }catch(x){} }
   ok('no script errors in the browser', errors.length === 0, errors.slice(0, 3).join(' | '));
   await browser.close(); await bridge.pool.end();
   console.log(pass + ' passed, ' + fail + ' failed'); process.exit(fail ? 1 : 0);

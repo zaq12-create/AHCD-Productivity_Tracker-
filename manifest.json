@@ -1,6 +1,6 @@
 {
-  "name": "WF Labour & Productivity",
-  "short_name": "WF Labour",
+  "name": "AHCD Productivity Tracker",
+  "short_name": "AHCD Productivity",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
