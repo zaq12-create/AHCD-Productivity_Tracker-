@@ -1,6 +1,6 @@
 # AHCD Productivity Tracker
 
-Build 3. A phone app for daily labour and productivity reports on construction sites. It runs on
+Build 3.1. A phone app for daily labour and productivity reports on construction sites. It runs on
 **Netlify** (the app) and **Supabase** (the database, sign-in and photos), the same way as the Site
 Observation Tracker, and installs on a phone from the browser. It has no build step and no other server.
 
@@ -52,6 +52,17 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
   - **Phone and computer:** the phone shows the essentials; wide tables (location comparison, agency league,
     the ticks grid, extra register columns) are on the computer. The menu sits above the Netlify badge.
 - English, Hindi, Urdu, Arabic (Urdu and Arabic right to left), sunlight mode.
+- **Build 3.1:**
+  - **Computer layout** like the AHCD Permit System: logo on the left, menu tabs in the black top bar (the active
+    one is a red pill), round buttons for language, sunlight and the bell on the right, full-width pages.
+  - **Phone layout:** a slim menu at the bottom (half the old height) that slides away while you scroll down
+    and comes back when you scroll up. The top bar scrolls away with the page.
+  - Tap the logo to go Home. The site button shows only the project code. The bell, language and site lists open
+    just under their buttons. The submit bar no longer covers the form.
+  - **Home:** weather and heat under the greeting, and **announcements** (news, milestone, achievement,
+    celebration, safety) with an optional photo, a "show until" date and pinning. Only site admins add or edit
+    them. "My crew today" was removed.
+  - New app icon: the company logo with "Productivity Tracker".
 
 ### How norms work
 
@@ -114,12 +125,12 @@ Someone already on another site is added with **Add someone from another site**.
 
 ## Checks
 
-- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (158 checks).
-- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (109 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
+- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (168 checks).
+- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (120 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
 
 ## Status
 
-Build 3 is ready to try. Run `sql/001_setup.sql` again to upgrade a Build 1 or Build 2 database (it is safe to
+Build 3.1 is ready to try. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
 re-run). It has been checked on a local copy of the database and in phone-sized and computer-sized browsers,
 not yet on a live Supabase project or on real phones. The productivity norms start empty, and Hindi, Urdu and
 Arabic need checking by site staff.

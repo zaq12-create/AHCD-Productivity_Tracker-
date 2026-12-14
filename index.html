@@ -37,9 +37,12 @@ a{color:var(--red)}
 
 /* frame */
 :root{--lift:0px} html.lift{--lift:58px}
-#app{max-width:1100px;margin:0 auto;min-height:100vh;padding-bottom:calc(84px + var(--lift) + env(safe-area-inset-bottom))}
-header.top{position:sticky;top:0;z-index:20;background:var(--ink);color:#fff;padding:10px 14px;padding-top:calc(10px + env(safe-area-inset-top));display:flex;align-items:center;gap:10px}
-header.top .brand{flex:1;display:flex;flex-direction:column;line-height:1.15;min-width:0}
+#app{min-height:100vh;padding-bottom:calc(24px + var(--lift) + env(safe-area-inset-bottom))}
+header.top{position:sticky;top:0;z-index:40;background:var(--ink);color:#fff;padding:10px 20px;padding-top:calc(10px + env(safe-area-inset-top));display:flex;align-items:center;gap:14px}
+header.top .brand{display:flex;align-items:center;gap:10px;min-width:0;flex:0 1 auto;cursor:pointer;border-radius:8px}
+header.top .brand:focus-visible{outline:2px solid #fff;outline-offset:3px}
+header.top .bt{display:flex;flex-direction:column;line-height:1.15;min-width:0}
+header.top .brand .bt b{display:none}   /* just the logo: the app name is on the home-screen icon */
 header.top .logo{height:30px;width:auto;max-width:96px;object-fit:contain;background:#fff;padding:3px 6px;border-radius:5px;flex:none}
 .bell{position:relative}
 .bell .dot{position:absolute;top:-6px;inset-inline-end:-6px;background:#e0475e;color:#fff;border-radius:10px;min-width:20px;height:20px;font-size:12px;font-weight:700;line-height:20px;padding:0 5px;text-align:center}
@@ -84,7 +87,7 @@ header.top .brand button:focus-visible{outline:2px solid #fff}
 .hbtn{background:transparent;border:1px solid #4a4744;color:#fff;border-radius:8px;min-width:44px;min-height:40px;padding:0 10px;font-size:15px}
 .sync{font-size:12px;padding:3px 8px;border-radius:20px;background:#4a4744;color:#fff;white-space:nowrap}
 .sync.off{background:var(--amber)}
-main{padding:14px}
+main{max-width:1180px;margin:0 auto;padding:20px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px;box-shadow:var(--shadow)}
 .card h2{font-size:18px;margin-bottom:10px}
 .card h2 small{font-weight:400;color:var(--muted);font-size:13px}
@@ -116,17 +119,11 @@ input[type=checkbox]{width:22px;height:22px;min-height:0;accent-color:var(--red)
 .st-submitted{background:#e8eef6;color:#2c4f7c} .st-verified{background:var(--warn-bg);color:#8a5a12} .st-approved{background:var(--good-bg);color:var(--green)} .st-returned{background:var(--bad-bg);color:var(--rose)}
 
 /* bottom nav */
-nav.bottom{position:fixed;left:0;right:0;bottom:0;z-index:30;background:#fff;border-top:1px solid var(--line);padding-bottom:calc(var(--lift) + env(safe-area-inset-bottom))}
-nav.bottom>div{max-width:620px;margin:0 auto;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}
-nav.bottom button{border:0;background:none;min-height:64px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:12.5px;font-weight:600;color:var(--muted)}
-nav.bottom svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-nav.bottom button[aria-current=page]{color:var(--red)}
-nav.bottom .plus{display:grid;place-items:center;width:42px;height:42px;border-radius:12px;background:var(--red);color:#fff;margin-top:-6px}
 
 /* dashboard */
 .filters{position:sticky;top:calc(58px + env(safe-area-inset-top));z-index:10;background:var(--paper);padding:8px 0 6px;margin:-6px 0 8px;border-bottom:1px solid var(--line)}
 .kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:12px}
-@media (min-width:760px){.kpis{grid-template-columns:repeat(5,minmax(0,1fr))}}
+@media (min-width:760px){.kpis{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}}
 .kpi{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 12px}
 .kpi span{font-size:13px;color:var(--muted);font-weight:600;display:block}
 .kpi b{display:block;font-size:28px;line-height:1.1;margin-top:3px}
@@ -192,8 +189,8 @@ td.n,th.n{text-align:end;white-space:nowrap}
 .work{border:1.5px solid var(--line);border-radius:10px;padding:10px;margin-bottom:10px;background:#fcfaf8}
 .wfoot{display:flex;justify-content:space-between;align-items:center;margin-top:6px;font-size:14px;gap:8px;flex-wrap:wrap}
 .x{border:0;background:none;color:var(--rose);font-weight:600;min-height:40px}
-.sumbar{position:fixed;left:0;right:0;bottom:calc(64px + var(--lift) + env(safe-area-inset-bottom));z-index:25}
-.sumbar>div{max-width:620px;margin:0 auto;padding:8px 14px;background:#fff;border-top:1px solid var(--line);display:flex;gap:12px;align-items:center;box-shadow:0 -6px 18px rgb(0 0 0/.08)}
+.sumbar{margin-top:4px}
+.sumbar>div{padding:12px 14px;background:#fff;border:1px solid var(--line);border-radius:12px;display:flex;gap:12px;align-items:center;box-shadow:var(--shadow)}
 .sumbar .st{flex:1;font-size:14px;line-height:1.3}
 .sumbar .st b{font-size:20px}
 .seg{display:flex;border:1.5px solid var(--line);border-radius:10px;overflow:hidden}
@@ -229,7 +226,7 @@ td.n,th.n{text-align:end;white-space:nowrap}
 #authLogo{display:block;max-height:64px;max-width:240px;margin:0 auto 14px}
 #authCompany{text-align:center;color:var(--muted);font-size:13px;margin:-8px 0 12px}
 #auth p.sub{text-align:center;color:var(--muted);margin:4px 0 18px;font-size:14px}
-.toast{position:fixed;left:50%;bottom:calc(150px + var(--lift));transform:translateX(-50%);background:var(--ink);color:#fff;padding:11px 16px;border-radius:10px;font-weight:600;z-index:90;opacity:0;transition:opacity .2s;pointer-events:none;max-width:92vw;text-align:center}
+.toast{position:fixed;left:50%;bottom:calc(24px + var(--lift) + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:#fff;padding:11px 16px;border-radius:10px;font-weight:600;z-index:90;opacity:0;transition:opacity .2s;pointer-events:none;max-width:92vw;text-align:center}
 .toast.on{opacity:1}
 .tabs{display:flex;gap:6px;flex-wrap:nowrap;overflow-x:auto;margin-bottom:12px;padding-bottom:4px}
 .tabs .chip{flex:none}
@@ -238,7 +235,7 @@ td.n,th.n{text-align:end;white-space:nowrap}
 details.more>summary{cursor:pointer;font-weight:600;color:var(--red);min-height:40px;display:flex;align-items:center}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 @media print{
-  header.top,nav.bottom,.sumbar,.filters,.noprint,.toast{display:none!important}
+  header.top,nav.tabs-phone,.sumbar,.filters,.noprint,.toast{display:none!important}
   body,#app{background:#fff;padding:0}
   .modal{position:static;background:none;display:block}
   .modal>.box{max-height:none;overflow:visible;box-shadow:none;max-width:none;padding:0}
@@ -337,7 +334,7 @@ header.top .brand b,header.top .brand button{display:block;max-width:100%;overfl
 @keyframes pulse{50%{opacity:.7}}
 #mRemD .chip{min-width:52px}
 .phone-only{display:none}
-@media (max-width:700px){
+@media (max-width:760px){
   .desk-only,th.wide,td.wide{display:none!important}
   .phone-only{display:block}
   .tabs{flex-wrap:wrap;overflow:visible}
@@ -345,9 +342,7 @@ header.top .brand b,header.top .brand button{display:block;max-width:100%;overfl
   header.top .logo{max-width:64px;height:26px}
   header.top .brand b{font-size:14.5px}
   #sunBtn{display:none}
-}
-@media (max-width:420px){
-  #langBtn{display:none}   /* language is under More; this leaves room for the full app name */
+
   .hbtn{min-width:40px;padding:0 6px}
   .sheet.cards{max-height:none;overflow:visible;border:0;background:none}
   .sheet.cards table{min-width:0;font-size:14px}
@@ -360,6 +355,70 @@ header.top .brand b,header.top .brand button{display:block;max-width:100%;overfl
   .kpis{gap:8px}
   .bigbtn{font-size:18px}
 }
+
+/* ---- build 3.1: menu in the top bar (like the Permit System), pop-overs under their icon ---- */
+nav.tabs-desk{display:flex;gap:4px;flex:1;min-width:0;margin-inline-start:6px}
+nav.tabs-desk button{background:transparent;border:0;color:#d8d0c8;padding:8px 13px;border-radius:6px;font-size:14px;font-weight:600;white-space:nowrap;display:flex;align-items:center;gap:7px;min-height:40px;cursor:pointer}
+nav.tabs-desk button[aria-current=page]{background:var(--red);color:#fff}
+nav.tabs-desk button:hover:not([aria-current]){background:#302e2c;color:#fff}
+nav svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+nav.tabs-desk .plus{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:5px;background:var(--red);color:#fff}
+nav.tabs-desk .plus svg{width:14px;height:14px}
+nav.tabs-desk button[aria-current=page] .plus{background:#fff;color:var(--red)}
+header.top .tools{display:flex;gap:6px;align-items:center;margin-inline-start:auto;flex:none}
+header.top .hbtn{border-radius:50%;width:42px;height:42px;min-width:0;min-height:0;padding:0;border-color:rgba(255,255,255,.35)}
+nav.tabs-phone{display:none}
+@media (min-width:761px) and (max-width:1100px){
+  nav.tabs-desk button span.lbl{display:none}            /* tablets: icons only, the name shows on hover */
+  nav.tabs-desk button[aria-current=page] span.lbl{display:inline}
+}
+@media (max-width:760px){
+  nav.tabs-desk{display:none}
+  header.top{position:static;padding:8px 10px;gap:8px}   /* on a phone the top bar scrolls away */
+  header.top .brand{flex:1}
+  #app{padding-bottom:calc(64px + var(--lift) + env(safe-area-inset-bottom))}
+  .toast{bottom:calc(60px + var(--lift) + env(safe-area-inset-bottom))}
+  header.top .logo{max-width:58px;height:26px}
+  header.top .hbtn{width:40px;height:40px}
+  /* a slim menu fixed at the bottom; on Netlify it floats just above the Netlify badge */
+  nav.tabs-phone{display:block;position:fixed;left:0;right:0;bottom:calc(var(--lift) + env(safe-area-inset-bottom));z-index:40;background:var(--ink);box-shadow:0 -3px 10px rgba(0,0,0,.18)}
+  html.lift nav.tabs-phone{left:6px;right:6px;border-radius:12px;overflow:hidden}
+  nav.tabs-phone>div{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}
+  nav.tabs-phone button{background:none;border:0;color:#cfc8c1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;font-size:10.5px;font-weight:600;padding:4px 2px;min-height:44px;cursor:pointer;line-height:1.1}
+  nav.tabs-phone button[aria-current=page]{color:#fff;box-shadow:inset 0 3px 0 var(--red);background:#2b2826}
+  nav.tabs-phone svg{width:19px;height:19px}
+  nav.tabs-phone .plus{display:grid;place-items:center;width:20px;height:19px;border-radius:5px;background:var(--red);color:#fff}
+  nav.tabs-phone .plus svg{width:14px;height:14px}
+  nav.tabs-phone{transition:transform .22s ease}
+  nav.tabs-phone.hid{transform:translateY(calc(100% + var(--lift) + env(safe-area-inset-bottom) + 8px))}
+  @media (prefers-reduced-motion:reduce){nav.tabs-phone{transition:none}}
+  main{padding:14px}
+}
+.modal.pop{background:rgba(20,18,17,.18);display:block}
+.modal.pop>.box{position:fixed;border-radius:12px;max-height:calc(100vh - 90px);padding:14px;box-shadow:0 14px 34px rgba(0,0,0,.28);border:1px solid var(--line)}
+.modal.pop>.box>.mhead{margin:-14px -14px 8px;padding:10px 14px 6px;top:-14px}
+/* computer: the report form in two columns */
+@media (min-width:1100px){
+  .entry-cols{column-count:2;column-gap:16px}
+  .entry-cols>.card{break-inside:avoid;display:inline-block;width:100%}
+  .home-grid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(300px,1fr);gap:18px;align-items:start}
+}
+/* announcements */
+.ann-list{display:grid;gap:10px}
+@media (min-width:760px) and (max-width:1099px){.ann-list{grid-template-columns:1fr 1fr}}
+.ann{display:flex;gap:12px;align-items:flex-start;border-radius:12px;padding:12px;background:#fff;border:1px solid var(--line);border-inline-start:5px solid var(--red);cursor:pointer;text-align:start;width:100%;font:inherit;color:inherit}
+.ann .pic{font-size:26px}
+.ann b{display:block;font-size:15.5px}
+.ann p{margin:2px 0 0;font-size:13.5px;color:var(--muted);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.ann .ann-img{width:72px;height:72px;object-fit:cover;border-radius:8px;flex:none;margin-inline-start:auto;background:var(--soft)}
+.ann.k-milestone{border-inline-start-color:#2c4f7c} .ann.k-achievement{border-inline-start-color:#b8860b} .ann.k-celebration{border-inline-start-color:#7a3e9d} .ann.k-safety{border-inline-start-color:#c0392b} .ann.k-news{border-inline-start-color:var(--ink)}
+.ann.pinned{background:#fffaf0}
+.ann.expired{opacity:.55}
+.ann-full img{width:100%;max-height:60vh;object-fit:contain;border-radius:10px;background:var(--soft);margin:6px 0 10px}
+.ann-photo-prev{max-width:100%;max-height:200px;border-radius:8px;display:block;margin:6px 0}
+.home-hello .wx{margin:6px 0 4px}
+.home-side{margin-top:12px}
+@media (min-width:1100px){.home-side{margin-top:0}}
 </style>
 </head>
 <body>
@@ -384,17 +443,21 @@ header.top .brand b,header.top .brand button{display:block;max-width:100%;overfl
 
 <div id="app" hidden>
   <header class="top">
-    <img class="logo" id="hLogo" src="logo.png" alt="">
-    <div class="brand"><b data-t="app_name">AHCD Productivity Tracker</b><button type="button" id="siteBtn"></button></div>
-    <span class="sync" id="syncPill" hidden></span>
-    <button class="hbtn bell" id="bellBtn" type="button" title="Notifications" aria-label="Notifications">🔔<span class="dot" id="bellDot" hidden></span></button>
-    <button class="hbtn" id="sunBtn" type="button" aria-pressed="false" title="Sunlight mode">☀</button>
-    <button class="hbtn" id="langBtn" type="button" title="Language">🌐</button>
+    <div class="brand" id="brandHome" role="button" tabindex="0" title="Home">
+      <img class="logo" id="hLogo" src="logo.png" alt="">
+      <div class="bt"><b data-t="app_short">Productivity Tracker</b><button type="button" id="siteBtn"></button></div>
+    </div>
+    <nav class="tabs-desk" id="navTop" aria-label="Menu"></nav>
+    <div class="tools">
+      <span class="sync" id="syncPill" hidden></span>
+      <button class="hbtn" id="langBtn" type="button" title="Language" aria-haspopup="dialog">🌐</button>
+      <button class="hbtn" id="sunBtn" type="button" aria-pressed="false" title="Sunlight mode">☀</button>
+      <button class="hbtn bell" id="bellBtn" type="button" title="Notifications" aria-label="Notifications" aria-haspopup="dialog">🔔<span class="dot" id="bellDot" hidden></span></button>
+    </div>
   </header>
+  <nav class="tabs-phone" id="nav" aria-label="Menu"><div id="navInner"></div></nav>
   <main id="view"></main>
 </div>
-
-<nav class="bottom" id="nav" hidden><div id="navInner"></div></nav>
 <div id="modals"></div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 

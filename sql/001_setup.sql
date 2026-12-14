@@ -1,5 +1,5 @@
 -- =====================================================================
--- WF Labour & Productivity Tracker: database setup (build 3)
+-- AHCD Productivity Tracker: database setup (build 3.1)
 -- Run once in a NEW Supabase project: SQL Editor, paste, Run.
 -- Safe to run again: it only adds what is missing and replaces functions.
 -- The last result lists every check with "ok". Anything else means stop.
@@ -419,6 +419,23 @@ create table if not exists public.admin_log (
 );
 create index if not exists admin_log_site on public.admin_log (site_id, at desc);
 
+-- build 3.1: announcements on the Home screen (news, milestones, celebrations), with an optional photo
+create table if not exists public.announcements (
+  id uuid primary key default gen_random_uuid(),
+  site_id uuid not null references public.sites (id) on delete cascade,
+  kind text not null default 'news' check (kind in ('news','milestone','achievement','celebration','safety')),
+  title text not null check (length(title) between 2 and 80),
+  body text not null default '' check (length(body) <= 600),
+  photo text check (photo is null or (photo like 'data:image/%' and length(photo) <= 900000)),   -- small JPEG made on the phone
+  show_until date,
+  pinned boolean not null default false,
+  author_id uuid references public.profiles (id) on delete set null,
+  author_name text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists announcements_site on public.announcements (site_id, created_at desc);
+
 -- One-off changes to data already in a database (each runs once, even if this file is run again).
 create table if not exists private.applied_changes (key text primary key, at timestamptz not null default now());
 
@@ -533,7 +550,7 @@ do $$ declare t text; begin
   foreach t in array array['sites','profiles','site_members','locations','user_locations','permission_keys',
     'role_permissions','user_permissions','trades','idle_reasons','activities','agencies','activity_norms',
     'reports','report_labour','report_work','report_photos','report_events','app_settings','notifications',
-    'report_idle','equipment_types','report_equipment','location_floors','activity_plans','login_codes','deleted_reports','admin_log'] loop
+    'report_idle','equipment_types','report_equipment','location_floors','activity_plans','login_codes','deleted_reports','admin_log','announcements'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on public.%I from anon, authenticated', t);
     execute format('grant select on public.%I to authenticated', t);
@@ -588,6 +605,8 @@ drop policy if exists sel on public.app_settings;
 create policy sel on public.app_settings for select to authenticated using (true);
 drop policy if exists sel on public.deleted_reports;
 create policy sel on public.deleted_reports for select to authenticated using (private.is_site_admin(site_id));
+drop policy if exists sel on public.announcements;
+create policy sel on public.announcements for select to authenticated using (private.is_member(site_id));
 drop policy if exists sel on public.admin_log;
 create policy sel on public.admin_log for select to authenticated using (private.is_main_admin() or private.is_site_admin(site_id));
 drop policy if exists sel on public.login_codes;
@@ -2002,6 +2021,63 @@ do $$ begin
   end if;
 end $$;
 
+-- ---------------------------------------------------- build 3.1: announcements
+-- Everyone on the site sees them on Home; photos come one by one (they are large).
+create or replace function public.announcements(p_site uuid)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare v_today date := (now() at time zone 'Asia/Dubai')::date;
+begin
+  if not private.is_member(p_site) then raise exception 'NOT_ON_SITE'; end if;
+  return (select coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'kind', a.kind, 'title', a.title, 'body', a.body,
+      'has_photo', a.photo is not null, 'show_until', a.show_until, 'pinned', a.pinned, 'by', a.author_name,
+      'at', a.created_at, 'v', extract(epoch from a.updated_at)::bigint,
+      'expired', a.show_until is not null and a.show_until < v_today)
+      order by a.pinned desc, a.created_at desc), '[]')
+    from (select * from public.announcements x where x.site_id = p_site
+            and (x.show_until is null or x.show_until >= v_today or private.is_site_admin(p_site))
+          order by x.pinned desc, x.created_at desc limit 30) a);
+end $$;
+
+create or replace function public.announcement_photo(p_id uuid)
+returns text language sql stable security definer set search_path = '' as $$
+  select a.photo from public.announcements a where a.id = p_id and private.is_member(a.site_id)
+$$;
+
+-- Site admins add or change one. p: kind, title, body, show_until, pinned, photo ('keep' leaves it, '' removes it).
+create or replace function public.admin_save_announcement(p_site uuid, p jsonb)
+returns uuid language plpgsql security definer set search_path = '' as $$
+declare v_id uuid := nullif(p ->> 'id', '')::uuid; v_title text := trim(coalesce(p ->> 'title', '')); v_photo text := p ->> 'photo';
+  v_name text := (select full_name from public.profiles where id = (select auth.uid()));
+begin
+  if not private.is_site_admin(p_site) then raise exception 'ADMINS_ONLY'; end if;
+  if length(v_title) < 2 then raise exception 'TITLE_NEEDED'; end if;
+  if v_photo is not null and v_photo not in ('keep', '') and (v_photo not like 'data:image/%' or length(v_photo) > 900000) then raise exception 'BAD_PHOTO'; end if;
+  if v_id is null then
+    insert into public.announcements (site_id, kind, title, body, photo, show_until, pinned, author_id, author_name)
+    values (p_site, coalesce(nullif(p ->> 'kind', ''), 'news'), v_title, left(trim(coalesce(p ->> 'body', '')), 600),
+            nullif(nullif(v_photo, 'keep'), ''), nullif(p ->> 'show_until', '')::date, coalesce((p ->> 'pinned')::boolean, false),
+            (select auth.uid()), coalesce(v_name, ''))
+    returning id into v_id;
+  else
+    update public.announcements set kind = coalesce(nullif(p ->> 'kind', ''), kind), title = v_title,
+      body = left(trim(coalesce(p ->> 'body', '')), 600),
+      photo = case when v_photo is null or v_photo = 'keep' then photo when v_photo = '' then null else v_photo end,
+      show_until = nullif(p ->> 'show_until', '')::date, pinned = coalesce((p ->> 'pinned')::boolean, false), updated_at = now()
+    where id = v_id and site_id = p_site;
+    if not found then raise exception 'NOT_FOUND'; end if;
+  end if;
+  return v_id;
+end $$;
+
+create or replace function public.admin_delete_announcement(p_id uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+declare v_site uuid := (select site_id from public.announcements where id = p_id);
+begin
+  if v_site is null or not private.is_site_admin(v_site) then raise exception 'ADMINS_ONLY'; end if;
+  perform private.log(v_site, 'delete_announcement', (select title from public.announcements where id = p_id));
+  delete from public.announcements where id = p_id;
+end $$;
+
 -- ---------------------------------------------------- build 3: my reminder and my week
 -- Each person sets their own reminder time. null switches it off.
 create or replace function public.set_my_reminder(p_time text, p_days smallint[])
@@ -2174,7 +2250,8 @@ do $$ declare f text; begin
     'admin_save_site_settings(uuid,jsonb)','admin_save_company(jsonb)','missing_reports(uuid,date)','daily_summary(uuid,date)',
     'my_notifications(integer)','read_notifications(uuid[])','admin_save_plan(uuid,jsonb)','admin_delete_plan(uuid,uuid)',
     'plans(uuid)','admin_make_login_code(uuid,integer)','admin_cancel_login_codes(uuid)','admin_login_codes(uuid)',
-    'add_activity(uuid,jsonb)','set_my_reminder(text,smallint[])','my_week(uuid)'] loop
+    'add_activity(uuid,jsonb)','set_my_reminder(text,smallint[])','my_week(uuid)',
+    'announcements(uuid)','announcement_photo(uuid)','admin_save_announcement(uuid,jsonb)','admin_delete_announcement(uuid)'] loop
     execute 'grant execute on function public.' || f || ' to authenticated';
   end loop;
 end $$;
@@ -2301,7 +2378,7 @@ select check_name, case when ok then 'ok' else 'MISSING' end as result from (val
   ('tables', (select count(*) from pg_tables where schemaname = 'public' and tablename in ('sites','profiles','site_members','locations',
      'user_locations','permission_keys','role_permissions','user_permissions','trades','idle_reasons','activities','agencies',
      'activity_norms','reports','report_labour','report_work','report_photos','report_events',
-     'report_idle','equipment_types','report_equipment','location_floors','activity_plans','login_codes','deleted_reports','admin_log')) = 26),
+     'report_idle','equipment_types','report_equipment','location_floors','activity_plans','login_codes','deleted_reports','admin_log','announcements')) = 27),
   ('row-level security on every table', not exists (select 1 from pg_tables where schemaname = 'public' and not rowsecurity
      and tablename in ('sites','profiles','reports','report_events','role_permissions','user_permissions','app_settings',
        'report_idle','report_equipment','equipment_types','location_floors','activity_plans'))),

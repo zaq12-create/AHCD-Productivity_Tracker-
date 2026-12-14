@@ -498,3 +498,30 @@ end $$;
 select t.fails('a reminder needs at least one day', $q$ select public.set_my_reminder('07:00', '{}') $q$, 'PICK_DAYS');
 select t.fails('my week only on my own sites', $q$ select public.my_week(t.id('s2')) $q$, 'NOT_ON_SITE');
 select t.logout();
+
+-- build 3.1: announcements
+select t.login(t.id('admin'));
+do $$ declare v uuid; begin
+  v := public.admin_save_announcement(t.id('wf'), '{"kind":"milestone","title":"Tower A topped out","body":"Well done all","photo":"data:image/jpeg;base64,AAAA","pinned":true}');
+  insert into t.ids values ('ann1', v);
+  perform t.ok('admin posts an announcement with a photo', (public.announcements(t.id('wf')) -> 0 ->> 'title') = 'Tower A topped out'
+    and (public.announcements(t.id('wf')) -> 0 ->> 'has_photo')::boolean and public.announcement_photo(v) like 'data:image/jpeg%');
+  perform public.admin_save_announcement(t.id('wf'), jsonb_build_object('id', v, 'title', 'Tower A topped out!', 'photo', 'keep', 'kind', 'celebration'));
+  perform t.ok('editing keeps the photo', public.announcement_photo(v) like 'data:image/jpeg%' and (select kind from public.announcements where id = v) = 'celebration');
+  perform public.admin_save_announcement(t.id('wf'), jsonb_build_object('id', v, 'title', 'Tower A topped out!', 'photo', ''));
+  perform t.ok('the photo can be removed', public.announcement_photo(v) is null);
+end $$;
+select t.fails('a headline is needed', $q$ select public.admin_save_announcement(t.id('wf'), '{"title":" "}') $q$, 'TITLE_NEEDED');
+select t.fails('only pictures are taken as photos', $q$ select public.admin_save_announcement(t.id('wf'), '{"title":"Hello","photo":"javascript:alert(1)"}') $q$, 'BAD_PHOTO');
+select t.logout();
+select t.login(t.id('f1'));
+select t.ok('everyone on the site sees announcements', jsonb_array_length(public.announcements(t.id('wf'))) >= 1);
+select t.fails('a foreman cannot post one', $q$ select public.admin_save_announcement(t.id('wf'), '{"title":"Hello"}') $q$, 'ADMINS_ONLY');
+select t.fails('a foreman cannot delete one', $q$ select public.admin_delete_announcement(t.id('ann1')) $q$, 'ADMINS_ONLY');
+select t.fails('people on another site cannot read them', $q$ select public.announcements(t.id('s2')) $q$, 'NOT_ON_SITE');
+select t.logout();
+select t.login(t.id('admin'));
+do $$ begin perform public.admin_delete_announcement(t.id('ann1'));
+  perform t.ok('admin deletes it, and it is logged', not exists (select 1 from public.announcements where id = t.id('ann1'))
+    and public.admin_bin(t.id('wf')) -> 'log' -> 0 ->> 'action' = 'delete_announcement'); end $$;
+select t.logout();

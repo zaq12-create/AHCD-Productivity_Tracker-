@@ -253,15 +253,16 @@ async function loadSite(){
   try{ state.data = await rpc('site_data', { p_site: state.siteId }); c.site[state.siteId] = state.data; store.set(CKEY, c); }
   catch(e){ state.data = c.site[state.siteId] || null; if(!state.data) throw e; }
 }
-$('#siteBtn').addEventListener('click', () => {
-  if(state.sites.length < 2) return;
+$('#siteBtn').addEventListener('click', (ev) => {
+  ev.stopPropagation();
+  if(state.sites.length < 2){ if(state.me) go('home'); return; }
   openModal('<div class="mhead"><h2>' + esc(t('choose_site')) + '</h2><button class="close" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
     state.sites.map((s) => '<button class="btn block" style="margin-bottom:8px" data-site="' + s.id + '">' + esc(s.name) + (s.id === state.siteId ? ' ✓' : '') + '</button>').join(''),
     (box, close) => box.addEventListener('click', async (e) => {
       const b = e.target.closest('[data-site]'); if(!b) return;
       state.siteId = b.dataset.site; store.set('wf-site', state.siteId); close();
       await loadSite().catch((x) => toast(errText(x))); render();
-    }));
+    }), { anchor: $('#siteBtn') });
 });
 $('#sunBtn').addEventListener('click', () => {
   const on = document.documentElement.classList.toggle('sun'); store.set('wf-sun', on); $('#sunBtn').setAttribute('aria-pressed', on);
@@ -270,7 +271,7 @@ $('#langBtn').addEventListener('click', () => {
   openModal('<div class="mhead"><h2>' + esc(t('language')) + '</h2><button class="close" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
     LANGS.map(([k, n]) => '<button class="btn block" style="margin-bottom:8px" data-l="' + k + '">' + n + (k === lang ? ' ✓' : '') + '</button>').join('') +
     '<p class="hint">' + esc(t('machine_translated')) + '</p>',
-    (box, close) => box.addEventListener('click', (e) => { const b = e.target.closest('[data-l]'); if(!b) return; close(); setLang(b.dataset.l); }));
+    (box, close) => box.addEventListener('click', (e) => { const b = e.target.closest('[data-l]'); if(!b) return; close(); setLang(b.dataset.l); }), { anchor: $('#langBtn') });
 });
 
 /* ------------------------------------------------- branding (build 2) */
@@ -374,7 +375,7 @@ $('#bellBtn').addEventListener('click', async () => {
         }
         if(b.dataset.r) openReport(b.dataset.r);
       });
-    });
+    }, { anchor: $('#bellBtn') });
 });
 
 /* ------------------------------------------------ attachments (build 2) */
@@ -407,6 +408,13 @@ function openModal(html, onOpen, opts = {}){
   wrap.addEventListener('click', (e) => { if(e.target === wrap && !opts.sticky) close(); if(e.target.closest('[data-close]')) close(); });
   wrap.addEventListener('keydown', (e) => { if(e.key === 'Escape' && !opts.sticky) close(); });
   const box = wrap.firstChild;
+  if(opts.anchor){   // a small pop-over just under the button that opened it
+    wrap.classList.add('pop');
+    const place = () => { const r = opts.anchor.getBoundingClientRect(), w = Math.min(380, innerWidth - 16);
+      box.style.width = w + 'px'; box.style.top = Math.round(r.bottom + 8) + 'px';
+      box.style.left = Math.round(Math.max(8, Math.min(innerWidth - w - 8, (document.documentElement.dir === 'rtl' ? r.left : r.right - w)))) + 'px'; };
+    place(); addEventListener('resize', place); const oc = opts.onClose; opts.onClose = () => { removeEventListener('resize', place); if(oc) oc(); };
+  }
   if(onOpen) onOpen(box, close);
   const f = box.querySelector('input,select,textarea,button:not([data-close])'); if(f && !opts.noFocus) f.focus();
   return { box, close };
@@ -437,10 +445,30 @@ function navItems(){
 }
 function renderNav(){
   const items = navItems();
-  $('#navInner').innerHTML = items.map(([k, label]) => '<button type="button" data-v="' + k + '"' + (state.view === k || (k === 'more' && ['norms', 'admin', 'more'].includes(state.view)) || (k === 'dash' && state.view === 'exec') ? ' aria-current="page"' : '') + '>' + ICONS[k] + '<span>' + esc(label) + '</span></button>').join('');
+  const cur = (k) => state.view === k || (k === 'more' && ['norms', 'admin', 'more'].includes(state.view)) || (k === 'dash' && state.view === 'exec');
+  const html = items.map(([k, label]) => '<button type="button" data-v="' + k + '" title="' + esc(label) + '"' + (cur(k) ? ' aria-current="page"' : '') + '>' + ICONS[k] + '<span class="lbl">' + esc(label) + '</span></button>').join('');
+  $('#navInner').innerHTML = html; $('#navTop').innerHTML = html;
 }
-$('#navInner').addEventListener('click', (e) => { const b = e.target.closest('[data-v]'); if(!b) return; go(b.dataset.v); });
-function go(v){ state.view = v; render(); window.scrollTo(0, 0); }
+['#navInner', '#navTop'].forEach((id) => $(id).addEventListener('click', (e) => { const b = e.target.closest('[data-v]'); if(!b) return; go(b.dataset.v); }));
+// The logo and the app name take you Home.
+$('#brandHome').addEventListener('click', (e) => { if(e.target.closest('#siteBtn') || !state.me) return; go('home'); });
+$('#brandHome').addEventListener('keydown', (e) => { if((e.key === 'Enter' || e.key === ' ') && !e.target.closest('#siteBtn') && state.me){ e.preventDefault(); go('home'); } });
+function go(v){ state.view = v; render(); window.scrollTo(0, 0); $('#nav').classList.remove('hid'); }
+// Phone: the bottom menu slides away while you scroll down and comes back when you scroll up.
+(function(){
+  let lastY = window.scrollY, ticking = false;
+  const nav = document.getElementById('nav');
+  function upd(){
+    ticking = false;
+    const y = window.scrollY, dy = y - lastY;
+    if(Math.abs(dy) < 6) return;
+    const atBottom = window.innerHeight + y >= document.documentElement.scrollHeight - 4;
+    nav.classList.toggle('hid', dy > 0 && y > 40 && !atBottom && !document.querySelector('.modal'));
+    lastY = y;
+  }
+  window.addEventListener('scroll', () => { if(!ticking){ ticking = true; requestAnimationFrame(upd); } }, { passive: true });
+  document.addEventListener('focusin', (e) => { if(e.target.closest && e.target.closest('#nav')) nav.classList.remove('hid'); });
+})();
 // One listener for every [data-go] button in the page. (Build 2 added a new listener each time
 // More was opened, so one tap could open a screen, or a form, two or three times over; closing
 // the top copy with × then left the others showing.)
@@ -450,7 +478,8 @@ function render(){
   if(!state.me) return;
   const s = site();
   const pc = s && state.data && state.data.settings && state.data.settings.project_code;
-  $('#siteBtn').textContent = s ? s.name + (pc ? ' · ' + pc : '') + (state.sites.length > 1 ? ' ▾' : '') : t('no_site');
+  $('#siteBtn').textContent = s ? (pc || s.code) + (state.sites.length > 1 ? ' ▾' : '') : t('no_site');
+  $('#siteBtn').title = s ? s.name : '';
   applyBranding();
   renderNav(); updateSync();
   const view = $('#view');
@@ -790,16 +819,18 @@ async function renderHome(){
   const st = siteSettings(), today = todayStr(), checker = can('verify') || can('approve');
   const hour = +new Intl.DateTimeFormat('en-GB', { timeZone: CFG.timeZone || 'Asia/Dubai', hour: 'numeric', hourCycle: 'h23' }).format(new Date());
   const hello = t(hour < 12 ? 'good_morning' : hour < 17 ? 'good_afternoon' : 'good_evening', { n: (state.me.full_name || '').split(' ')[0] });
-  $('#view').innerHTML =
-    '<div class="home-hello"><h1>' + esc(hello) + '</h1><p class="mute"><bdi>' + esc(fmtDate(today)) + '</bdi> · <bdi>' + esc(site().name) + '</bdi>' + (st.project_code ? ' · <bdi>' + esc(st.project_code) + '</bdi>' : '') + '</p></div>' +
+  const dashOn = can('loc_dashboard') || can('exec_dashboard');
+  $('#view').innerHTML = '<div class="home-grid"><div class="home-main">' +
+    '<div class="home-hello"><h1>' + esc(hello) + '</h1><p class="mute"><bdi>' + esc(fmtDate(today)) + '</bdi> · <bdi>' + esc(site().name) + '</bdi>' + (st.project_code ? ' · <bdi>' + esc(st.project_code) + '</bdi>' : '') + '</p><div id="hWx"></div></div>' +
     (can('submit') ? '<button class="bigbtn" id="hNew"><span class="pic" aria-hidden="true">📝</span><span><b>' + esc(t('new_report')) + '</b><small>' + esc(t('new_report_sub')) + '</small></span></button>' : '') +
     queuedHtml() +
     '<div class="home-tiles" id="hTiles">' + skeleton() + '</div><div id="hToday"></div>' +
-    (can('submit') ? '<div id="hCrew"></div><div id="hWeek"></div>' : '') +
     '<div class="row" style="margin-top:12px">' +
-      ((can('loc_dashboard') || can('exec_dashboard')) ? '<button class="btn grow" data-go="dash">📊 ' + esc(t('nav_dashboard')) + '</button>' : '') +
-      ((can('loc_dashboard') || can('exec_dashboard')) ? '<button class="btn grow" id="hDaily">📋 ' + esc(t('daily_summary')) + '</button>' : '') +
-      '<button class="btn grow" data-go="reg">📚 ' + esc(t('register')) + '</button></div>';
+      (dashOn ? '<button class="btn grow" data-go="dash">📊 ' + esc(t('nav_dashboard')) + '</button>' : '') +
+      (dashOn ? '<button class="btn grow" id="hDaily">📋 ' + esc(t('daily_summary')) + '</button>' : '') +
+      '<button class="btn grow" data-go="reg">📚 ' + esc(t('register')) + '</button></div>' +
+    '</div><div class="home-side"><div id="hAnn"></div>' + (can('submit') ? '<div id="hWeek"></div>' : '') + '</div></div>';
+  homeWeather(st); homeAnn();
   const nb = $('#hNew'); if(nb) nb.addEventListener('click', () => go('new'));
   const qb = $('#queued'); if(qb) qb.addEventListener('click', (e) => { const b = e.target.closest('[data-qedit]'); if(b) editQueued(b.dataset.qedit); });
   const hd = $('#hDaily'); if(hd) hd.addEventListener('click', () => openDailySummary(today));
@@ -808,7 +839,7 @@ async function renderHome(){
     checker ? lr({ todo: true }) : null, lr({ mine: true, status: 'returned' }), lr({ mine: true, from: today, to: today }),
     rpc('missing_reports', { p_site: state.siteId, p_date: today }).catch(() => null)]);
   if(state.view !== 'home' || !$('#hTiles')) return;
-  if(can('submit')) homeCrew(mineToday && mineToday.total);
+  if(can('submit')) homeWeek();
   const tile = (icon, n, label, cls, tap) => '<div class="htile tap ' + cls + '"' + tapAttr(tap, label) + '><span class="pic" aria-hidden="true">' + icon + '</span><b class="num">' + (n == null ? '–' : num(n)) + '</b><span>' + esc(label) + '</span></div>';
   const from60 = addDays(today, -60);
   $('#hTiles').innerHTML =
@@ -820,35 +851,107 @@ async function renderHome(){
     (mineToday && mineToday.rows.length ? '<div class="card" style="margin-top:12px"><h2>✅ ' + esc(t('my_reports_today')) + '</h2>' + mineToday.rows.map((r) => '<div class="hrow tap"' + tapAttr({ report: r.id }, r.report_code) + '><b class="num">' + esc(r.report_code || '') + '</b> ' + esc(r.location) + (r.floor ? ' · ' + esc(r.floor) : '') + ' · <span class="num">' + num(r.workers) + '</span> ' + esc(t('workers')) + ' ' + statusBadge(r.status) + '</div>').join('') + '</div>' : '');
 }
 
-// Home for whoever writes reports: yesterday's crew in one tap, and how my own week is going.
-async function homeCrew(doneToday){
-  const [last, wk] = await Promise.all([rpc('my_last_report', { p_site: state.siteId, p_location: null }).catch(() => null),
-    rpc('my_week', { p_site: state.siteId }).catch(() => null)]);
-  if(state.view !== 'home' || !$('#hCrew')) return;
-  if(last && last.report && !doneToday){
-    const p = last.report, trades = state.data.trades || [];
-    const tn = (id) => { const tr = trades.find((x) => x.id === id); return tr ? pic('trade', tr.key) + ' ' + L(tr.labels, tr.key) : ''; };
-    const total = (last.labour || []).reduce((a, l) => a + l.workers, 0) || p.workers;
-    $('#hCrew').innerHTML = '<div class="card c-labour" style="margin-top:12px"><h2>👷 ' + esc(t('my_crew_today')) + '</h2>' +
-      '<p class="mute" style="margin:-4px 0 8px">' + esc(t('last_report_was', { d: fmtDate(p.report_date) })) + ' · ' + esc(p.location || '') + (p.floor ? ' · ' + esc(p.floor) : '') + '</p>' +
-      '<div class="chips">' + (last.labour || []).map((l) => '<span class="badge b-none crew-chip">' + esc(tn(l.trade_id)) + ' <b class="num">' + num(l.workers) + '</b></span>').join('') +
-        '<span class="badge b-good crew-chip">' + esc(t('total')) + ' <b class="num">' + num(total) + '</b></span></div>' +
-      '<button class="btn p block" id="hSame" style="margin-top:12px">📋 ' + esc(t('same_crew')) + '</button></div>';
-    $('#hSame').addEventListener('click', async () => {
-      entry = Object.assign(blankEntry(), { site_id: state.siteId }); go('new'); await copyYesterday();
-    });
-  }
+// Home for whoever writes reports: how my own week is going.
+async function homeWeek(){
+  const wk = await rpc('my_week', { p_site: state.siteId }).catch(() => null);
+  if(state.view !== 'home' || !$('#hWeek')) return;
   if(wk && (wk.reports || wk.prev_eff != null)){
     const up = wk.eff != null && wk.prev_eff != null ? (wk.eff - wk.prev_eff) : null;
     const trend = up == null ? '' : Math.abs(up) < 0.01 ? '➡️ ' + t('same_as_last_week') : (up > 0 ? '⬆️ ' : '⬇️ ') + t('vs_last_week', { n: (up > 0 ? '+' : '') + Math.round(up * 100) + '%' });
     const star = wk.eff == null ? '⏳' : wk.eff >= 0.95 ? '⭐' : wk.eff >= 0.8 ? '👍' : '⚠️';
-    $('#hWeek').innerHTML = '<div class="card week ' + effClass(wk.eff) + '" style="margin-top:12px"><div class="week-big"><span class="pic" aria-hidden="true">' + star + '</span>' +
+    $('#hWeek').innerHTML = '<div class="card week ' + effClass(wk.eff) + '"><div class="week-big"><span class="pic" aria-hidden="true">' + star + '</span>' +
       '<div><small>' + esc(t('my_week')) + '</small><b class="num">' + pct(wk.eff) + '</b>' + (trend ? '<span>' + esc(trend) + '</span>' : '') + '</div></div>' +
       '<p style="margin:8px 0 0">' + esc(t('my_week_line', { r: wk.reports, d: wk.days, w: wk.workers })) +
         (wk.lost ? ' · ⏸️ ' + esc(t('lost_mh_short')) + ' <b class="num">' + num(wk.lost) + '</b>' : '') +
         (wk.returned ? ' · ↩️ <b class="num">' + wk.returned + '</b>' : '') + (wk.approved ? ' · ✅ <b class="num">' + wk.approved + '</b>' : '') + '</p>' +
       (wk.eff == null && wk.reports ? '<p class="hint">' + esc(t('my_week_pending')) + '</p>' : '') + '</div>';
   }
+}
+
+// Today's weather under the greeting.
+async function homeWeather(st){
+  const w = await fetchWeather(st);
+  const el = $('#hWx'); if(!el || !w || state.view !== 'home') return;
+  const lv = heatLevel(w);
+  el.innerHTML = wxHtml(w, true) + (['high', 'extreme'].includes(lv) ? '<div class="banner heat" style="margin:6px 0 0">🥵 ' + esc(t('heat_advice_' + lv)) + '</div>' : '');
+}
+
+/* ------------------------------------------------ announcements (build 3.1) */
+const ANN_KINDS = { news: '📢', milestone: '🎯', achievement: '🏆', celebration: '🎉', safety: '⚠️' };
+const annPhotos = new Map();   // photos are big: fetched one by one, kept while the app is open
+async function annPhoto(a){
+  const k = a.id + ':' + a.v; if(annPhotos.has(k)) return annPhotos.get(k);
+  const p = rpc('announcement_photo', { p_id: a.id }).catch(() => null); annPhotos.set(k, p); return p;
+}
+let annList = [];
+async function homeAnn(){
+  let list;
+  try{ list = await rpc('announcements', { p_site: state.siteId }); store.set('wf-ann:' + state.siteId, list); }
+  catch(e){ list = store.get('wf-ann:' + state.siteId, []); }
+  const el = $('#hAnn'); if(!el || state.view !== 'home') return;
+  annList = list || []; const admin = isAdmin();
+  if(!annList.length && !admin){ el.innerHTML = ''; return; }
+  el.innerHTML = '<div class="card"><div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px"><h2 style="margin:0">📢 ' + esc(t('announcements')) + '</h2>' +
+      (admin ? '<button class="btn s" id="annAdd">+ ' + esc(t('add_announcement')) + '</button>' : '') + '</div>' +
+    (annList.length ? '<div class="ann-list">' + annList.map((a, i) => '<button type="button" class="ann k-' + esc(a.kind) + (a.pinned ? ' pinned' : '') + (a.expired ? ' expired' : '') + '" data-ann="' + i + '">' +
+        '<span class="pic" aria-hidden="true">' + (ANN_KINDS[a.kind] || '📢') + '</span><span style="min-width:0;flex:1"><b>' + (a.pinned ? '📌 ' : '') + esc(a.title) + '</b>' +
+        (a.body ? '<p>' + esc(a.body) + '</p>' : '') + '<small class="mute">' + esc(t('ann_' + a.kind)) + ' · ' + esc(fmtDate(a.at)) + (a.expired ? ' · ' + esc(t('ann_expired')) : '') + '</small></span>' +
+        (a.has_photo ? '<img class="ann-img" data-ph="' + i + '" alt="">' : '') + '</button>').join('') + '</div>'
+      : '<p class="mute" style="margin:0">' + esc(t('no_announcements')) + '</p>') + '</div>';
+  annList.forEach((a, i) => { if(a.has_photo) annPhoto(a).then((src) => { const im = $('#hAnn [data-ph="' + i + '"]'); if(im && src) im.src = src; }); });
+  el.querySelector('.card').addEventListener('click', (e) => {
+    if(e.target.closest('#annAdd')){ annForm(null); return; }
+    const b = e.target.closest('[data-ann]'); if(b) openAnn(annList[+b.dataset.ann]);
+  });
+}
+function openAnn(a){
+  const admin = isAdmin();
+  const { box } = openModal('<div class="mhead"><h2>' + (ANN_KINDS[a.kind] || '📢') + ' ' + esc(a.title) + '</h2><button class="close" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
+    '<div class="ann-full">' + (a.has_photo ? '<img id="annBig" alt="">' : '') + (a.body ? '<p style="white-space:pre-wrap;margin:0 0 8px">' + esc(a.body) + '</p>' : '') +
+    '<p class="mute" style="margin:0">' + esc(t('ann_' + a.kind)) + ' · ' + esc(a.by || '') + ' · ' + esc(fmtDate(a.at)) + (a.show_until ? ' · ' + esc(t('ann_until', { d: fmtDate(a.show_until) })) : '') + '</p></div>' +
+    (admin ? '<div class="row" style="margin-top:12px"><button class="btn grow" id="annEdit">✎ ' + esc(t('edit')) + '</button><button class="btn d grow" id="annDel">🗑 ' + esc(t('delete')) + '</button></div>' : ''),
+    (bx, close) => {
+      if(a.has_photo) annPhoto(a).then((src) => { const im = $('#annBig', bx); if(im && src) im.src = src; });
+      if(!admin) return;
+      $('#annEdit', bx).addEventListener('click', () => { close(); annForm(a); });
+      $('#annDel', bx).addEventListener('click', async () => {
+        if(!await confirmBox(t('delete_ann_q', { n: a.title }), t('delete'))) return;
+        try{ await rpc('admin_delete_announcement', { p_id: a.id }); close(); toast(t('deleted')); homeAnn(); }catch(x){ toast(errText(x)); }
+      });
+    });
+  box.parentNode.classList.add('wide');
+}
+function annForm(a){
+  let photo = 'keep', hadPhoto = !!(a && a.has_photo);
+  openModal('<div class="mhead"><h2>📢 ' + esc(a ? t('edit') : t('add_announcement')) + '</h2><button class="close" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
+    '<label class="f">' + esc(t('ann_kind')) + '</label><div class="chips" id="anKind">' + Object.keys(ANN_KINDS).map((k) => '<button type="button" class="chip" data-k="' + k + '" aria-pressed="' + ((a ? a.kind : 'news') === k) + '">' + ANN_KINDS[k] + ' ' + esc(t('ann_' + k)) + '</button>').join('') + '</div>' +
+    '<label class="f" for="anTitle" style="margin-top:10px">' + esc(t('ann_title')) + ' *</label><input id="anTitle" maxlength="80" value="' + esc(a ? a.title : '') + '" placeholder="' + esc(t('ann_title_eg')) + '">' +
+    '<label class="f" for="anBody" style="margin-top:10px">' + esc(t('ann_body')) + '</label><textarea id="anBody" maxlength="600">' + esc(a ? a.body : '') + '</textarea>' + micHtml('anBody') +
+    '<label class="f" style="margin-top:10px">' + esc(t('photo')) + ' <span class="mute">(' + esc(t('optional')) + ')</span></label><div id="anPh"></div>' +
+    '<div class="row"><label class="btn s">📷 ' + esc(hadPhoto ? t('change_photo') : t('add_photo')) + '<input type="file" accept="image/*" id="anPhIn" hidden></label>' +
+      '<button type="button" class="btn s" id="anPhDel"' + (hadPhoto ? '' : ' hidden') + '>' + esc(t('remove_photo')) + '</button></div>' +
+    '<div class="row" style="margin-top:10px;align-items:flex-end"><div class="grow"><label class="f" for="anUntil">' + esc(t('ann_show_until')) + '</label><input type="date" id="anUntil" value="' + esc(a && a.show_until ? a.show_until : '') + '" min="' + todayStr() + '"></div>' +
+      '<label class="row" style="align-items:center;gap:8px;min-height:44px"><input type="checkbox" id="anPin"' + (a && a.pinned ? ' checked' : '') + '> 📌 ' + esc(t('ann_pinned')) + '</label></div>' +
+    '<p class="hint">' + esc(t('ann_help')) + '</p><p class="err" id="anErr" role="alert"></p><button class="btn p block" id="anSave">' + esc(t('save')) + '</button>',
+    (box, close) => {
+      const prev = (src) => { $('#anPh', box).innerHTML = src ? '<img class="ann-photo-prev" src="' + src + '" alt="">' : ''; };
+      if(hadPhoto) annPhoto(a).then((src) => { if(photo === 'keep') prev(src); });
+      $('#anKind', box).addEventListener('click', (e) => { const b = e.target.closest('[data-k]'); if(!b) return; $$('#anKind [data-k]', box).forEach((x) => x.setAttribute('aria-pressed', x === b)); });
+      $('#anPhIn', box).addEventListener('change', async (e) => {
+        const f = e.target.files[0]; if(!f) return;
+        try{ let d = await shrinkPhoto(f); if(d.length > 880000) throw new Error('BAD_PHOTO'); photo = d; prev(d); $('#anPhDel', box).hidden = false; }
+        catch(x){ toast(t('e_BAD_PHOTO')); } e.target.value = '';
+      });
+      $('#anPhDel', box).addEventListener('click', () => { photo = ''; prev(''); $('#anPhDel', box).hidden = true; });
+      $('#anSave', box).addEventListener('click', async () => {
+        const kind = ($('#anKind [aria-pressed=true]', box) || {}).dataset;
+        try{
+          await rpc('admin_save_announcement', { p_site: state.siteId, p: { id: a ? a.id : '', kind: kind ? kind.k : 'news', title: $('#anTitle', box).value, body: $('#anBody', box).value,
+            show_until: $('#anUntil', box).value, pinned: $('#anPin', box).checked, photo: a ? photo : (photo === 'keep' ? '' : photo) } });
+          close(); toast(t('saved')); homeAnn();
+        }catch(x){ $('#anErr', box).textContent = errText(x); }
+      });
+    });
 }
 
 /* ========================================================= REPORT ENTRY */
@@ -902,6 +1005,7 @@ function renderEntry(){
       (e.mode === 'new' ? '<div class="row"><button class="btn s" id="eCopy">⎘ ' + esc(t('copy_yesterday')) + '</button><button class="btn s" id="eClear">' + esc(t('start_over')) + '</button></div>'
                         : '<button class="btn s" id="eCancel">' + esc(t('cancel_edit')) + '</button>') + '</div>' +
     (e.return_comment ? '<div class="card" style="border-color:var(--rose)"><b>' + esc(t('returned_because')) + '</b><p style="margin:4px 0 0">' + esc(e.return_comment) + '</p></div>' : '') +
+    '<div class="entry-cols">' +
     '<div class="card c-where">' + step(1, '📍', t('step_where'), 'h_where') +
       '<div class="row" style="margin-bottom:10px">' +
         '<div class="grow"><label class="f" for="eDate">' + esc(t('date')) + '</label><input type="date" id="eDate" value="' + esc(e.report_date) + '" max="' + addDays(todayStr(), 1) + '"></div>' +
@@ -946,7 +1050,8 @@ function renderEntry(){
       '<div class="row" style="margin-top:8px"><label class="btn s">📷 ' + esc(t('add_photo')) + '<input type="file" accept="image/*" capture="environment" id="ePhotoIn" hidden multiple></label>' +
       '<label class="btn s">📎 ' + esc(t('add_file')) + '<input type="file" accept="' + FILE_TYPES + '" id="eFileIn" hidden multiple></label></div>' +
       '<p class="hint">' + esc(t('files_help', { n: MAX_FILES, mb: MAX_FILE_MB })) + '</p></div>' +
-    '<p class="err" id="eErr" role="alert"></p><div style="height:90px"></div>' +
+    '</div>' +
+    '<p class="err" id="eErr" role="alert"></p>' +
     '<div class="sumbar"><div><div class="st" id="eSum"></div><button class="btn p" id="eSubmit">' + esc(e.mode === 'edit' ? t('send_changes') : t('submit')) + '</button></div></div>';
   bindEntry(); drawFloor(); drawWork(); drawIdle(); drawEquip(); drawPhotos(); drawBreak(); updateSum(); drawWeather();
 }
