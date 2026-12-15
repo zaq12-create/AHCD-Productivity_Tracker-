@@ -2,6 +2,7 @@
 # Database rule checks on a throwaway local Postgres:
 #   PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh
 set -euo pipefail
+export PGTZ=Asia/Dubai   # site dates are Dubai dates; keeps current_date in step after 8 PM UTC
 here="$(cd "$(dirname "$0")" && pwd)"; db="${TEST_DB:-wf_test}"
 psql -X -q -d postgres -c "drop database if exists $db" -c "create database $db" >/dev/null
 P="psql -X -q -v ON_ERROR_STOP=1 -d $db"

@@ -99,6 +99,12 @@ async function newPage(){
       break;
     }
   }
+  // build 3.6: the report lists only the trades picked with "+ Add trade"; this shows the n-th trade and returns its stepper
+  async function trade(page, n){
+    const id = await page.evaluate((i) => state.data.trades[i].id, n);
+    if(!(await page.$('#eTrades [data-trade="' + id + '"]'))) await page.selectOption('#eAddTrade', id);
+    return page.$('#eTrades [data-trade="' + id + '"]');
+  }
   const closeModal = async (page) => { await page.click('.modal:last-child .mhead [data-close]'); await page.waitForFunction(() => !document.querySelector('#modals .modal')); };
   const id = async (sql, args) => (await A(sql, args))[0].id;
 
@@ -266,9 +272,13 @@ async function newPage(){
     ok('the floor is picked from the admin\'s list', (await page.$$('#eFloorSel option')).length >= 22);
     await page.selectOption('#eFloorSel', 'L14');
     await page.selectOption('#eAg', { label: 'Al Noor Contracting' });
-    const steps = await page.$$('#eTrades [data-trade]');
-    await (await steps[0].$('input')).fill('20');
-    for(let i = 0; i < 3; i++) await (await steps[3].$('button[data-d="1"]')).click();
+    ok('a new report lists no trades until you add them', (await page.$$('#eTrades [data-trade]')).length === 0 && (await page.$$('#eAddTrade option')).length > 5);
+    const st0 = await trade(page, 0);
+    await (await st0.$('input')).fill('20');
+    const st3 = await trade(page, 3);
+    for(let i = 0; i < 3; i++) await (await st3.$('button[data-d="1"]')).click();
+    ok('"+ Add trade" lists just the trades added', (await page.$$('#eTrades [data-trade]')).length === 2);
+    await shot(page, '36-add-trade');
     await page.click('#eAddWork');
     const shut = await id("select id from public.activities where key = 'shuttering'");
     await page.selectOption('#eWork select', shut);
@@ -336,7 +346,8 @@ async function newPage(){
     await page.evaluate(() => window.dispatchEvent(new Event('offline')));
     await page.click('nav:visible [data-v=new]'); await page.waitForSelector('#eCopy');
     await page.selectOption('#eFloorSel', 'L15');
-    await (await (await page.$$('#eTrades [data-trade]'))[0].$('input')).fill('5');
+    ok('the trades used last time come back on their own', (await page.$$('#eTrades [data-trade]')).length >= 1);
+    await (await (await trade(page, 0)).$('input')).fill('5');
     await sign(page, '#ePad'); await page.click('#eSubmit');
     for(let i = 0; i < 3; i++){ const c = await page.waitForSelector('#cOk', { timeout: 1500 }).catch(() => null); if(!c) break; await page.click('#cOk'); }
     await page.waitForSelector('#queued');
@@ -448,6 +459,44 @@ async function newPage(){
     await page.waitForFunction(() => document.querySelector('.modal') && document.querySelector('.modal').textContent.includes('Approved'));
     ok('the manager approves with a signature', (await A("select count(*)::int n from public.reports where status = 'approved'"))[0].n === 1);
     await closeModal(page);
+    // build 3.6: the manager's own crew report counts as approved when sent and goes into his own daily report
+    await page.click('nav:visible [data-v=new]'); await page.waitForSelector('#eTrades');
+    if(await page.$('#eLoc')){ const lv = await page.$eval('#eLoc', (s) => [...s.options].map((o) => o.value).filter(Boolean)[0]); await page.selectOption('#eLoc', lv); }
+    if(await page.$('#eFloorSel')) await page.selectOption('#eFloorSel', { index: 1 });
+    await (await (await trade(page, 1)).$('input')).fill('6');
+    await submitEntry(page);
+    await page.waitForTimeout(700);
+    ok('the manager\'s own crew report is approved when sent', (await A("select count(*)::int n from public.reports r join public.profiles p on p.id = r.author_id where p.role = 'manager' and r.status = 'approved' and r.self_approved"))[0].n === 1);
+    await page.click('nav:visible [data-v=more]'); await page.click('[data-go=rollups]'); await page.waitForSelector('#ruNewM');
+    ok('the menu says Daily reports up the line', (await text(page, '#view')).includes('Daily reports up the line'));
+    await page.click('#ruNewM'); await page.waitForSelector('#ruPick input[data-own]');
+    ok('his own crew report is in the manager\'s daily report, ticked and marked', (await page.$eval('#ruPick input[data-own]', (i) => i.checked)) && (await text(page, '#ruPick')).includes('My own crew reports'));
+    await shot(page, '37-manager-own-reports');
+    await sign(page, '#ruPad'); await page.click('#ruSend'); await page.waitForTimeout(900);
+    ok('the manager sends it with his own report in it', (await A("select count(*)::int n from public.rollups where level = 'manager' and cardinality(report_ids) >= 1"))[0].n >= 1);
+    await page.evaluate(() => document.querySelectorAll('#modals .modal').forEach((m) => m.remove()));
+    // rates with a start date, on their own screen
+    await page.click('nav:visible [data-v=more]'); await page.waitForSelector('[data-go=rates]');
+    await page.click('[data-go=rates]'); await page.waitForSelector('#rtAg');
+    const agv = await page.$eval('#rtAg', (s) => [...s.querySelectorAll('optgroup option')].map((o) => o.value)[0]);
+    await page.selectOption('#rtAg', agv); await page.waitForFunction((v) => document.querySelector('#rtAg') && document.querySelector('#rtAg').value === v, agv);
+    await page.waitForSelector('#rates [data-rt]');
+    await page.fill('#rates [data-rt]', '13.5'); await page.click('#rtSave'); await page.waitForTimeout(700);
+    ok('a construction manager sets a contractor\'s rate', (await A("select count(*)::int n from public.labour_rates where agency_id is not null and rate = 13.5"))[0].n === 1);
+    await shot(page, '38-rates-screen');
+    // the dashboard filter freezes at the very top of a phone and shrinks when scrolled
+    await page.evaluate(() => scrollTo(0, 0)); await page.waitForTimeout(150);
+    await page.click('nav:visible [data-v=dash]'); await page.waitForSelector('#dFilters');
+    await page.waitForFunction(() => !document.querySelector('#dashBody .skel'));
+    await page.evaluate(() => { document.querySelector('#dashBody').style.minHeight = '3000px'; window.scrollTo(0, 900); });
+    await page.waitForTimeout(400);
+    const fb = await page.$eval('#dFilters', (f) => ({ top: f.getBoundingClientRect().top, slim: f.classList.contains('slim'), bg: getComputedStyle(f).backgroundColor, h: f.getBoundingClientRect().height }));
+    ok('on a phone the filter sits at the very top on a solid band', Math.abs(fb.top) < 2 && fb.bg !== 'rgba(0, 0, 0, 0)', JSON.stringify(fb));
+    ok('scrolled, it shrinks to one slim line', fb.slim && fb.h < 60 && (await text(page, '#fSlim')).includes('Today'), JSON.stringify(fb));
+    await shot(page, '39-dashboard-slim-filter');
+    await page.click('#fSlim'); await page.waitForTimeout(150);
+    ok('tapping the slim line opens the full filter', !(await page.$eval('#dFilters', (f) => f.classList.contains('slim'))) && await page.isVisible('#fRange'));
+    await page.evaluate(() => window.scrollTo(0, 0));
     await signOutUI(page);
 
     // ------------------------------------------------------------- executive
@@ -548,7 +597,7 @@ async function newPage(){
     ok('computer Home: the greeting and the New report button sit side by side', hero.side && hero.top, JSON.stringify(hero));
     ok('computer Home: the latest reports fill the left column', (await page.$$('#hRecent .hrow')).length >= 3);
     await page.click('nav:visible [data-v=reg]'); await page.selectOption('#rRange', 'week');
-    await page.waitForFunction(() => document.querySelectorAll('#rBody tr[data-id]').length === 3);
+    await page.waitForFunction(() => document.querySelectorAll('#rBody tr[data-id]').length === 4);
     ok('on a computer the register shows every column', await page.isVisible('th.wide'));
     await shot(page, '21-register-desktop');
     await page.waitForTimeout(500);
@@ -556,11 +605,11 @@ async function newPage(){
     ok('ticking two rows shows the delete bar', (await text(page, '#rBulk')).includes('2 selected'));
     await page.click('#rDel'); await page.waitForSelector('#pbPw');
     await page.fill('#pbWhy', 'test entries'); await page.fill('#pbPw', 'password1'); await page.click('#pbOk');
-    await page.waitForFunction(() => document.querySelectorAll('#rBody tr[data-id]').length === 1);
+    await page.waitForFunction(() => document.querySelectorAll('#rBody tr[data-id]').length === 2);
     ok('admin deletes two reports with their password', (await A('select count(*)::int n from public.deleted_reports'))[0].n === 2);
     await page.click('nav:visible [data-v=more]'); await page.click('[data-go=admin]'); await page.click('#aTabs [data-tab=bin]'); await page.waitForSelector('[data-rr]');
     await page.click('[data-rr]'); await page.waitForTimeout(600);
-    ok('a deleted report is put back from Recently deleted', (await A('select count(*)::int n from public.reports'))[0].n === 2);
+    ok('a deleted report is put back from Recently deleted', (await A('select count(*)::int n from public.reports'))[0].n === 3);
     await shot(page, '22-bin-desktop');
     await page.click('nav:visible [data-v=dash]'); await page.waitForSelector('.kpi.hero b'); await page.waitForTimeout(500);
     await shot(page, '23-dashboard-desktop');

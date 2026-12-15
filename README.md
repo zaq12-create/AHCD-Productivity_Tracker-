@@ -1,6 +1,6 @@
 # AHCD Productivity Tracker
 
-Build 3.5. A phone app for daily labour and productivity reports on construction sites. It runs on
+Build 3.6. A phone app for daily labour and productivity reports on construction sites. It runs on
 **Netlify** (the app) and **Supabase** (the database, sign-in and photos), the same way as the Site
 Observation Tracker, and installs on a phone from the browser. It has no build step and no other server.
 
@@ -80,6 +80,24 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
     and Consultant each on its own line. The daily summary prints on one A4 page.
   - Netlify's "Powered by Netlify" badge: turn it off under Project configuration › General › Powered by Netlify
     badge (if the plan allows); it is kept out of prints.
+- **Build 3.6:**
+  - **A manager's own crew report** counts as approved when he sends it (marked "Own report, approved"), skips the
+    engineer, and goes straight into his own manager's daily report. Every crew report goes up in one daily
+    report only; a report already used is greyed out with where it went. The dashboard counts managers' own reports.
+  - **Clearer names:** Engineer's daily report, Manager's daily report, "Daily reports up the line", and the
+    Manager role shows as Construction manager. Headcount says Workers (Workers engaged, Workers by location,
+    Workers by trade); Labour cost and man-hours keep their names.
+  - **Report form:** Workers engaged lists only the trades added with "+ Add trade"; your usual trades come back
+    next time; × takes a trade off.
+  - **Labour rates with a start date:** a general rate per trade and a contractor's own rate per trade, on the
+    contractor's form and on More › Labour rates. A new rate starts on a date; earlier days and months the QS
+    signed never change. New "Set labour rates" tick (on for construction managers, project managers and QS;
+    it includes seeing costs).
+  - **Contractor types:** Direct labour, Subcontractor, Manpower supply, Plant hire, each its own group in the
+    split, costs and QS man-hours.
+  - **Phone dashboard:** the filter stays frozen at the very top on a solid band and shrinks to one slim line
+    when you scroll; tap it to open the full filter.
+  - A QS signature is marked "Figures changed since signing" if a report in that period changes afterwards.
 - **Build 3.5:**
   - **Stopped days** (More › Stopped days): a holiday, weather, an incident or a client/authority order stops the
     whole site or some places for one or more days, entered ahead of time or afterwards (up to 60 days back).
@@ -188,12 +206,12 @@ an ID that was switched off is brought back.
 
 ## Checks
 
-- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (299 checks).
-- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (152 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
+- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (327 checks).
+- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (163 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
 
 ## Status
 
-Build 3.5 is ready to try. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
+Build 3.6 is ready to try. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
 re-run). It has been checked on a local copy of the database and in phone-sized and computer-sized browsers,
 not yet on a live Supabase project or on real phones. The productivity norms start empty, and Hindi, Urdu and
 Arabic need checking by site staff.

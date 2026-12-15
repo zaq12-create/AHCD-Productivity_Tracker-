@@ -134,23 +134,29 @@ async function newRollup(level, prev){
   const pad = sigPad($('#ruPad', box), () => upd());
   const upd = () => { $('#ruSend', box).disabled = !pad.drawn() || !$$('#ruPick input[data-id]:checked', box).length; };
   $('#ruClear', box).addEventListener('click', () => { pad.clear(); upd(); });
-  const keepIds = new Set(prev ? (level === 'area' ? prev.report_ids : prev.child_ids) : []);
+  const keepIds = new Set(prev ? (level === 'area' ? prev.report_ids : [...(prev.child_ids || []), ...(prev.report_ids || [])]) : []);
+  // build 3.6: a report already in another daily report is greyed out, with where it went
+  const free = (x) => !x.used_in || (prev && x.used_in === prev.code);
+  const usedTag = (x) => free(x) ? '' : ' <span class="badge b-none">' + esc(t('ru_used_in', { code: x.used_in })) + '</span>';
   const load = async () => {
     const d = $('#ruDate', box).value; if(!d) return;
     let c; try{ c = await rpc('rollup_candidates', { p_site: state.siteId, p_level: level, p_date: d }); }
     catch(e){ $('#ruPick', box).innerHTML = '<p class="err">' + esc(errText(e)) + '</p>'; return; }
-    const pick = (id, ok, label, extra) => '<label class="chk ru-pick' + (ok ? '' : ' off') + '"><input type="checkbox" data-id="' + id + '"' + (ok && (!prev || keepIds.has(id) || !keepIds.size) ? ' checked' : '') + (ok ? '' : ' disabled') + '> <span>' + label + '</span>' + (extra || '') + '</label>';
+    const pick = (id, ok, label, extra, own) => '<label class="chk ru-pick' + (ok ? '' : ' off') + '"><input type="checkbox" data-id="' + id + '"' + (own ? ' data-own="1"' : '') + (ok && (!prev || keepIds.has(id) || !keepIds.size) ? ' checked' : '') + (ok ? '' : ' disabled') + '> <span>' + label + '</span>' + (extra || '') + '</label>';
     let h = '';
     if(level === 'area'){
       const locs = (c.locations || []).filter((l) => l.reports.length);
       const waiting = locs.reduce((n, l) => n + l.reports.filter((r) => r.status !== 'approved').length, 0);
-      h = locs.length ? locs.map((l) => '<div class="ru-loc"><h3>' + esc(l.name) + '</h3>' + l.reports.map((r) => pick(r.id, r.status === 'approved',
-          '<b class="num">' + esc(r.code || '') + '</b> ' + esc(r.author) + (r.floor ? ' · ' + esc(r.floor) : '') + ' · <span class="num">' + num(r.workers) + '</span> ' + esc(t('workers')), ' ' + statusBadge(r.status))).join('') + '</div>').join('')
+      h = locs.length ? locs.map((l) => '<div class="ru-loc"><h3>' + esc(l.name) + '</h3>' + l.reports.map((r) => pick(r.id, r.status === 'approved' && free(r),
+          '<b class="num">' + esc(r.code || '') + '</b> ' + esc(r.author) + (r.floor ? ' · ' + esc(r.floor) : '') + ' · <span class="num">' + num(r.workers) + '</span> ' + esc(t('workers')), ' ' + statusBadge(r.status) + usedTag(r))).join('') + '</div>').join('')
         : '<p class="mute">' + esc(t('no_crew_reports_day')) + '</p>';
       if(waiting) h = '<div class="banner">⏳ ' + esc(t('ru_waiting_n', { n: waiting })) + '</div>' + h;
     } else {
-      h = (c.areas || []).length ? (c.areas || []).map((x) => pick(x.id, x.status === 'approved', '<b class="num">' + esc(x.code || '') + '</b> ' + esc(x.title) + ' · ' + esc(x.author) + ' · <span class="num">' + num(x.totals && x.totals.workers) + '</span> ' + esc(t('workers')), ' ' + ruBadge(x.status))).join('')
-        : '<p class="mute">' + esc(t('no_area_reports_day')) + '</p>';
+      const areas = c.areas || [], own = c.own || [];
+      h = '<h3 class="ru-h">🧩 ' + esc(t('area_reports')) + '</h3>' + (areas.length ? areas.map((x) => pick(x.id, x.status === 'approved' && free(x), '<b class="num">' + esc(x.code || '') + '</b> ' + esc(x.title) + ' · ' + esc(x.author) + ' · <span class="num">' + num(x.totals && x.totals.workers) + '</span> ' + esc(t('workers')), ' ' + ruBadge(x.status) + usedTag(x))).join('')
+        : '<p class="mute">' + esc(t('no_area_reports_day')) + '</p>');
+      if(own.length) h += '<h3 class="ru-h">👷 ' + esc(t('ru_own')) + helpBtn('h_ru_own') + '</h3>' + own.map((r) => pick(r.id, free(r), '<b class="num">' + esc(r.code || '') + '</b> ' + esc(r.location) + (r.floor ? ' · ' + esc(r.floor) : '') + ' · <span class="num">' + num(r.workers) + '</span> ' + esc(t('workers')),
+          ' <span class="badge b-good">' + esc(t('self_approved')) + '</span>' + usedTag(r), true)).join('');
     }
     if((c.mine || []).length && !prev) h += '<p class="hint">' + esc(t('ru_already', { n: c.mine.map((x) => x.code).join(', ') })) + '</p>';
     $('#ruPick', box).innerHTML = h; upd();
@@ -159,9 +165,10 @@ async function newRollup(level, prev){
   $('#ruDate', box).addEventListener('change', load);
   load();
   $('#ruSend', box).addEventListener('click', async () => {
-    const ids = $$('#ruPick input[data-id]:checked', box).map((i) => i.dataset.id);
+    const ch = $$('#ruPick input[data-id]:checked', box);
+    const ids = ch.filter((i) => !i.dataset.own).map((i) => i.dataset.id), ownIds = ch.filter((i) => i.dataset.own).map((i) => i.dataset.id);
     const p = { id: prev ? prev.id : null, level, report_date: $('#ruDate', box).value, title: $('#ruTitle', box).value.trim(), notes: $('#ruNotes', box).value.trim(), signature: pad.data() };
-    p[level === 'area' ? 'report_ids' : 'child_ids'] = ids;
+    if(level === 'area') p.report_ids = ids; else { p.child_ids = ids; p.report_ids = ownIds; }
     $('#ruSend', box).disabled = true; $('#ruErr', box).textContent = '';
     try{ const r = await rpc('send_rollup', { p_site: state.siteId, p }); close(); toast(t('sent_code', { code: r.code })); if(state.view === 'rollups') renderRollups(); openRollup(r.id); }
     catch(e){ $('#ruErr', box).textContent = errText(e); upd(); }
@@ -374,7 +381,7 @@ async function loadDashExtras(r, filt, mode){
   const sp = $('#dSplit'), ag = r.by_agency || [];
   if(sp){
     const sum = (k, f) => ag.filter((a) => (a.kind || 'none') === k).reduce((n, a) => n + (+a[f] || 0), 0);
-    const parts = [['direct', '🏠'], ['sub', '🤝'], ['none', '❔']].map(([k, ic]) => ({ k, ic, w: sum(k, 'workers'), mh: sum(k, 'manhours') })).filter((x) => x.w > 0);
+    const parts = [['direct', '🏠'], ['sub', '🤝'], ['supply', '👥'], ['plant', '🏗️'], ['none', '❔']].map(([k, ic]) => ({ k, ic, w: sum(k, 'workers'), mh: sum(k, 'manhours') })).filter((x) => x.w > 0);
     const tot = parts.reduce((n, x) => n + x.w, 0);
     if(tot) sp.innerHTML = '<h2>' + esc(t('direct_vs_sub')) + helpBtn('h_direct_sub') + '</h2><div class="split">' + parts.map((x) => '<i class="sp-' + x.k + '" style="width:' + (100 * x.w / tot).toFixed(1) + '%"></i>').join('') + '</div>' +
       '<div class="split-l">' + parts.map((x) => '<span><span class="sw sp-' + x.k + '"></span>' + x.ic + ' ' + esc(t('kind_' + x.k)) + ': <b class="num">' + num(x.w) + '</b> (' + Math.round(100 * x.w / tot) + '%) · <span class="num">' + num(x.mh, 1) + '</span> ' + esc(t('manhrs')) + '</span>').join('') + '</div>';
@@ -394,7 +401,7 @@ async function loadDashExtras(r, filt, mode){
         (+c.unbooked > 0.5 ? '<tr id="dUnbooked"><td><i>' + esc(t('cost_unbooked')) + '</i></td><td class="n num">' + num(c.unbooked_mh, 1) + ' ' + esc(t('manhrs')) + '</td><td class="n num">' + num(c.unbooked) + '</td><td></td></tr>' : '') +
         '<tr><td><b>' + esc(t('total')) + '</b></td><td></td><td class="n num"><b>' + num(c.total) + '</b></td><td></td></tr></tbody></table></div>' : '') +
       (c.ot_factor != null ? '<p class="hint">' + esc(t('cost_ot_note', { n: num(c.ot_factor, 2) })) + '</p>' : '') +
-      ((c.by_contractor || []).length ? '<h3 style="margin:10px 0 6px;font-size:15px">' + esc(t('agencies')) + '</h3><p>' + c.by_contractor.map((x) => esc(x.name) + (x.kind ? ' <span class="mute">(' + esc(t('kind_' + x.kind)) + ')</span>' : '') + ' <b class="num">' + num(x.cost) + '</b>').join(' · ') + '</p>' : '');
+      ((c.by_contractor || []).length ? '<h3 style="margin:10px 0 6px;font-size:15px">' + esc(t('agencies')) + '</h3><p>' + c.by_contractor.map((x) => esc(x.name) + (x.kind ? ' <span class="mute">(' + esc(t('kind_' + x.kind)) + ')</span>' : '') + ' <b class="num">' + num(x.cost) + '</b>').join(' · ') + '</p>' + kindTotalsHtml(c.by_contractor, 'cost', 0) : '');
   }
 }
 
@@ -522,37 +529,79 @@ function renderHelp(){
 
 /* ------------------------------------------------------------ admin extras */
 // Labour rates per trade (and a contractor's own rate), for the cost per unit of work.
+/* build 3.6: labour rates with a start date. One easy screen for admins, managers, the PM and the QS:
+   general rates for every contractor, then one contractor at a time with its own rate per trade.
+   A new rate starts on a date; days before it, and months the QS signed, never change. */
+const KIND_IC = { direct: '🏠', sub: '🤝', supply: '👥', plant: '🏗️', none: '❔' };
+const KINDS = ['direct', 'sub', 'supply', 'plant'];
+// the rate in force on a day for exactly this contractor (or the general rate when ag is null)
+function rateOn(rates, tr, ag, day){
+  let best = null;
+  for(const r of rates) if(r.trade_id === tr && (r.agency_id || null) === (ag || null) && r.from <= day && (!best || r.from > best.from)) best = r;
+  return best;
+}
+// rows of trades with a rate box each; for a contractor, the general rate shows as the hint
+function rateRowsHtml(A, rates, ag){
+  const today = todayStr();
+  return '<div class="scroll"><table class="rates"><thead><tr><th>' + esc(t('trade')) + '</th><th>' + esc(t('rate_per_mh')) + '</th><th class="mute">' + esc(t('rate_next')) + '</th></tr></thead><tbody>' +
+    A.trades.filter((x) => x.active !== false).map((tr) => {
+      const cur = rateOn(rates, tr.id, ag, today), gen = ag ? rateOn(rates, tr.id, null, today) : null;
+      const next = rates.filter((r) => r.trade_id === tr.id && (r.agency_id || null) === (ag || null) && r.from > today).sort((a, b) => a.from < b.from ? -1 : 1)[0];
+      return '<tr><td>' + picSpan('trade', tr.key) + esc(L(tr.labels, tr.key)) + '</td><td><input data-rt="' + tr.id + '" data-was="' + esc(cur ? cur.rate : '') + '" inputmode="decimal" style="width:110px" value="' + esc(cur ? cur.rate : '') + '"' +
+        (gen ? ' placeholder="' + esc(t('rate_general_ph', { n: num(gen.rate, 2) })) + '"' : ' placeholder="0.00"') + ' aria-label="' + esc(L(tr.labels, tr.key)) + '"></td>' +
+        '<td class="mute num">' + (next ? esc(num(next.rate, 2) + ' ' + t('rate_from_d', { d: fmtDate(next.from) })) : '') + '</td></tr>';
+    }).join('') + '</tbody></table></div>';
+}
+// save every changed box; no date lets the server choose (first rate: all unsigned days; a change: today)
+async function saveRateRows(root, ag, from){
+  let n = 0;
+  for(const i of $$('[data-rt]', root)){
+    const v = i.value.trim(); if(v === String(i.dataset.was)) continue;
+    await rpc('admin_save_rate', { p_site: state.siteId, p: { trade_id: i.dataset.rt, agency_id: ag || null, rate: v, from: from || null } }); n++;
+  }
+  return n;
+}
+function rateFromHtml(id){
+  return '<label class="f" for="' + id + '" style="margin-top:8px">' + esc(t('rate_starts')) + helpBtn('h_rate_starts') + '</label><input type="date" id="' + id + '" style="max-width:200px"><p class="hint" style="margin:2px 0 0">' + esc(t('rate_starts_hint')) + '</p>';
+}
 function ratesCard(el, data){
   const A = data || adminData, card = document.createElement('div'); card.className = 'card'; card.id = 'rates';
   el.appendChild(card);
+  let pickAg = '';
   const draw = async () => {
     let rates = []; try{ rates = await rpc('labour_rates', { p_site: state.siteId }); }catch(e){ card.innerHTML = '<p class="err">' + esc(errText(e)) + '</p>'; return; }
-    const rate = (tr, ag) => { const x = rates.find((r) => r.trade_id === tr && (r.agency_id || null) === (ag || null)); return x ? x.rate : ''; };
-    const own = rates.filter((r) => r.agency_id);
-    card.innerHTML = '<h2>💰 ' + esc(t('labour_rates')) + helpBtn('h_rates') + '</h2><p class="hint" style="margin-top:0">' + esc(t('rates_help')) + '</p>' +
-      '<div class="scroll"><table><thead><tr><th>' + esc(t('trade')) + '</th><th>' + esc(t('rate_per_mh')) + '</th></tr></thead><tbody>' +
-      A.trades.filter((x) => x.active !== false).map((tr) => '<tr><td>' + picSpan('trade', tr.key) + esc(L(tr.labels, tr.key)) + '</td><td><input data-rate="' + tr.id + '" inputmode="decimal" style="width:110px" value="' + esc(rate(tr.id, null)) + '" aria-label="' + esc(L(tr.labels, tr.key)) + '"></td></tr>').join('') +
-      '</tbody></table></div>' +
-      '<details class="more"' + (own.length ? ' open' : '') + '><summary>' + esc(t('contractor_rates')) + ' (' + own.length + ')</summary>' +
-        (own.length ? '<table><tbody>' + own.map((r) => { const tr = A.trades.find((x) => x.id === r.trade_id), ag = A.agencies.find((x) => x.id === r.agency_id);
-          return '<tr><td>' + esc(ag ? ag.name : '') + '</td><td>' + esc(tr ? L(tr.labels, tr.key) : '') + '</td><td class="num">' + num(r.rate, 2) + '</td><td><button class="btn s" data-rmrate="' + r.trade_id + '|' + r.agency_id + '">' + esc(t('remove')) + '</button></td></tr>'; }).join('') + '</tbody></table>' : '') +
-        '<div class="row" style="margin-top:6px"><select id="rtAg" style="flex:1 1 160px" aria-label="' + esc(t('agency')) + '">' + A.agencies.filter((a) => a.active !== false).map((a) => '<option value="' + a.id + '">' + esc(a.name) + '</option>').join('') + '</select>' +
-        '<select id="rtTr" style="flex:1 1 140px" aria-label="' + esc(t('trade')) + '">' + A.trades.map((tr) => '<option value="' + tr.id + '">' + esc(L(tr.labels, tr.key)) + '</option>').join('') + '</select>' +
-        '<input id="rtRate" inputmode="decimal" style="width:100px" placeholder="0.00" aria-label="' + esc(t('rate_per_mh')) + '"><button class="btn s" id="rtAdd">' + esc(t('add')) + '</button></div></details>' +
-      '<p class="err" id="rtErr" role="alert"></p><button class="btn p" id="rtSave">' + esc(t('save_rates')) + '</button>';
+    const ags = (A.agencies || []).filter((a) => a.active !== false);
+    if(pickAg && !ags.some((a) => a.id === pickAg)) pickAg = '';
+    const hist = rates.slice().sort((a, b) => a.from < b.from ? 1 : -1);
+    const trName = (id) => { const tr = A.trades.find((x) => x.id === id); return tr ? L(tr.labels, tr.key) : ''; };
+    const agName = (id) => { const a = (A.agencies || []).find((x) => x.id === id); return a ? a.name : t('rate_all_contractors'); };
+    card.innerHTML = '<h2>💰 ' + esc(t('labour_rates')) + helpBtn('h_rates') + '</h2><p class="hint" style="margin-top:0">' + esc(t('rates_help36')) + '</p>' +
+      '<label class="f" for="rtAg">' + esc(t('rate_for')) + helpBtn('h_rate_for') + '</label><select id="rtAg"><option value="">' + esc(t('rate_all_contractors')) + '</option>' +
+        KINDS.map((k) => { const g = ags.filter((a) => (a.kind || 'sub') === k); return g.length ? '<optgroup label="' + esc(KIND_IC[k] + ' ' + t('kind_' + k)) + '">' + g.map((a) => '<option value="' + a.id + '"' + (a.id === pickAg ? ' selected' : '') + '>' + esc(a.name) + '</option>').join('') + '</optgroup>' : ''; }).join('') + '</select>' +
+      '<p class="hint" style="margin:4px 0 6px">' + esc(t(pickAg ? 'rate_own_hint' : 'rate_general_hint')) + '</p>' +
+      rateRowsHtml(A, rates, pickAg || null) + rateFromHtml('rtFrom') +
+      '<p class="err" id="rtErr" role="alert"></p><button class="btn p" id="rtSave">' + esc(t('save_rates')) + '</button>' +
+      '<details class="more" style="margin-top:10px"><summary>' + esc(t('rate_history')) + ' (' + hist.length + ')</summary>' + (hist.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('agency')) + '</th><th>' + esc(t('trade')) + '</th><th class="n">' + esc(t('rate_per_mh')) + '</th><th>' + esc(t('rate_from')) + '</th><th></th></tr></thead><tbody>' +
+        hist.map((r) => '<tr><td>' + esc(agName(r.agency_id)) + '</td><td>' + esc(trName(r.trade_id)) + '</td><td class="n num">' + num(r.rate, 2) + '</td><td class="num">' + esc(r.from <= '2000-01-01' ? t('rate_from_start') : fmtDate(r.from)) + '</td>' +
+          '<td><button class="btn s" data-rmrate="' + r.trade_id + '|' + (r.agency_id || '') + '|' + r.from + '">' + esc(t('remove')) + '</button></td></tr>').join('') + '</tbody></table></div>' : '<p class="mute">' + esc(t('rate_none_yet')) + '</p>') + '</details>';
+    $('#rtAg', card).addEventListener('change', (e) => { pickAg = e.target.value; draw(); });
     $('#rtSave', card).addEventListener('click', async () => {
-      try{ for(const i of $$('[data-rate]', card)){ if(String(rate(i.dataset.rate, null)) !== i.value.trim()) await rpc('admin_save_rate', { p_site: state.siteId, p: { trade_id: i.dataset.rate, agency_id: null, rate: i.value.trim() } }); }
-        toast(t('saved')); draw(); }
+      $('#rtErr', card).textContent = '';
+      try{ const n = await saveRateRows(card, pickAg || null, $('#rtFrom', card).value); toast(n ? t('saved') : t('nothing_changed')); draw(); }
       catch(e){ $('#rtErr', card).textContent = errText(e); }
     });
-    const add = $('#rtAdd', card); if(add) add.addEventListener('click', async () => {
-      try{ await rpc('admin_save_rate', { p_site: state.siteId, p: { trade_id: $('#rtTr', card).value, agency_id: $('#rtAg', card).value, rate: $('#rtRate', card).value.trim() } }); toast(t('saved')); draw(); }
-      catch(e){ $('#rtErr', card).textContent = errText(e); }
-    });
-    card.onclick = async (e) => { const b = e.target.closest('[data-rmrate]'); if(!b) return; const [tr, ag] = b.dataset.rmrate.split('|');
-      try{ await rpc('admin_save_rate', { p_site: state.siteId, p: { trade_id: tr, agency_id: ag, rate: '' } }); draw(); }catch(x){ toast(errText(x)); } };
+    card.onclick = async (e) => { const b = e.target.closest('[data-rmrate]'); if(!b) return; const [tr, ag, from] = b.dataset.rmrate.split('|');
+      if(!await confirmBox(t('rate_remove_q', { r: trName(tr), a: agName(ag || null), d: from <= '2000-01-01' ? t('rate_from_start') : fmtDate(from) }), t('remove'))) return;
+      try{ await rpc('admin_save_rate', { p_site: state.siteId, p: { trade_id: tr, agency_id: ag || null, rate: '', from } }); toast(t('saved')); draw(); }catch(x){ toast(errText(x)); } };
   };
   draw();
+}
+// the rates screen in More, for anyone with Set labour rates
+function canSetRates(){ return !!site() && (isAdmin() || can('set_rates') || (canQs() && can('see_costs'))); }
+async function renderRates(){
+  if(!canSetRates()){ go('more'); return; }
+  $('#view').innerHTML = '<button class="btn s" data-go="more" style="margin-bottom:10px">← ' + esc(t('back')) + '</button><div id="rsBody"></div>';
+  ratesCard($('#rsBody'), { trades: state.data.trades || [], agencies: state.data.agencies || [] });
 }
 // Recently deleted: empty the bin now, and (main admin) clean test data off the site.
 function binExtras(el, b){
@@ -633,6 +682,8 @@ function qsMhHtml(d){
   const sum = (k) => d.contractors.reduce((a, c) => a + (+c[k] || 0), 0);
   return '<div class="card"><h2>' + esc(t('qs_mh_summary')) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('agency')) + '</th>' + head + '</tr></thead><tbody>' +
       d.contractors.map((c) => '<tr><td>' + esc(c.contractor) + (c.kind ? ' <span class="mute">(' + esc(t('kind_' + c.kind)) + ')</span>' : '') + (c.missing_rates ? ' <span class="badge b-warn">' + esc(t('rate_missing')) + '</span>' : '') + '</td>' + cells(c) + '</tr>').join('') +
+      KINDS.filter((k) => d.contractors.some((c) => c.kind === k) && d.contractors.some((c) => c.kind !== k)).map((k) => { const g = d.contractors.filter((c) => c.kind === k), gs = (f) => g.reduce((a, c) => a + (+c[f] || 0), 0);
+        return '<tr class="sub"><td><i>' + KIND_IC[k] + ' ' + esc(t('kind_' + k)) + '</i></td>' + cells({ worker_days: gs('worker_days'), normal: gs('normal'), ot: gs('ot'), total: gs('total'), approved: gs('approved'), cost: cost ? gs('cost') : null }) + '</tr>'; }).join('') +
       '<tr><td><b>' + esc(t('total')) + '</b></td>' + cells({ worker_days: sum('worker_days'), normal: sum('normal'), ot: sum('ot'), total: sum('total'), approved: sum('approved'), cost: cost ? sum('cost') : null }) + '</tr></tbody></table></div></div>' +
     d.contractors.map((c) => '<div class="card"><h2>👷 ' + esc(c.contractor) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('trade')) + '</th>' + head + '</tr></thead><tbody>' +
       (c.trades || []).map((x) => '<tr><td>' + esc(x.trade) + '</td>' + cells(x) + '</tr>').join('') + '</tbody></table></div></div>').join('') +
@@ -656,9 +707,16 @@ function qsDelaysHtml(d){
       d.stops.map((x) => '<tr><td class="num">' + esc(stopDates(x)) + '</td><td>' + esc(stopWhere(x)) + '</td><td>' + esc(stopIcon(x.reason) + ' ' + t('stop_' + x.reason)) + '</td><td>' + esc(x.note || '') + '</td><td>' + esc(x.by || '') + '</td></tr>').join('') + '</tbody></table></div></div>' : '') +
     '<p class="hint">' + esc(t('qs_delays_hint')) + '</p>';
 }
+// build 3.6: one line with the total of each contractor type (direct, sub, supply, plant)
+function kindTotalsHtml(list, field, dp){
+  const ks = KINDS.filter((k) => (list || []).some((x) => x.kind === k));
+  if(ks.length < 2) return '';
+  return '<p class="mute" style="margin-top:-4px">' + ks.map((k) => KIND_IC[k] + ' ' + esc(t('kind_' + k)) + ' <b class="num">' + num(list.filter((x) => x.kind === k).reduce((a, x) => a + (+x[field] || 0), 0), dp) + '</b>').join(' · ') + '</p>';
+}
 function qsSignoffsHtml(list){
-  return '<div class="card signoffs"><h2>✍️ ' + esc(t('qs_signed')) + '</h2>' + (list && list.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('name')) + '</th><th>' + esc(t('dates')) + '</th><th>' + esc(t('signature')) + '</th><th>' + esc(t('date_time')) + '</th><th>' + esc(t('comment')) + '</th></tr></thead><tbody>' +
-    list.map((x) => '<tr><td>' + esc(x.name) + '<br><span class="mute">' + esc(roleName(x.role)) + '</span>' + (x.contractor ? '<br><span class="badge">' + esc(x.contractor) + '</span>' : '') + '</td><td class="num">' + esc(fmtDate(x.from)) + ' – ' + esc(fmtDate(x.to)) + '</td><td>' + (/^data:image\/png;base64,/.test(x.signature || '') ? '<img src="' + x.signature + '" alt="' + esc(t('signature_of', { n: x.name })) + '">' : '–') + '</td><td class="num">' + esc(fmtTime(x.at)) + '</td><td>' + esc(x.note || '') + '</td></tr>').join('') + '</tbody></table></div>'
+  const changed = (list || []).some((x) => x.changed);
+  return '<div class="card signoffs"><h2>✍️ ' + esc(t('qs_signed')) + '</h2>' + (changed ? '<div class="banner" style="border-color:var(--rose)">⚠️ <b>' + esc(t('qs_changed')) + '</b>. ' + esc(t('h_qs_changed')) + '</div>' : '') + (list && list.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('name')) + '</th><th>' + esc(t('dates')) + '</th><th>' + esc(t('signature')) + '</th><th>' + esc(t('date_time')) + '</th><th>' + esc(t('comment')) + '</th></tr></thead><tbody>' +
+    list.map((x) => '<tr><td>' + esc(x.name) + '<br><span class="mute">' + esc(roleName(x.role)) + '</span>' + (x.contractor ? '<br><span class="badge">' + esc(x.contractor) + '</span>' : '') + '</td><td class="num">' + esc(fmtDate(x.from)) + ' – ' + esc(fmtDate(x.to)) + (x.changed ? '<br><span class="badge b-bad">⚠️ ' + esc(t('qs_changed')) + '</span>' : '') + '</td><td>' + (/^data:image\/png;base64,/.test(x.signature || '') ? '<img src="' + x.signature + '" alt="' + esc(t('signature_of', { n: x.name })) + '">' : '–') + '</td><td class="num">' + esc(fmtTime(x.at)) + '</td><td>' + esc(x.note || '') + '</td></tr>').join('') + '</tbody></table></div>'
     : '<p class="mute" style="margin:0">' + esc(t('qs_not_signed')) + '</p>') + '</div>';
 }
 function qsSections(tab, d){

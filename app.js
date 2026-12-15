@@ -3,7 +3,7 @@
    Every read and write goes through a database function (see sql/001_setup.sql),
    so the rules live in one place and each screen needs one request. */
 'use strict';
-const APP_BUILD = '3.5';
+const APP_BUILD = '3.6';
 const CFG = window.WF_CONFIG || {};
 const sb = window.supabase.createClient(CFG.url, CFG.anonKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'wf-auth' }
@@ -464,7 +464,7 @@ function navItems(){
 }
 function renderNav(){
   const items = navItems();
-  const cur = (k) => state.view === k || (k === 'more' && ['norms', 'admin', 'more', 'team', 'help', 'stops'].includes(state.view)) || (k === 'reg' && state.view === 'rollups') || (k === 'dash' && state.view === 'exec');
+  const cur = (k) => state.view === k || (k === 'more' && ['norms', 'admin', 'more', 'team', 'help', 'stops', 'rates'].includes(state.view)) || (k === 'reg' && state.view === 'rollups') || (k === 'dash' && state.view === 'exec');
   const html = items.map(([k, label]) => '<button type="button" data-v="' + k + '" title="' + esc(label) + '"' + (cur(k) ? ' aria-current="page"' : '') + '>' + ICONS[k] + '<span class="lbl">' + esc(label) + '</span></button>').join('');
   $('#navInner').innerHTML = html; $('#navTop').innerHTML = html;
 }
@@ -487,6 +487,30 @@ function go(v){ state.view = v; render(); window.scrollTo(0, 0); $('#nav').class
   window.addEventListener('scroll', () => { if(!ticking){ ticking = true; requestAnimationFrame(upd); } }, { passive: true });
   document.addEventListener('focusin', (e) => { if(e.target.closest && e.target.closest('#nav')) nav.classList.remove('hid'); });
 })();
+// build 3.6: on a phone the dashboard filter stays frozen at the very top on a solid band, and once you
+// scroll it shrinks to one slim line ("Today · All locations ▾"); tap it to open the full filter again.
+let slimScroll = null;
+function slimFilters(f, locs){
+  const box = $('#dFilters'), btn = $('#fSlim'); if(!box || !btn) return;
+  const range = { today: t('today'), yesterday: t('yesterday'), week: t('this_week'), month: t('this_month'), ptd: t('ptd') }[f.range] || (f.from && f.to ? fmtDate(f.from) + ' – ' + fmtDate(f.to) : t('custom'));
+  const loc = f.locations.length ? ((locs.find((l) => l.id === f.locations[0]) || {}).name || '') : t('all_locations');
+  const more = [f.trade_id, f.activity_id, f.agency_id, f.shift, f.approved_only].filter(Boolean).length;
+  btn.innerHTML = '<span>⚙️ ' + esc(range) + ' · ' + esc(loc) + (more ? ' · +' + more : '') + '</span><b aria-hidden="true">▾</b>';
+  let open = false, openAt = 0;
+  btn.addEventListener('click', () => { open = true; openAt = Date.now(); box.classList.remove('slim'); });
+  if(slimScroll) window.removeEventListener('scroll', slimScroll);
+  let lastY = window.scrollY;
+  slimScroll = () => {
+    if(!document.body.contains(box)){ window.removeEventListener('scroll', slimScroll); slimScroll = null; return; }
+    const y = window.scrollY, phone = window.matchMedia('(max-width:760px)').matches;
+    if(!phone || y < 40){ box.classList.remove('slim'); open = false; lastY = y; return; }
+    if(open && Date.now() - openAt < 600){ lastY = y; return; }   // the filter growing moves the page a little
+    if(open && Math.abs(y - lastY) < 60) return;
+    open = false; lastY = y;
+    if(!box.contains(document.activeElement) || document.activeElement === btn) box.classList.add('slim');
+  };
+  window.addEventListener('scroll', slimScroll, { passive: true });
+}
 // One listener for every [data-go] button in the page. (Build 2 added a new listener each time
 // More was opened, so one tap could open a screen, or a form, two or three times over; closing
 // the top copy with × then left the others showing.)
@@ -504,7 +528,7 @@ function render(){
   if(!s || !state.data){ view.innerHTML = '<div class="card empty">' + esc(t('no_site_long')) + '</div>' + moreHtml(); bindMore(view); return; }
   if(state.view === 'dash' && !can('loc_dashboard') && can('exec_dashboard')) state.view = 'exec';
   ({ home: renderHome, dash: () => renderDashboard('loc'), exec: () => renderDashboard('exec'), new: () => renderEntry(), reg: renderRegister,
-     more: renderMore, norms: renderNorms, admin: renderAdmin, rollups: renderRollups, team: renderTeam, help: renderHelp, qs: renderQs, stops: renderStops }[state.view] || renderHome)();
+     more: renderMore, norms: renderNorms, admin: renderAdmin, rollups: renderRollups, team: renderTeam, help: renderHelp, qs: renderQs, stops: renderStops, rates: renderRates }[state.view] || renderHome)();
 }
 
 // Excel library, loaded only when someone exports (keeps the first screen fast).
@@ -611,7 +635,8 @@ async function renderDashboard(mode){
   $('#view').innerHTML =
     '<div class="row" style="justify-content:space-between;align-items:center;margin:2px 0 10px"><h1 style="font-size:20px">' + esc(mode === 'exec' ? t('exec_dashboard') : t('loc_dashboard')) + '</h1>' +
       (can('loc_dashboard') && can('exec_dashboard') ? '<div class="seg" id="fMode" role="group" style="min-width:240px"><button type="button" data-m="dash" aria-pressed="' + (mode !== 'exec') + '">' + esc(t('my_locations')) + '</button><button type="button" data-m="exec" aria-pressed="' + (mode === 'exec') + '">' + esc(t('whole_site')) + '</button></div>' : '') + '</div>' +
-    '<div class="filters">' +
+    '<div class="filters" id="dFilters">' +
+      '<button type="button" class="fslim" id="fSlim" aria-label="' + esc(t('show_filters')) + '"></button>' +
       '<div class="row">' +
         '<div class="grow"><label class="f" for="fRange">' + esc(t('period')) + '</label><select id="fRange">' + [['today', t('today')], ['yesterday', t('yesterday')], ['week', t('this_week')], ['month', t('this_month')], ['ptd', t('ptd')], ['custom', t('custom')]]
           .map(([k, n]) => '<option value="' + k + '"' + (f.range === k ? ' selected' : '') + '>' + esc(n) + '</option>').join('') + '</select></div>' +
@@ -631,6 +656,7 @@ async function renderDashboard(mode){
     '</div><div id="dashBody">' + skeleton() + '</div>';
 
   const reload = () => renderDashboard(mode);
+  slimFilters(f, locs);
   const fm = $('#fMode'); if(fm) fm.addEventListener('click', (e) => { const b = e.target.closest('[data-m]'); if(b && b.dataset.m !== (mode === 'exec' ? 'exec' : 'dash')) go(b.dataset.m); });
   $('#fRange').addEventListener('change', (e) => { f.range = e.target.value; if(f.range === 'custom' && !f.from){ f.from = addDays(todayStr(), -6); f.to = todayStr(); } reload(); });
   const fc = $('#fCustom');
@@ -687,7 +713,7 @@ function dashboardHtml(r, filt, mode){
     '<div class="kpi hero tap lv-' + effClass(k.eff) + '"' + tapAttr({ scroll: 'dActs' }, t('k_eff')) + '><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b><small>' + (k.pending_lines ? esc(t('lines_norm_pending', { n: k.pending_lines })) : esc(t('earned_over_spent'))) + '</small></div>' +
     '<div class="kpi tap"' + tapAttr(reg(), t('k_labour')) + '><span>' + esc(oneDay ? t('k_labour') : t('k_labour_days')) + '</span><b class="num">' + num(k.workers) + '</b></div>' +
     '<div class="kpi tap"' + tapAttr(reg(), t('k_manhours')) + '><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(k.manhours) + '</b></div>' +
-    '<div class="kpi tap"' + tapAttr(reg(), t('k_reports')) + '><span>' + esc(t('k_reports')) + '</span><b class="num">' + esc(t('n_of_m', { n: num(k.location_days), m: num(k.expected) })) + '</b><small>' + esc(t('reports_count', { n: num(k.reports) })) + '</small></div>' +
+    '<div class="kpi tap"' + tapAttr(reg(), t('k_reports')) + '><span>' + esc(t('k_reports')) + '</span><b class="num">' + esc(t('n_of_m', { n: num(k.location_days), m: num(k.expected) })) + '</b><small>' + esc(t('reports_count', { n: num(k.reports) })) + (+k.self_approved ? ' · ' + esc(t('self_approved_n', { n: num(k.self_approved) })) : '') + '</small></div>' +
     '<div class="kpi tap lv-' + (lostPct == null ? 'b-none' : lostPct > 0.1 ? 'b-bad' : lostPct > 0.05 ? 'b-warn' : 'b-good') + '"' + tapAttr({ scroll: 'dIdle' }, t('k_lost')) + '><span>⏸️ ' + esc(t('k_lost')) + '</span><b class="num">' + num(k.lost_hours, 1) + '</b><small>' + esc(t('lost_pct', { n: lostPct == null ? '–' : Math.round(lostPct * 100) + '%' })) + '</small></div>' +
     ((+k.equip_used || +k.equip_idle) ? '<div class="kpi tap"' + tapAttr({ scroll: 'dEquip' }, t('k_machine')) + '><span>🏗️ ' + esc(t('k_machine')) + '</span><b class="num">' + num(k.equip_used, 1) + '</b><small>' + esc(t('standing_h', { n: num(k.equip_idle, 1) })) + '</small></div>' : '') +
   '</div>';
@@ -763,7 +789,7 @@ async function exportData(mode, filt, kind){
     const d = await rpc('export_data', { p_site: state.siteId, p_mode: mode, f: filt });
     const name = 'AHCD productivity ' + site().code + ' ' + filt.from + (filt.to !== filt.from ? ' to ' + filt.to : '');
     const title = (mode === 'exec' ? t('exec_dashboard') : t('loc_dashboard')) + ' · ' + filt.from + (filt.to !== filt.from ? ' – ' + filt.to : '');
-    await saveTables(name, title, [{ title: 'Reports', rows: d.reports }, { title: 'Work done', rows: d.work }, { title: 'Labour by trade', rows: d.labour },
+    await saveTables(name, title, [{ title: 'Reports', rows: d.reports }, { title: 'Work done', rows: d.work }, { title: 'Workers by trade', rows: d.labour },
       { title: 'Idle time', rows: d.idle || [] }, { title: 'Equipment', rows: d.equipment || [] }].concat(d.targets && d.targets.length ? [{ title: 'Targets', rows: d.targets }] : []), kind);
   }catch(e){ toast(errText(e)); }
 }
@@ -1120,12 +1146,8 @@ function renderEntry(){
         '<div class="grow"><label class="f" for="eNh">' + esc(t('normal_hours')) + '</label><input type="number" inputmode="decimal" min="0" max="16" step="0.5" id="eNh" value="' + esc(e.normal_hours) + '"></div>' +
         '<div class="grow"><label class="f" for="eOt">' + esc(t('ot_hours')) + '</label><input type="number" inputmode="decimal" min="0" max="12" step="0.5" id="eOt" value="' + esc(e.ot_hours) + '"></div></div>' +
       '<div id="eBreak"></div>' +
-      '<p class="mute" style="margin:0 0 4px">' + esc(t('tap_plus')) + '</p>' +
-      '<div id="eTrades">' + d.trades.map((tr) => { const v = +e.labour[tr.id] || 0;
-        return '<div class="tr' + (v ? ' on' : '') + '"><span class="tn">' + picSpan('trade', tr.key) + esc(L(tr.labels, tr.key)) + '</span><div class="step" data-trade="' + tr.id + '">' +
-          '<button type="button" data-d="-1" aria-label="' + esc(t('less')) + ' ' + esc(L(tr.labels, tr.key)) + '">−</button>' +
-          '<input inputmode="numeric" pattern="[0-9]*" aria-label="' + esc(L(tr.labels, tr.key)) + '" value="' + (v || '') + '" placeholder="0">' +
-          '<button type="button" data-d="1" aria-label="' + esc(t('more')) + ' ' + esc(L(tr.labels, tr.key)) + '">+</button></div></div>'; }).join('') + '</div></div>' +
+      '<p class="mute" style="margin:0 0 4px">' + esc(t('add_trade_help')) + '</p>' +
+      '<div id="eTrades"></div><div class="addtrade"><select id="eAddTrade" aria-label="' + esc(t('add_trade')) + '"></select></div></div>' +
 
     '<div class="card c-work">' + step(3, '🛠️', t('step_work'), 'h_work') + '<p class="mute" style="margin:-4px 0 10px">' + esc(t('work_help')) + '</p>' +
       '<div id="eWork"></div><button type="button" class="btn ghost" id="eAddWork">+ ' + esc(t('add_activity')) + '</button></div>' +
@@ -1279,7 +1301,7 @@ function updateSum(){
   const cr = $('#eCrew'); if(cr) cr.innerHTML = crewHtml(c);
 }
 function bindEntry(){
-  const e = entry;
+  const e = entry, d = state.data;
   const changed = () => { saveDraft(); updateSum(); };
   $('#eDate').addEventListener('change', (ev) => { e.report_date = ev.target.value; if(e.report_date !== todayStr()) e.weather = null; drawBreak(); drawWeather(); changed(); });
   $('#eShift').addEventListener('click', (ev) => { const b = ev.target.closest('[data-v]'); if(!b) return; e.shift = b.dataset.v; $$('#eShift button').forEach((x) => x.setAttribute('aria-pressed', x === b)); drawBreak(); changed(); });
@@ -1289,14 +1311,40 @@ function bindEntry(){
   $('#eOt').addEventListener('input', (ev) => { e.ot_hours = ev.target.value; changed(); });
   $('#eNh').addEventListener('change', () => { drawWork(); drawIdle(); updateSum(); });
   $('#eOt').addEventListener('change', () => { drawWork(); drawIdle(); updateSum(); });
+  // build 3.6: only the trades on site today are listed; "+ Add trade" adds the next one. The trades used
+  // last time come back on their own, empty, so a foreman's usual crew is one tap each.
+  const tkey = 'wf-trades:' + state.me.id + ':' + state.siteId;
+  const shown = new Set([...store.get(tkey, []), ...Object.keys(e.labour).filter((k) => +e.labour[k] > 0)].filter((id) => d.trades.some((x) => x.id === id)));
+  const drawTrades = () => {
+    const list = d.trades.filter((tr) => shown.has(tr.id));
+    $('#eTrades').innerHTML = list.map((tr) => { const v = +e.labour[tr.id] || 0, nm = L(tr.labels, tr.key);
+      return '<div class="tr' + (v ? ' on' : '') + '"><span class="tn">' + picSpan('trade', tr.key) + esc(nm) + '</span><div class="step" data-trade="' + tr.id + '">' +
+        '<button type="button" data-d="-1" aria-label="' + esc(t('less')) + ' ' + esc(nm) + '">−</button>' +
+        '<input inputmode="numeric" pattern="[0-9]*" aria-label="' + esc(nm) + '" value="' + (v || '') + '" placeholder="0">' +
+        '<button type="button" data-d="1" aria-label="' + esc(t('more')) + ' ' + esc(nm) + '">+</button></div>' +
+        '<button type="button" class="trx" data-rmtrade="' + tr.id + '" aria-label="' + esc(t('remove')) + ' ' + esc(nm) + '">×</button></div>'; }).join('') ||
+      '<p class="mute" style="margin:4px 0">' + esc(t('no_trades_yet')) + '</p>';
+    const rest = d.trades.filter((tr) => !shown.has(tr.id));
+    $('#eAddTrade').innerHTML = '<option value="">+ ' + esc(t('add_trade')) + '</option>' + rest.map((tr) => '<option value="' + tr.id + '">' + esc(L(tr.labels, tr.key)) + '</option>').join('');
+    $('#eAddTrade').parentNode.hidden = !rest.length;
+  };
+  const rememberTrades = () => { const used = Object.keys(e.labour).filter((k) => +e.labour[k] > 0); if(used.length) store.set(tkey, used); };
+  drawTrades();
+  $('#eAddTrade').addEventListener('change', (ev) => {
+    const id = ev.target.value; if(!id) return;
+    shown.add(id); drawTrades();
+    const inp = $('#eTrades [data-trade="' + id + '"] input'); if(inp) inp.focus();
+  });
   $('#eTrades').addEventListener('click', (ev) => {
+    const x = ev.target.closest('[data-rmtrade]');
+    if(x){ const id = x.dataset.rmtrade; shown.delete(id); delete e.labour[id]; drawTrades(); rememberTrades(); changed(); return; }
     const b = ev.target.closest('button[data-d]'); if(!b) return;
     const st = b.closest('[data-trade]'), inp = $('input', st), v = Math.max(0, (+inp.value || 0) + (+b.dataset.d));
-    inp.value = v || ''; e.labour[st.dataset.trade] = v; st.closest('.tr').classList.toggle('on', v > 0); changed();
+    inp.value = v || ''; e.labour[st.dataset.trade] = v; st.closest('.tr').classList.toggle('on', v > 0); rememberTrades(); changed();
   });
   $('#eTrades').addEventListener('input', (ev) => {
     const st = ev.target.closest('[data-trade]'); if(!st) return;
-    const v = Math.max(0, parseInt(ev.target.value, 10) || 0); e.labour[st.dataset.trade] = v; st.closest('.tr').classList.toggle('on', v > 0); changed();
+    const v = Math.max(0, parseInt(ev.target.value, 10) || 0); e.labour[st.dataset.trade] = v; st.closest('.tr').classList.toggle('on', v > 0); rememberTrades(); changed();
   });
   $('#eAddWork').addEventListener('click', () => { e.work.push({ activity_id: '', quantity: '', workers: '', hours: '' }); saveDraft(); drawWork(); updateSum(); const sel = $$('#eWork select'); if(sel.length) sel[sel.length - 1].focus(); });
   $('#eWork').addEventListener('input', (ev) => {
@@ -1557,7 +1605,7 @@ async function openReport(id){
   m.box.innerHTML =
     printHead(t('daily_report') + (r.report_code ? ' ' + r.report_code : ''), esc(r.location + (r.floor ? ' · ' + r.floor : '') + ' · ' + fmtDate(r.report_date) + ' · ' + t(r.shift)), t('location')) +
     '<div class="mhead"><h2>' + (r.report_code ? '<span class="num" style="color:var(--red)">' + esc(r.report_code) + '</span> ' : '') + esc(r.location) + (r.floor ? ' · ' + esc(r.floor) : '') + '</h2><button class="close noprint" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
-    '<p style="margin:-4px 0 6px">' + esc(fmtDate(r.report_date)) + ' · ' + esc(t(r.shift)) + ' · ' + statusBadge(r.status) + (r.late ? ' <span class="badge b-warn">' + esc(t('late')) + '</span>' : '') + '</p>' + flowBar(r.status) +
+    '<p style="margin:-4px 0 6px">' + esc(fmtDate(r.report_date)) + ' · ' + esc(t(r.shift)) + ' · ' + statusBadge(r.status) + (r.self_approved ? ' <span class="badge b-good" title="' + esc(t('h_self_approved')) + '">' + esc(t('self_approved')) + '</span>' : '') + (r.late ? ' <span class="badge b-warn">' + esc(t('late')) + '</span>' : '') + '</p>' + flowBar(r.status) +
     '<p class="mute">' + esc(t('reported_by')) + ': <b>' + esc(r.author_name) + '</b>' + (r.agency ? ' · ' + esc(t('agency')) + ': ' + esc(r.agency) : '') + '</p>' +
     (r.weather ? wxHtml(r.weather, true) : '') +
     '<div class="kpis">' +
@@ -1826,6 +1874,7 @@ function moreHtml(){
       (s && (can('loc_dashboard') || can('exec_dashboard')) ? '<button class="btn grow" id="mPeriod">📋 ' + esc(t('summary')) + '</button>' : '') +
       (s && canQs() ? '<button class="btn grow" data-go="qs">📐 ' + esc(t('qs_screen')) + '</button>' : '') +
       (s ? '<button class="btn grow" data-go="stops">⛔ ' + esc(t('stopped_days')) + '</button>' : '') +
+      (s && canSetRates() ? '<button class="btn grow" data-go="rates">💰 ' + esc(t('labour_rates')) + '</button>' : '') +
       (s && canRollups() ? '<button class="btn grow" data-go="rollups">🧩 ' + esc(t('combined_reports')) + '</button>' : '') +
       (s && state.sites.length > 1 && (can('all_sites') || can('exec_dashboard')) ? '<button class="btn grow" id="mAll">🌐 ' + esc(t('all_sites')) + '</button>' : '') + '</div></div>' +
     '<div class="card"><h2><label for="mLang">' + esc(t('language')) + '</label></h2><select id="mLang">' + LANGS.map(([k, n]) => '<option value="' + k + '"' + (k === lang ? ' selected' : '') + '>' + n + '</option>').join('') + '</select><p class="hint">' + esc(t('machine_translated')) + '</p>' +
@@ -2133,17 +2182,21 @@ function listItemForm(kind, item){
   const lab = (item && item.labels) || {};
   openModal('<div class="mhead"><h2>' + esc(item ? t('edit') : t('add')) + '</h2><button class="close" data-close>×</button></div>' +
     (isAg ? '<label class="f" for="liName">' + esc(t('name')) + '</label><input id="liName" value="' + esc(item ? item.name : '') + '">' +
-      '<label class="f" for="liKind" style="margin-top:8px">' + esc(t('contractor_kind')) + helpBtn('h_direct_sub') + '</label><select id="liKind"><option value="sub"' + (!item || item.kind !== 'direct' ? ' selected' : '') + '>🤝 ' + esc(t('kind_sub')) + '</option><option value="direct"' + (item && item.kind === 'direct' ? ' selected' : '') + '>🏠 ' + esc(t('kind_direct')) + '</option></select>'
+      '<label class="f" for="liKind" style="margin-top:8px">' + esc(t('contractor_kind')) + helpBtn('h_contractor_kind') + '</label><select id="liKind">' + KINDS.map((k) => '<option value="' + k + '"' + ((item ? item.kind || 'sub' : 'sub') === k ? ' selected' : '') + '>' + KIND_IC[k] + ' ' + esc(t('kind_' + k)) + '</option>').join('') + '</select>' +
+      (canSetRates() ? '<h3 style="margin:14px 0 4px;font-size:15px">💰 ' + esc(t('contractor_rates_h')) + helpBtn('h_contractor_rates') + '</h3><p class="hint" style="margin:0 0 4px">' + esc(t('rate_own_hint')) + '</p><div id="liRates"><p class="mute">' + esc(t('loading')) + '</p></div>' + rateFromHtml('liFrom') : '')
           : LANGS.map(([k, n]) => '<label class="f" for="li_' + k + '" style="margin-top:6px">' + esc(n) + '</label><input id="li_' + k + '" dir="' + (k === 'ur' || k === 'ar' ? 'rtl' : 'ltr') + '" value="' + esc(lab[k] || '') + '">').join('')) +
     (isAct ? '<div class="row" style="margin-top:8px"><div class="grow"><label class="f" for="liUnit">' + esc(t('unit')) + '</label><input id="liUnit" maxlength="12" value="' + esc(item ? item.unit : '') + '" placeholder="m², kg, m³"></div>' +
       '<div class="grow"><label class="f" for="liTrade">' + esc(t('main_trade')) + '</label><select id="liTrade"><option value="">–</option>' + adminData.trades.map((tr) => '<option value="' + esc(tr.key) + '"' + (item && item.main_trade_key === tr.key ? ' selected' : '') + '>' + esc(L(tr.labels, tr.key)) + '</option>').join('') + '</select></div></div>' : '') +
     (item ? '<label class="row" style="align-items:center;gap:8px;margin-top:10px;min-height:44px"><input type="checkbox" id="liActive"' + (item.active !== false ? ' checked' : '') + '> ' + esc(t('active')) + '</label>' : '') +
     (item && item.shared && !state.me.is_main_admin ? '<p class="hint">' + esc(t('shared_main_admin_only')) + '</p>' : '') +
     '<p class="err" id="liErr"></p><button class="btn p block" id="liSave">' + esc(t('save')) + '</button>',
-    (box, close) => $('#liSave', box).addEventListener('click', async () => {
+    (box, close) => { if(isAg) fillAgRates(box, item); $('#liSave', box).addEventListener('click', async () => {
       try{
         const act = $('#liActive', box) ? $('#liActive', box).checked : true;
-        if(isAg) await rpc('admin_save_agency', { p_site: state.siteId, p: { id: item ? item.id : null, name: $('#liName', box).value, kind: $('#liKind', box).value, active: act } });
+        if(isAg){
+          const agId = await rpc('admin_save_agency', { p_site: state.siteId, p: { id: item ? item.id : null, name: $('#liName', box).value, kind: $('#liKind', box).value, active: act } });
+          if($('#liRates [data-rt]', box)) await saveRateRows($('#liRates', box), agId, $('#liFrom', box).value);
+        }
         else{
           const labels = Object.fromEntries(LANGS.map(([k]) => [k, $('#li_' + k, box).value.trim()]).filter(([, v]) => v));
           if(!labels.en) throw new Error('NAME_NEEDED');
@@ -2152,7 +2205,13 @@ function listItemForm(kind, item){
         }
         close(); toast(t('saved')); reloadAdmin();
       }catch(e){ $('#liErr', box).textContent = errText(e); }
-    }));
+    }); });
+}
+// build 3.6: the contractor's own rate per trade, right on its form
+async function fillAgRates(box, item){
+  const el = $('#liRates', box); if(!el) return;
+  let rates = []; try{ rates = await rpc('labour_rates', { p_site: state.siteId }); }catch(e){ el.innerHTML = '<p class="err">' + esc(errText(e)) + '</p>'; return; }
+  el.innerHTML = rateRowsHtml(adminData, rates, item ? item.id : '__new__');
 }
 function adminSites(el){
   const C = adminData.company || {};

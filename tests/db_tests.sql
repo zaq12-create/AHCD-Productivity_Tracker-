@@ -782,7 +782,7 @@ select t.fails('the QS cannot reach another site', $q$ select public.qs_boq(t.id
 select t.logout();
 select t.login(t.id('mgr'));
 select t.fails('a manager has no QS screen by default', $q$ select public.qs_quantities(t.id('wf'), '2026-01-01', '2026-01-31') $q$, 'NOT_ALLOWED');
-select t.fails('a manager cannot set labour rates', $q$ select public.admin_save_rate(t.id('wf'), jsonb_build_object('trade_id', t.id('trade_carp'), 'rate', 9)) $q$, 'ADMINS_ONLY');
+select t.fails('a manager may set rates, but never inside a month the QS signed', $q$ select public.admin_save_rate(t.id('wf'), jsonb_build_object('trade_id', t.id('trade_carp'), 'rate', 9, 'from', (now() at time zone 'Asia/Dubai')::date)) $q$, 'RATE_SIGNED');
 select t.logout();
 select t.login(t.id('exe'));
 do $$ begin perform t.ok('an executive sees the QS sheets', jsonb_array_length(public.qs_boq(t.id('wf'))) > 0
@@ -812,8 +812,10 @@ do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; c jsonb; m nume
     abs((c ->> 'total')::numeric - (select coalesce(sum((x ->> 'cost')::numeric), 0) from jsonb_array_elements(c -> 'by_activity') x) - (c ->> 'unbooked')::numeric) < 0.05);
   select sum(rl.workers * (r.normal_hours + r.ot_hours * 1.25) * coalesce(ra.rate, rt.rate)) into m
   from public.reports r join public.report_labour rl on rl.report_id = r.id
-  left join public.labour_rates ra on ra.site_id = r.site_id and ra.trade_id = rl.trade_id and ra.agency_id = r.agency_id
-  left join public.labour_rates rt on rt.site_id = r.site_id and rt.trade_id = rl.trade_id and rt.agency_id is null
+  left join lateral (select rate from public.labour_rates x where x.site_id = r.site_id and x.trade_id = rl.trade_id and x.agency_id = r.agency_id
+                      and x.valid_from <= r.report_date order by x.valid_from desc limit 1) ra on true
+  left join lateral (select rate from public.labour_rates x where x.site_id = r.site_id and x.trade_id = rl.trade_id and x.agency_id is null
+                      and x.valid_from <= r.report_date order by x.valid_from desc limit 1) rt on true
   where r.site_id = t.id('wf') and r.report_date between d - 60 and d and r.status <> 'returned';
   perform t.ok('overtime hours are costed at 1.25 times', (c ->> 'ot_factor')::numeric = 1.25 and abs((c ->> 'total')::numeric - round(coalesce(m, 0), 2)) < 0.05);
   dsh := public.dashboard(t.id('wf'), 'exec', jsonb_build_object('from', d - 60, 'to', d));
@@ -957,3 +959,108 @@ do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; begin
 end $$;
 select t.logout();
 select t.ok('adding and removing stops is kept in the log', exists (select 1 from public.admin_log where action = 'stop_add') and exists (select 1 from public.admin_log where action = 'stop_remove'));
+-- ================================================================ build 3.6
+-- a crew report from someone who sends the manager's daily report counts as approved when sent,
+-- goes up only in his own manager's daily report, and only once
+select t.login(t.id('mgr'));
+do $$ declare r jsonb; c jsonb; d date := (now() at time zone 'Asia/Dubai')::date; begin
+  r := public.save_report(t.report(gen_random_uuid(), t.id('loc_tb'), 6, 5) || '{"attachments":1}');
+  insert into t.ids values ('own1', (r ->> 'id')::uuid);
+  perform t.ok('the manager''s own crew report counts as approved when sent', r ->> 'status' = 'approved'
+    and (select status = 'approved' and self_approved from public.reports where id = t.id('own1')));
+  perform t.ok('it is signed off as his own report in the history', exists (select 1 from public.report_events where report_id = t.id('own1') and action = 'approve' and actor_id = t.id('mgr')));
+  c := public.rollup_candidates(t.id('wf'), 'manager', d);
+  perform t.ok('it shows in his manager''s daily report choices', exists (select 1 from jsonb_array_elements(c -> 'own') x where (x ->> 'id')::uuid = t.id('own1') and x -> 'used_in' = 'null'::jsonb));
+  perform t.ok('the dashboard counts self-approved reports', (public.dashboard(t.id('wf'), 'loc', jsonb_build_object('from', d, 'to', d)) -> 'kpi' ->> 'self_approved')::int >= 1);
+end $$;
+select t.logout();
+select t.login(t.id('eng'));
+do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; begin
+  perform t.ok('the engineer does not get the manager''s own report to pass up', not exists (select 1 from jsonb_array_elements(public.rollup_candidates(t.id('wf'), 'area', d) -> 'locations') l,
+    jsonb_array_elements(l -> 'reports') x where (x ->> 'id')::uuid = t.id('own1')));
+  perform t.ok('nor on his to-do list', not exists (select 1 from jsonb_array_elements(public.list_reports(t.id('wf'), '{"todo":true}') -> 'rows') x where (x ->> 'id')::uuid = t.id('own1')));
+end $$;
+select t.fails('an engineer cannot put the manager''s own report in his daily report', $q$ select public.send_rollup(t.id('wf'), jsonb_build_object('level', 'area',
+  'report_date', (now() at time zone 'Asia/Dubai')::date, 'signature', t.sig(), 'report_ids', jsonb_build_array(t.id('own1')))) $q$, 'NOT_ALLOWED');
+select t.fails('a crew report already in one engineer''s daily report cannot go in a second', $q$ select public.send_rollup(t.id('wf'), jsonb_build_object('level', 'area',
+  'report_date', (select report_date from public.reports where id = t.id('r20')), 'signature', t.sig(), 'report_ids', jsonb_build_array(t.id('r20')))) $q$, 'ALREADY_SENT');
+select t.logout();
+select t.login(t.id('mgr'));
+do $$ declare r jsonb; g jsonb; d date := (now() at time zone 'Asia/Dubai')::date; begin
+  r := public.send_rollup(t.id('wf'), jsonb_build_object('level', 'manager', 'report_date', d, 'signature', t.sig(), 'report_ids', jsonb_build_array(t.id('own1'))));
+  insert into t.ids values ('mr_own', (r ->> 'id')::uuid);
+  perform t.ok('the manager sends his daily report with his own crew report in it', (select t.id('own1') = any (report_ids) from public.rollups where id = t.id('mr_own')));
+  g := public.get_rollup(t.id('mr_own'));
+  perform t.ok('its figures include the own report''s workers', (g -> 'figures' -> 'kpi' ->> 'workers')::int >= 6 or (g -> 'figures') ? 'by_author');
+  perform t.ok('the choices now show where the report went', exists (select 1 from jsonb_array_elements(public.rollup_candidates(t.id('wf'), 'manager', d) -> 'own') x
+    where (x ->> 'id')::uuid = t.id('own1') and x -> 'used_in' is not null and x -> 'used_in' <> 'null'::jsonb));
+end $$;
+select t.fails('an own crew report goes up only once', $q$ select public.send_rollup(t.id('wf'), jsonb_build_object('level', 'manager',
+  'report_date', (now() at time zone 'Asia/Dubai')::date, 'signature', t.sig(), 'report_ids', jsonb_build_array(t.id('own1')))) $q$, 'ALREADY_SENT');
+select t.fails('a manager''s daily report needs at least one report', $q$ select public.send_rollup(t.id('wf'), jsonb_build_object('level', 'manager',
+  'report_date', (now() at time zone 'Asia/Dubai')::date, 'signature', t.sig())) $q$, 'NOTHING_TO_SEND');
+select t.logout();
+select t.login(t.id('f1'));
+do $$ declare r jsonb; begin
+  r := public.save_report(t.report(gen_random_uuid(), t.id('loc_ta')) || '{"attachments":1}');
+  perform t.ok('a foreman''s report still waits for checking', r ->> 'status' <> 'approved' and not (select self_approved from public.reports where id = (r ->> 'id')::uuid));
+end $$;
+select t.logout();
+
+-- contractor types: direct labour, subcontractor, manpower supply, plant hire
+select t.login(t.id('admin'));
+do $$ declare a uuid; b uuid; begin
+  a := public.admin_save_agency(t.id('wf'), '{"name":"Gulf Manpower","kind":"supply"}');
+  b := public.admin_save_agency(t.id('wf'), '{"name":"Crane Hire Co","kind":"plant"}');
+  insert into t.ids values ('ag_sup', a), ('ag_plant', b);
+  perform t.ok('manpower supply and plant hire are contractor types', (select kind from public.agencies where id = a) = 'supply' and (select kind from public.agencies where id = b) = 'plant');
+end $$;
+select t.logout();
+select t.fails('an unknown contractor type is refused by the table', $q$ insert into public.agencies (site_id, name, kind) values (t.id('wf'), 'Odd', 'other') $q$, 'agencies_kind_ok');
+
+-- rates with a start date: a new rate never changes the days before it
+select t.login(t.id('mgr'));
+do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; begin
+  perform public.admin_save_rate(t.id('wf'), jsonb_build_object('trade_id', t.id('trade_carp'), 'agency_id', t.id('ag_sup'), 'rate', 11));
+  perform t.ok('the first rate for a contractor''s trade starts the day after the last signed month', (select valid_from from public.labour_rates where agency_id = t.id('ag_sup') and trade_id = t.id('trade_carp'))
+    = d + 1);
+  perform public.admin_save_rate(t.id('wf'), jsonb_build_object('trade_id', t.id('trade_carp'), 'agency_id', t.id('ag_sup'), 'rate', 14, 'from', d + 10));
+  perform t.ok('a later rate is kept beside the old one', (select count(*) from public.labour_rates where agency_id = t.id('ag_sup') and trade_id = t.id('trade_carp')) = 2);
+  perform t.ok('a manager with Set labour rates sees the rates list with start dates', exists (select 1 from jsonb_array_elements(public.labour_rates(t.id('wf'))) x where x ? 'from'));
+end $$;
+select t.fails('a rate needs a sensible amount', $q$ select public.admin_save_rate(t.id('wf'), jsonb_build_object('trade_id', t.id('trade_carp'), 'agency_id', t.id('ag_sup'), 'rate', 0, 'from', (now() at time zone 'Asia/Dubai')::date + 20)) $q$, 'BAD_RATE');
+select t.logout();
+select t.ok('the old rate applies before the start date, the new one from it',
+  private.rate_on(t.id('wf'), t.id('trade_carp'), t.id('ag_sup'), (now() at time zone 'Asia/Dubai')::date + 9) = 11
+  and private.rate_on(t.id('wf'), t.id('trade_carp'), t.id('ag_sup'), (now() at time zone 'Asia/Dubai')::date + 10) = 14);
+select t.ok('a contractor with no own rate uses the general rate', private.rate_on(t.id('wf'), t.id('trade_carp'), t.id('ag_plant'), (now() at time zone 'Asia/Dubai')::date)
+  = private.rate_on(t.id('wf'), t.id('trade_carp'), null, (now() at time zone 'Asia/Dubai')::date));
+select t.ok('setting a rate is kept in the log', exists (select 1 from public.admin_log where action = 'rate_set'));
+select t.ok('Set labour rates is on for managers, project managers and QS by default',
+  (select bool_and(allowed) from public.role_permissions where site_id = t.id('wf') and perm = 'set_rates' and role in ('manager', 'project_manager', 'quantity_surveyor'))
+  and not exists (select 1 from public.role_permissions where site_id = t.id('wf') and perm = 'set_rates' and role in ('foreman', 'super_foreman', 'charge_hand') and allowed));
+-- Set labour rates brings See costs with it
+update public.role_permissions set allowed = false where site_id = t.id('wf') and role = 'engineer' and perm in ('see_costs', 'set_rates');
+select t.login(t.id('eng'));
+select t.fails('without the tick an engineer cannot set rates', $q$ select public.admin_save_rate(t.id('wf'), jsonb_build_object('trade_id', t.id('trade_help'), 'rate', 9, 'from', (now() at time zone 'Asia/Dubai')::date + 30)) $q$, 'NOT_ALLOWED');
+select t.logout();
+update public.role_permissions set allowed = true where site_id = t.id('wf') and role = 'engineer' and perm = 'set_rates';
+select t.login(t.id('eng'));
+do $$ begin perform t.ok('Set labour rates also lets him see costs', public.cost_summary(t.id('wf'), jsonb_build_object('from', current_date - 7, 'to', current_date)) ? 'total'); end $$;
+select t.logout();
+update public.role_permissions set allowed = false where site_id = t.id('wf') and role = 'engineer' and perm = 'set_rates';
+
+-- a signed statement warns when today's figures for the same period differ from what was signed
+select t.login(t.id('qs'));
+do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; begin
+  perform public.qs_sign(t.id('wf'), jsonb_build_object('kind', 'quantities', 'from', d - 3, 'to', d, 'signature', t.sig(), 'note', ''));
+  perform t.ok('a fresh signature is not marked changed', not exists (select 1 from jsonb_array_elements(public.qs_quantities(t.id('wf'), d - 3, d) -> 'signoffs') s where (s ->> 'changed')::boolean));
+end $$;
+select t.logout();
+update public.report_work set quantity = quantity + 5 where report_id = t.id('own1');
+select t.login(t.id('qs'));
+do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; begin
+  perform t.ok('after a report changes, the signature is marked changed', exists (select 1 from jsonb_array_elements(public.qs_quantities(t.id('wf'), d - 3, d) -> 'signoffs') s where (s ->> 'changed')::boolean));
+end $$;
+select t.logout();
+update public.report_work set quantity = quantity - 5 where report_id = t.id('own1');

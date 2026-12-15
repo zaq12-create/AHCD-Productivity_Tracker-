@@ -124,6 +124,15 @@ input[type=checkbox]{width:22px;height:22px;min-height:0;accent-color:var(--red)
 
 /* dashboard */
 .filters{position:sticky;top:calc(58px + env(safe-area-inset-top));z-index:10;background:var(--paper);padding:8px 0 6px;margin:-6px 0 8px;border-bottom:1px solid var(--line)}
+.fslim{display:none;width:100%;align-items:center;justify-content:space-between;gap:8px;min-height:40px;padding:0 4px;background:none;border:0;font:inherit;font-weight:600;color:var(--ink);text-align:start;cursor:pointer}
+.fslim span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (max-width:760px){
+  /* build 3.6: the top bar scrolls away on a phone, so the filter freezes at the very top on a solid band */
+  .filters{top:0;margin-inline:-14px;padding:calc(6px + env(safe-area-inset-top)) 14px 6px;box-shadow:0 4px 10px rgba(0,0,0,.07);z-index:20}
+  .filters.slim{padding-top:calc(2px + env(safe-area-inset-top));padding-bottom:2px}
+  .filters.slim>*:not(.fslim){display:none!important}
+  .filters.slim>.fslim{display:flex}
+}
 .kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:12px}
 @media (min-width:760px){.kpis{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}}
 .kpi{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 12px}
@@ -181,7 +190,11 @@ td.n,th.n{text-align:end;white-space:nowrap}
 .sheet thead th:first-child{z-index:3}
 
 /* report entry */
-.tr{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--line)}
+.tr{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--line)}
+.trx{width:40px;height:40px;min-height:0;border:0;background:none;color:var(--muted);font-size:22px;border-radius:50%;cursor:pointer}
+.trx:hover{background:var(--soft);color:var(--rose)}
+.addtrade{margin-top:8px}
+.addtrade select{border:1.5px dashed var(--red);color:var(--red);font-weight:700;background:#fff;min-height:var(--tap)}
 .tr:last-child{border-bottom:0}
 .tr.on .tn{font-weight:700}
 .step{display:inline-flex;align-items:center;border:1.5px solid var(--line);border-radius:10px;overflow:hidden;background:#fff}
@@ -491,12 +504,13 @@ label.row>input[type=checkbox]{flex:none;width:22px;height:22px;margin:0}
 .tgt-f{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:6px;font-size:13.5px}
 @media (min-width:900px){.tgts{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .split{display:flex;height:18px;border-radius:9px;overflow:hidden;background:var(--soft)}.split i{display:block;height:100%}
-.sp-direct{background:var(--green)}.sp-sub{background:#c98a2e}.sp-none{background:#9b948d}
+.sp-direct{background:var(--green)}.sp-sub{background:#c98a2e}.sp-supply{background:#3f7fb8}.sp-plant{background:#7b5ea7}.sp-none{background:#9b948d}
 .split-l{display:flex;flex-direction:column;gap:4px;margin-top:8px;font-size:14px}.split-l .sw{display:inline-block;width:12px;height:12px;border-radius:3px;margin-inline-end:6px;vertical-align:-1px}
 .cmts{list-style:none;margin:0 0 10px;padding:0;display:grid;gap:8px}.cmts li{display:flex;gap:10px;border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:#fff}
 .cmts li p{margin:4px 0 0;white-space:pre-wrap}.cmts li.cm-flag{border-color:var(--rose)}.cmts li.cm-question{border-color:#c98a2e}.cmts li.done{opacity:.8}
 .ru-loc h3,.ru-sec h3{font-size:15px;margin:12px 0 6px}.ru-pick{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-height:44px;border-bottom:1px solid var(--line)}
 .ru-pick.off{opacity:.6}.ru-sec{border-top:1px solid var(--line);margin-top:10px}
+.ru-h{font-size:15px;margin:14px 0 4px}
 .delta{font-size:12px;font-weight:700;margin-inline-start:4px}.delta.up{color:var(--green)}.delta.down{color:var(--rose)}
 .daybars{display:flex;align-items:flex-end;gap:4px;height:130px;padding-top:6px}.daybars span{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;min-width:0}
 .daybars i{display:block;width:100%;background:var(--ink);border-radius:4px 4px 0 0;min-height:2px}.daybars small{font-size:10.5px;color:var(--muted);margin-top:3px}
