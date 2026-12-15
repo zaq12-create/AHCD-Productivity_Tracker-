@@ -120,6 +120,9 @@ async function newPage(){
     await page.click('#ssSave');
     await page.waitForFunction(() => document.querySelector('#toast').textContent === 'Saved');
     ok('site settings are saved', (await A("select project_code from public.sites where code = 'WF'"))[0].project_code === '18039');
+    ok('days off default to Friday', await page.$eval('#ssDaysOff [data-off="5"]', (b) => b.getAttribute('aria-pressed') === 'true'));
+    const sx = (await A("select days_off, ot_factor from public.sites where code = 'WF'"))[0];
+    ok('saving keeps Friday off and overtime at 1.25', JSON.stringify(sx.days_off) === '[5]' && +sx.ot_factor === 1.25, JSON.stringify(sx));
     await page.waitForFunction(() => document.querySelector('#siteBtn').textContent.trim() === '18039');
     ok('only the project code shows under the app name', true);
     await page.click('#hLogo'); await page.waitForSelector('.home-hello');
@@ -481,6 +484,9 @@ async function newPage(){
     await page.click('#qsDl'); await page.waitForSelector('.dl-list [data-k=pdf]');
     const [qx] = await Promise.all([page.waitForEvent('download', { timeout: 15000 }), page.click('.dl-list [data-k=pdf]')]);
     ok('the man-hours statement downloads as a PDF', /\.pdf$/.test(qx.suggestedFilename()), qx.suggestedFilename());
+    await page.click('[data-qt=delays]'); await page.waitForSelector('#qsSheet');
+    ok('the QS delay record opens with lost time by cause and contractor, or says there is none', /By cause|No lost time/.test(await text(page, '#qsSheet')));
+    await shot(page, '19e-qs-delays'); await fits(page, 'QS delays');
     await signOutUI(page);
     await ctx.close();
 

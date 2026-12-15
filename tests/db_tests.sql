@@ -791,3 +791,83 @@ select t.logout();
 select t.login(t.id('eng'));
 select t.ok('an engineer cannot read QS sign-offs', not exists (select 1 from public.qs_signoffs));
 select t.logout();
+-- ================================================================ build 3.4
+-- reports are expected only from places with a crew lead, on working days
+insert into public.locations (site_id, code, name) values (t.id('wf'), 'NZ9', 'No crew yet');
+select t.login(t.id('mgr'));
+do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; fri date; begin
+  fri := d + ((5 - extract(isodow from d)::integer + 7) % 7);
+  perform t.ok('a place with no crew lead is not counted as a missing report', not exists (select 1 from jsonb_array_elements(public.missing_reports(t.id('wf'), d)) x where x ->> 'code' = 'NZ9'));
+  perform t.ok('nothing is missing on the site''s day off (Friday)', jsonb_array_length(public.missing_reports(t.id('wf'), fri)) = 0);
+  perform t.ok('the reports tile expects only crew places on working days',
+    (public.dashboard(t.id('wf'), 'loc', jsonb_build_object('from', d, 'to', d)) -> 'kpi' ->> 'expected')::int
+      = (select count(*) from private.my_locations(t.id('wf')) x where private.report_expected(x, d)));
+end $$;
+select t.logout();
+-- labour cost adds up and overtime is paid at the site's factor
+select t.login(t.id('exe'));
+do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; c jsonb; m numeric; dsh jsonb; begin
+  c := public.cost_summary(t.id('wf'), jsonb_build_object('from', d - 60, 'to', d));
+  perform t.ok('labour cost by activity plus time not on any activity adds up to the total',
+    abs((c ->> 'total')::numeric - (select coalesce(sum((x ->> 'cost')::numeric), 0) from jsonb_array_elements(c -> 'by_activity') x) - (c ->> 'unbooked')::numeric) < 0.05);
+  select sum(rl.workers * (r.normal_hours + r.ot_hours * 1.25) * coalesce(ra.rate, rt.rate)) into m
+  from public.reports r join public.report_labour rl on rl.report_id = r.id
+  left join public.labour_rates ra on ra.site_id = r.site_id and ra.trade_id = rl.trade_id and ra.agency_id = r.agency_id
+  left join public.labour_rates rt on rt.site_id = r.site_id and rt.trade_id = rl.trade_id and rt.agency_id is null
+  where r.site_id = t.id('wf') and r.report_date between d - 60 and d and r.status <> 'returned';
+  perform t.ok('overtime hours are costed at 1.25 times', (c ->> 'ot_factor')::numeric = 1.25 and abs((c ->> 'total')::numeric - round(coalesce(m, 0), 2)) < 0.05);
+  dsh := public.dashboard(t.id('wf'), 'exec', jsonb_build_object('from', d - 60, 'to', d));
+  perform t.ok('the dashboard shows man-hours booked to nothing',
+    (dsh -> 'unaccounted' ->> 'manhours')::numeric = (select coalesce(sum(greatest((x ->> 'unaccounted')::numeric, 0)), 0) from jsonb_array_elements(dsh -> 'unaccounted' -> 'by_author') x)
+    and (dsh -> 'unaccounted') ? 'by_author');
+  perform t.ok('a filtered dashboard does not claim unaccounted hours',
+    public.dashboard(t.id('wf'), 'exec', jsonb_build_object('from', d - 60, 'to', d, 'activity_id', t.id('act_shut'))) -> 'unaccounted' = 'null'::jsonb);
+end $$;
+select t.logout();
+update public.sites set ot_factor = 1 where id = t.id('wf');
+select t.login(t.id('exe'));
+do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; begin
+  perform t.ok('an overtime factor of 1 costs overtime like normal hours', (public.cost_summary(t.id('wf'), jsonb_build_object('from', d - 60, 'to', d)) ->> 'ot_factor')::numeric = 1); end $$;
+select t.logout();
+update public.sites set ot_factor = 1.25 where id = t.id('wf');
+-- exports: Contractor, Expected (norm) only for people who see norms, and the set targets
+select t.login(t.id('f1'));
+do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; e jsonb; begin
+  e := public.export_data(t.id('wf'), 'loc', jsonb_build_object('from', d - 60, 'to', d));
+  perform t.ok('a foreman''s export has no norm columns', not exists (select 1 from jsonb_array_elements(e -> 'work') x where x ? 'Norm per man-hour' or x ? 'Expected (norm)'));
+  perform t.ok('exports say Contractor, not Agency', not exists (select 1 from jsonb_array_elements(e -> 'reports') x where x ? 'Agency') and e ? 'targets');
+end $$;
+select t.logout();
+select t.login(t.id('eng'));
+do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; e jsonb; begin
+  e := public.export_data(t.id('wf'), 'loc', jsonb_build_object('from', d - 60, 'to', d));
+  perform t.ok('an engineer''s export calls the norm quantity "Expected (norm)"', jsonb_array_length(e -> 'work') > 0
+    and (e -> 'work' -> 0) ? 'Expected (norm)' and not ((e -> 'work' -> 0) ? 'Target') and (e -> 'reports' -> 0) ? 'Contractor');
+end $$;
+select t.logout();
+-- the project manager accepts the manager report; it is not sent to the QS
+select t.ok('the QS is not alerted about manager reports', not exists (select 1 from public.notifications where rollup_id = t.id('mr1') and user_id = t.id('qs')));
+select t.login(t.id('pm'));
+do $$ begin
+  perform t.ok('the project manager can accept a sent manager report', (public.get_rollup(t.id('mr1')) -> 'can' ->> 'accept')::boolean);
+  perform public.review_rollup(t.id('mr1'), 'accept', null, '');
+  perform t.ok('an accepted manager report is finished', (select status from public.rollups where id = t.id('mr1')) = 'approved'
+    and exists (select 1 from public.rollup_events where rollup_id = t.id('mr1') and action = 'accept'));
+end $$;
+select t.fails('an accepted report cannot be accepted twice', $q$ select public.review_rollup(t.id('mr1'), 'accept', null, '') $q$, 'NOT_ALLOWED');
+select t.logout();
+-- my week runs Monday to Sunday
+select t.login(t.id('f1'));
+select t.ok('"My crew this week" starts on Monday', extract(isodow from (public.my_week(t.id('wf')) ->> 'from')::date) = 1);
+select t.logout();
+-- the QS delay record
+select t.login(t.id('qs'));
+do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; x jsonb; begin
+  x := public.qs_delays(t.id('wf'), d - 60, d);
+  perform t.ok('the delay record totals the idle lines', (x ->> 'total_mh')::numeric = (select coalesce(sum(i.workers * i.hours), 0) from public.report_idle i join public.reports r on r.id = i.report_id
+      where r.site_id = t.id('wf') and r.report_date between d - 60 and d and r.status <> 'returned')
+    and (x ->> 'total_mh')::numeric = (select coalesce(sum((z ->> 'manhours')::numeric), 0) from jsonb_array_elements(x -> 'by_cause') z));
+  perform public.qs_sign(t.id('wf'), jsonb_build_object('kind', 'delays', 'from', d - 60, 'to', d, 'signature', t.sig()));
+  perform t.ok('the QS signs the delay record', jsonb_array_length(public.qs_delays(t.id('wf'), d - 60, d) -> 'signoffs') = 1);
+end $$;
+select t.logout();

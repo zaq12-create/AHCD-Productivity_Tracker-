@@ -3,7 +3,7 @@
    Every read and write goes through a database function (see sql/001_setup.sql),
    so the rules live in one place and each screen needs one request. */
 'use strict';
-const APP_BUILD = '3.3';
+const APP_BUILD = '3.4';
 const CFG = window.WF_CONFIG || {};
 const sb = window.supabase.createClient(CFG.url, CFG.anonKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'wf-auth' }
@@ -687,13 +687,14 @@ function dashboardHtml(r, filt, mode){
     '<div class="kpi hero tap lv-' + effClass(k.eff) + '"' + tapAttr({ scroll: 'dActs' }, t('k_eff')) + '><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b><small>' + (k.pending_lines ? esc(t('lines_norm_pending', { n: k.pending_lines })) : esc(t('earned_over_spent'))) + '</small></div>' +
     '<div class="kpi tap"' + tapAttr(reg(), t('k_labour')) + '><span>' + esc(oneDay ? t('k_labour') : t('k_labour_days')) + '</span><b class="num">' + num(k.workers) + '</b></div>' +
     '<div class="kpi tap"' + tapAttr(reg(), t('k_manhours')) + '><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(k.manhours) + '</b></div>' +
-    '<div class="kpi tap"' + tapAttr(reg(), t('k_reports')) + '><span>' + esc(t('k_reports')) + '</span><b class="num">' + num(k.location_days) + ' / ' + num(k.expected) + '</b><small>' + esc(t('reports_count', { n: num(k.reports) })) + '</small></div>' +
+    '<div class="kpi tap"' + tapAttr(reg(), t('k_reports')) + '><span>' + esc(t('k_reports')) + '</span><b class="num">' + esc(t('n_of_m', { n: num(k.location_days), m: num(k.expected) })) + '</b><small>' + esc(t('reports_count', { n: num(k.reports) })) + '</small></div>' +
     '<div class="kpi tap lv-' + (lostPct == null ? 'b-none' : lostPct > 0.1 ? 'b-bad' : lostPct > 0.05 ? 'b-warn' : 'b-good') + '"' + tapAttr({ scroll: 'dIdle' }, t('k_lost')) + '><span>⏸️ ' + esc(t('k_lost')) + '</span><b class="num">' + num(k.lost_hours, 1) + '</b><small>' + esc(t('lost_pct', { n: lostPct == null ? '–' : Math.round(lostPct * 100) + '%' })) + '</small></div>' +
     ((+k.equip_used || +k.equip_idle) ? '<div class="kpi tap"' + tapAttr({ scroll: 'dEquip' }, t('k_machine')) + '><span>🏗️ ' + esc(t('k_machine')) + '</span><b class="num">' + num(k.equip_used, 1) + '</b><small>' + esc(t('standing_h', { n: num(k.equip_idle, 1) })) + '</small></div>' : '') +
   '</div>';
   h += '<p class="legend"><span class="sw c-b-good"></span>' + esc(t('lg_good')) + ' <span class="sw c-b-warn"></span>' + esc(t('lg_warn')) + ' <span class="sw c-b-bad"></span>' + esc(t('lg_bad')) + ' <span class="sw c-b-none"></span>' + esc(t('norm_pending')) + '</p>';
   if(!oneDay) h += '<div class="card"><h2>' + esc(t('eff_trend')) + ' <small>' + esc(k.weekly ? t('by_week') : t('by_day')) + '</small></h2>' + trendSvg(r.trend || []) + '</div>';
   if(r.missing && r.missing.length) h += '<div class="card" style="border-color:var(--amber)"><h2>' + esc(t('missing_reports')) + ' <small>' + esc(fmtDate(r.missing_day)) + '</small></h2><div class="chips">' + r.missing.map((m) => '<span class="badge b-warn" style="font-size:14px">' + esc(m.name) + '</span>').join('') + '</div></div>';
+  h += unaccountedHtml(r.unaccounted, k.manhours);
   if(mode === 'exec'){
     h += '<div class="card"><h2>' + esc(t('location_comparison')) + '</h2><div class="scroll"><table><thead><tr><th>' + esc(t('location')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th class="n">' + esc(t('reports')) + '</th><th class="n">' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
       (r.by_location || []).map((l) => '<tr class="tap"' + tapAttr(reg({ location: l.id }), l.name) + '><td>' + esc(l.name) + '</td><td class="n num">' + num(l.workers) + '</td><td class="n num">' + num(l.manhours) + '</td><td class="n num">' + num(l.reports) + '</td><td class="n">' + effBadge(l.eff) + '</td></tr>').join('') + '</tbody></table></div></div>';
@@ -724,17 +725,28 @@ function dashboardHtml(r, filt, mode){
     (state.sites.length > 1 && (can('all_sites') || can('exec_dashboard')) ? '<button class="btn grow" id="dAll">🌐 ' + esc(t('all_sites')) + '</button>' : '') + '</div>';
   return h;
 }
+// Man-hours that are neither booked to an activity nor recorded as idle, by foreman.
+function unaccountedHtml(u, total){
+  if(!u || !(+u.manhours > 0.05)) return '';
+  const p = total ? Math.round(100 * u.manhours / total) + '%' : '–';
+  return '<div class="card" id="dUnacc" style="border-color:var(--amber)"><h2>❓ ' + esc(t('unacc_title')) + helpBtn('h_unacc') + '</h2>' +
+    '<p style="margin:0 0 8px">' + esc(t('unacc_line', { n: num(u.manhours, 1), p })) + '</p>' +
+    '<div class="scroll"><table><thead><tr><th>' + esc(t('foreman_col')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th class="n">' + esc(t('unacc_booked')) + '</th><th class="n">' + esc(t('unacc_idle')) + '</th><th class="n">' + esc(t('unacc_col')) + '</th></tr></thead><tbody>' +
+    (u.by_author || []).map((a) => '<tr><td>' + esc(a.name) + ' <span class="mute">(' + esc(t('reports_count', { n: num(a.reports) })) + ')</span></td><td class="n num">' + num(a.manhours, 1) + '</td><td class="n num">' + num(a.booked, 1) + '</td><td class="n num">' + num(a.idle, 1) + '</td><td class="n num"><b>' + num(a.unaccounted, 1) + '</b></td></tr>').join('') +
+    '</tbody></table></div><p class="hint">' + esc(t('unacc_hint')) + '</p></div>';
+}
 function whatsappText(r, filt){
   const k = r.kpi || {}, s = site();
   const lines = ['*' + t('app_name') + ' – ' + s.name + '*',
     (filt.from === filt.to ? fmtDate(filt.from) : fmtDate(filt.from) + ' – ' + fmtDate(filt.to)),
     t('k_eff') + ': ' + pct(k.eff),
     t('k_labour') + ': ' + num(k.workers) + ' · ' + t('k_manhours') + ': ' + num(k.manhours),
-    t('k_reports') + ': ' + num(k.location_days) + ' / ' + num(k.expected), ''];
+    t('k_reports') + ': ' + t('n_of_m', { n: num(k.location_days), m: num(k.expected) }) + ' (' + t('reports_count', { n: num(k.reports) }) + ')', ''];
   (r.by_location || []).filter((l) => l.workers > 0).forEach((l) => lines.push('• ' + l.name + ': ' + num(l.workers) + ' (' + pct(l.eff) + ')'));
   if(+k.lost_hours) lines.push('', t('k_lost') + ': ' + num(k.lost_hours, 1) + (r.idle && r.idle[0] ? ' – ' + r.idle[0].label : ''));
   (r.plans || []).slice(0, 5).forEach((p) => lines.push('🎯 ' + p.activity + (p.location ? ' (' + p.location + ')' : '') + ': ' + pct(p.pct) + (p.forecast ? ' · ' + t('forecast') + ' ' + fmtDate(p.forecast) : '')));
   if(r.missing && r.missing.length) lines.push(t('missing_reports') + ': ' + r.missing.map((m) => m.name).join(', '));
+  if(r.unaccounted && +r.unaccounted.manhours > 0.05) lines.push(t('unacc_title') + ': ' + num(r.unaccounted.manhours, 1));
   const low = (r.by_activity || []).filter((a) => a.eff != null && a.eff < 0.8).slice(0, 3);
   if(low.length) lines.push(t('low') + ': ' + low.map((a) => a.label + ' ' + pct(a.eff)).join(', '));
   return lines.join('\n');
@@ -750,7 +762,7 @@ async function exportData(mode, filt, kind){
     const name = 'AHCD productivity ' + site().code + ' ' + filt.from + (filt.to !== filt.from ? ' to ' + filt.to : '');
     const title = (mode === 'exec' ? t('exec_dashboard') : t('loc_dashboard')) + ' · ' + filt.from + (filt.to !== filt.from ? ' – ' + filt.to : '');
     await saveTables(name, title, [{ title: 'Reports', rows: d.reports }, { title: 'Work done', rows: d.work }, { title: 'Labour by trade', rows: d.labour },
-      { title: 'Idle time', rows: d.idle || [] }, { title: 'Equipment', rows: d.equipment || [] }], kind);
+      { title: 'Idle time', rows: d.idle || [] }, { title: 'Equipment', rows: d.equipment || [] }].concat(d.targets && d.targets.length ? [{ title: 'Targets', rows: d.targets }] : []), kind);
   }catch(e){ toast(errText(e)); }
 }
 function bindDashActions(r, filt, mode){
@@ -938,7 +950,7 @@ async function homeWeek(){
     const trend = up == null ? '' : Math.abs(up) < 0.01 ? '➡️ ' + t('same_as_last_week') : (up > 0 ? '⬆️ ' : '⬇️ ') + t('vs_last_week', { n: (up > 0 ? '+' : '') + Math.round(up * 100) + '%' });
     const star = wk.eff == null ? '⏳' : wk.eff >= 0.95 ? '⭐' : wk.eff >= 0.8 ? '👍' : '⚠️';
     $('#hWeek').innerHTML = '<div class="card week ' + effClass(wk.eff) + '"><div class="week-big"><span class="pic" aria-hidden="true">' + star + '</span>' +
-      '<div><small>' + esc(t('my_week')) + '</small><b class="num">' + pct(wk.eff) + '</b>' + (trend ? '<span>' + esc(trend) + '</span>' : '') + '</div></div>' +
+      '<div><small>' + esc(t('my_week')) + (wk.from ? ' · ' + esc(fmtDate(wk.from)) + ' – ' + esc(fmtDate(wk.to)) : '') + '</small><b class="num">' + pct(wk.eff) + '</b>' + (trend ? '<span>' + esc(trend) + '</span>' : '') + '</div></div>' +
       '<p style="margin:8px 0 0">' + esc(t('my_week_line', { r: wk.reports, d: wk.days, w: wk.workers })) +
         (wk.lost ? ' · ⏸️ ' + esc(t('lost_mh_short')) + ' <b class="num">' + num(wk.lost) + '</b>' : '') +
         (wk.returned ? ' · ↩️ <b class="num">' + wk.returned + '</b>' : '') + (wk.approved ? ' · ✅ <b class="num">' + wk.approved + '</b>' : '') + '</p>' +
@@ -1925,7 +1937,9 @@ function adminSettings(el){
       '<div class="row">' + inp('ssPrefix', 'report_prefix', t('report_prefix'), S.code, 12, 'h_s_prefix') +
         '<div class="grow" style="min-width:200px"><label class="f" for="ssHours">' + esc(t('default_hours')) + helpBtn('h_s_hours') + '</label><input id="ssHours" data-s="default_hours" type="number" inputmode="decimal" min="1" max="16" step="0.5" value="' + esc(S.default_hours ?? 8) + '"></div>' +
         '<div class="grow" style="min-width:200px"><label class="f" for="ssCut">' + esc(t('cutoff_time')) + helpBtn('h_s_cutoff') + '</label><input id="ssCut" data-s="cutoff_time" type="time" value="' + esc(S.cutoff_time || '') + '"></div></div>' +
-      '<p class="hint" id="ssPrefixEg"></p><p class="hint">' + esc(t('cutoff_help')) + '</p>') +
+      '<p class="hint" id="ssPrefixEg"></p><p class="hint">' + esc(t('cutoff_help')) + '</p>' +
+      '<label class="f">' + esc(t('days_off')) + helpBtn('h_s_days_off') + '</label><div class="chips" id="ssDaysOff">' + [1, 2, 3, 4, 5, 6, 7].map((k) => '<button type="button" class="chip" data-off="' + k + '" aria-pressed="' + (S.days_off || [5]).includes(k) + '">' + esc(dayName(k)) + '</button>').join('') + '</div>' +
+      '<div style="max-width:320px;margin-top:8px"><label class="f" for="ssOt">' + esc(t('ot_factor')) + helpBtn('h_s_ot_factor') + '</label><input id="ssOt" type="number" inputmode="decimal" min="1" max="3" step="0.05" value="' + esc(S.ot_factor ?? 1.25) + '"></div>') +
     group('⏱ ' + t('sg_deadlines'), t('sg_deadlines_sub'),
       '<div class="row"><div class="grow" style="min-width:200px"><label class="f" for="ssAreaDue">' + esc(t('area_due')) + helpBtn('h_s_area_due') + '</label><input id="ssAreaDue" data-s="area_due_time" type="time" value="' + esc(S.area_due_time || '') + '"></div>' +
       '<div class="grow" style="min-width:200px"><label class="f" for="ssMgrDue">' + esc(t('manager_due')) + helpBtn('h_s_manager_due') + '</label><input id="ssMgrDue" data-s="manager_due_time" type="time" value="' + esc(S.manager_due_time || '') + '"></div></div>' +
@@ -1948,12 +1962,17 @@ function adminSettings(el){
     $('#ssPrefixEg', el).textContent = t('prefix_example', { code: p + '-' + l + '-0001' }); };
   showLogo(); showPrefix();
   $('#ssPrefix', el).addEventListener('input', showPrefix);
+  $('#ssDaysOff', el).addEventListener('click', (e) => { const b = e.target.closest('[data-off]'); if(b) b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true'); });
   $('#ssLogoIn', el).addEventListener('change', async (e) => { const f = e.target.files[0]; if(!f) return; try{ logo = await shrinkLogo(f); showLogo(); }catch(x){ toast(t('e_BAD_LOGO')); } e.target.value = ''; });
   $('#ssLogoDel', el).addEventListener('click', () => { logo = ''; showLogo(); });
   $('#ssSave', el).addEventListener('click', async () => {
     const err = $('#ssErr', el); err.textContent = '';
     const p = { logo, photos_required: $('#ssPhotos', el).checked, idle_remark_pct: $('#ssIdle', el).value.trim(), default_language: $('#ssLang', el).value, midday_break: $('#ssBreak', el).checked };
     $$('[data-s]', el).forEach((i) => { p[i.dataset.s] = i.value.trim(); });
+    p.days_off = $$('#ssDaysOff [aria-pressed="true"]', el).map((b) => +b.dataset.off);
+    const ot = parseFloat($('#ssOt', el).value);
+    if(!(ot >= 1 && ot <= 3)){ err.textContent = t('ot_factor_bad'); return; }
+    p.ot_factor = ot;
     p.report_prefix = (p.report_prefix || '').toUpperCase();
     if(p.report_prefix === (S.code || '')) p.report_prefix = '';
     const b = $('#ssSave', el); b.disabled = true;

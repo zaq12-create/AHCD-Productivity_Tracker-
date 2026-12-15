@@ -1,6 +1,6 @@
 # AHCD Productivity Tracker
 
-Build 3.3. A phone app for daily labour and productivity reports on construction sites. It runs on
+Build 3.4. A phone app for daily labour and productivity reports on construction sites. It runs on
 **Netlify** (the app) and **Supabase** (the database, sign-in and photos), the same way as the Site
 Observation Tracker, and installs on a phone from the browser. It has no build step and no other server.
 
@@ -80,6 +80,19 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
     and Consultant each on its own line. The daily summary prints on one A4 page.
   - Netlify's "Powered by Netlify" badge: turn it off under Project configuration › General › Powered by Netlify
     badge (if the plan allows); it is kept out of prints.
+- **Build 3.4:** fixes from the role-by-role check.
+  - **Places reported:** the reports tile and missing reports count only places with a crew lead (or a report in
+    the last 14 days) on working days. **Days off** (Friday by default) are set in Admin › Settings.
+  - **Labour cost adds up:** a "Time not on any activity (incl. idle)" row and a total; overtime is costed at an
+    **overtime rate** set by the admin (1.25 × by default).
+  - **Man-hours not accounted for:** a dashboard card shows hours on no activity and not idle, by foreman.
+  - **Exports:** "Expected (norm)" instead of "Target", Contractor and Direct / Sub columns, a Targets sheet;
+    foremen's exports have no norm columns.
+  - **Manager reports:** the project manager **accepts** them (no signature) or sends them back; only the person
+    the manager reports to is alerted, not executives or QS.
+  - **My week** runs Monday to Sunday. **QS delay record:** lost time by cause and contractor, machines standing,
+    signed monthly.
+  - Report numbers stay in send order.
 - **Build 3.3:**
   - **Report flow:** the charge hand or foreman signs and sends; the engineer verifies (no signature) and approves
     (signed); the engineer sends a signed **area report** (one section per foreman) to the manager; the manager
@@ -164,12 +177,12 @@ an ID that was switched off is brought back.
 
 ## Checks
 
-- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (252 checks).
-- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (142 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
+- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (270 checks).
+- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (146 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
 
 ## Status
 
-Build 3.3 is ready to try. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
+Build 3.4 is ready to try. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
 re-run). It has been checked on a local copy of the database and in phone-sized and computer-sized browsers,
 not yet on a live Supabase project or on real phones. The productivity norms start empty, and Hindi, Urdu and
 Arabic need checking by site staff.

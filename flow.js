@@ -191,7 +191,7 @@ async function openRollup(id){
   m.box.parentNode.classList.add('wide');
   let d; try{ d = await rpc('get_rollup', { p_id: id }); }catch(e){ m.box.innerHTML = modalHead('') + '<p class="err">' + esc(errText(e)) + '</p>'; return; }
   const x = d.rollup, c = d.can || {}, isArea = x.level === 'area';
-  const STEP = { send: t('ev_send'), resend: t('ev_resend'), verify: t('ev_verify'), approve: t('ev_approve'), return: t('ev_return'), send_back: t('ev_send_back') };
+  const STEP = { send: t('ev_send'), resend: t('ev_resend'), verify: t('ev_verify'), approve: t('ev_approve'), accept: t('ev_accept'), return: t('ev_return'), send_back: t('ev_send_back') };
   const kind = t(isArea ? 'area_report' : 'manager_report');
   m.box.innerHTML = printHead(kind + ' ' + (x.code || ''), esc(x.title + ' · ' + fmtDate(x.report_date)), t('ru_title')) +
     modalHead('<span class="num" style="color:var(--red)">' + esc(x.code || '') + '</span> ' + esc(x.title)) +
@@ -212,6 +212,7 @@ async function openRollup(id){
     '<div class="row noprint" style="margin-bottom:8px">' +
       (c.verify ? '<button class="btn p grow" data-act="verify">✓ ' + esc(t('verify')) + '</button>' : '') +
       (c.approve ? '<button class="btn p grow" data-act="approve">✓ ' + esc(t('approve')) + '</button>' : '') +
+      (c.accept ? '<button class="btn p grow" data-act="accept">✓ ' + esc(t('accept')) + '</button>' : '') +
       (c.return ? '<button class="btn d grow" data-act="return">↩ ' + esc(t('return')) + '</button>' : '') +
       (c.send_back ? '<button class="btn d grow" data-act="send_back">↩ ' + esc(t('send_back')) + '</button>' : '') +
       (c.resend ? '<button class="btn grow" data-act="resend">✎ ' + esc(t('send_again')) + '</button>' : '') +
@@ -239,7 +240,7 @@ function reviewRollup(x, action, done){
     '<div class="stamp">' + esc(state.me.full_name) + '<small>' + esc(roleName(state.me.role)) + ' · ' + esc(site().name) + '</small></div>' +
     '<label class="f" for="rvCom" style="margin-top:12px">' + esc(t('comment')) + (needsComment ? ' *' : ' (' + t('optional') + ')') + '</label><textarea id="rvCom" maxlength="1000" placeholder="' + esc(needsComment ? t('say_what_to_fix') : '') + '"></textarea>' +
     (needsSig ? '<label class="f" style="margin-top:12px">' + esc(t('sign_here')) + ' *</label><canvas class="sigpad" id="rvPad" aria-label="' + esc(t('sign_here')) + '"></canvas>' +
-      '<div class="row" style="margin-top:6px"><button class="btn s" id="rvClear" type="button">' + esc(t('clear')) + '</button><span class="mute grow">' + esc(t('sign_help')) + '</span></div>' : '<p class="hint">' + esc(t(needsComment ? 'goes_back_down' : 'verify_no_sign')) + '</p>') +
+      '<div class="row" style="margin-top:6px"><button class="btn s" id="rvClear" type="button">' + esc(t('clear')) + '</button><span class="mute grow">' + esc(t('sign_help')) + '</span></div>' : '<p class="hint">' + esc(t(needsComment ? 'goes_back_down' : action === 'accept' ? 'accept_no_sign' : 'verify_no_sign')) + '</p>') +
     '<p class="err" id="rvErr" role="alert"></p><button class="btn ' + (needsComment ? 'd' : 'p') + ' block" id="rvOk">' + esc(needsSig ? t('sign_and', { a: title }) : title) + '</button>',
     (box, close) => {
       const pad = needsSig ? sigPad($('#rvPad', box), () => upd()) : null, com = $('#rvCom', box), ok = $('#rvOk', box);
@@ -389,7 +390,10 @@ async function loadDashExtras(r, filt, mode){
       '<div class="kpi"><span>' + esc(t('cost_per_mh')) + '</span><b class="num">' + num(c.per_mh, 2) + '</b><small>' + esc(t('currency')) + '</small></div></div>' +
       (+c.missing_rates ? '<p class="hint">⚠️ ' + esc(t('missing_rates', { n: c.missing_rates })) + '</p>' : '') +
       ((c.by_activity || []).length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('actual')) + '</th><th class="n">' + esc(t('cost_total')) + '</th><th class="n">' + esc(t('cost_per_unit')) + '</th></tr></thead><tbody>' +
-        c.by_activity.map((a) => '<tr><td>' + esc(a.label) + '</td><td class="n num">' + num(a.quantity, 1) + ' ' + esc(a.unit) + '</td><td class="n num">' + num(a.cost) + '</td><td class="n num"><b>' + (a.per_unit == null ? '–' : num(a.per_unit, 2)) + '</b> / ' + esc(a.unit) + '</td></tr>').join('') + '</tbody></table></div>' : '') +
+        c.by_activity.map((a) => '<tr><td>' + esc(a.label) + '</td><td class="n num">' + num(a.quantity, 1) + ' ' + esc(a.unit) + '</td><td class="n num">' + num(a.cost) + '</td><td class="n num"><b>' + (a.per_unit == null ? '–' : num(a.per_unit, 2)) + '</b> / ' + esc(a.unit) + '</td></tr>').join('') +
+        (+c.unbooked > 0.5 ? '<tr id="dUnbooked"><td><i>' + esc(t('cost_unbooked')) + '</i></td><td class="n num">' + num(c.unbooked_mh, 1) + ' ' + esc(t('manhrs')) + '</td><td class="n num">' + num(c.unbooked) + '</td><td></td></tr>' : '') +
+        '<tr><td><b>' + esc(t('total')) + '</b></td><td></td><td class="n num"><b>' + num(c.total) + '</b></td><td></td></tr></tbody></table></div>' : '') +
+      (c.ot_factor != null ? '<p class="hint">' + esc(t('cost_ot_note', { n: num(c.ot_factor, 2) })) + '</p>' : '') +
       ((c.by_contractor || []).length ? '<h3 style="margin:10px 0 6px;font-size:15px">' + esc(t('agencies')) + '</h3><p>' + c.by_contractor.map((x) => esc(x.name) + (x.kind ? ' <span class="mute">(' + esc(t('kind_' + x.kind)) + ')</span>' : '') + ' <b class="num">' + num(x.cost) + '</b>').join(' · ') + '</p>' : '');
   }
 }
@@ -589,12 +593,12 @@ function qsMonthRange(m){ const from = m + '-01', d = new Date(from + 'T12:00:00
 async function renderQs(){
   if(!canQs()){ go('home'); return; }
   const st = qsState; if(!st.month) st.month = todayStr().slice(0, 7);
-  const tabs = [['qty', '📦 ' + t('qs_quantities')], ['mh', '👷 ' + t('qs_manhours')], ['boq', '🏷 ' + t('qs_boq')]];
+  const tabs = [['qty', '📦 ' + t('qs_quantities')], ['mh', '👷 ' + t('qs_manhours')], ['delays', '⏸️ ' + t('qs_delays')], ['boq', '🏷 ' + t('qs_boq')]];
   if(can('see_costs') || isAdmin()) tabs.push(['rates', '💰 ' + t('labour_rates')]);
   $('#view').innerHTML =
     '<h1 style="font-size:20px;margin-bottom:4px">📐 ' + esc(t('qs_screen')) + helpBtn('h_qs') + '</h1><p class="mute" style="margin:0 0 10px">' + esc(t('qs_sub')) + '</p>' +
     '<div class="tabs" id="qsTabs">' + tabs.map(([k, n]) => '<button class="chip" data-qt="' + k + '" aria-pressed="' + (st.tab === k) + '">' + esc(n) + '</button>').join('') + '</div>' +
-    (st.tab === 'qty' || st.tab === 'mh' ? '<div class="row noprint" style="align-items:flex-end;margin-bottom:10px"><div><label class="f" for="qsMonth">' + esc(t('month')) + '</label><input type="month" id="qsMonth" value="' + esc(st.month) + '" max="' + todayStr().slice(0, 7) + '"></div>' +
+    (st.tab === 'qty' || st.tab === 'mh' || st.tab === 'delays' ? '<div class="row noprint" style="align-items:flex-end;margin-bottom:10px"><div><label class="f" for="qsMonth">' + esc(t('month')) + '</label><input type="month" id="qsMonth" value="' + esc(st.month) + '" max="' + todayStr().slice(0, 7) + '"></div>' +
       '<div class="row grow" style="justify-content:flex-end;gap:8px"><button class="btn" id="qsDl">📤 ' + esc(t('share')) + '</button><button class="btn" id="qsPrint">🖨 ' + esc(t('print_pdf')) + '</button><button class="btn p" id="qsSign">✍️ ' + esc(t('qs_sign')) + '</button></div></div>' : '') +
     '<div id="qsBody">' + skeleton() + '</div>';
   $('#qsTabs').addEventListener('click', (e) => { const b = e.target.closest('[data-qt]'); if(!b) return; st.tab = b.dataset.qt; renderQs(); });
@@ -603,14 +607,15 @@ async function renderQs(){
   if(st.tab === 'boq') return qsBoq(body);
   if(st.tab === 'rates'){ body.innerHTML = ''; return ratesCard(body, { trades: state.data.trades || [], agencies: state.data.agencies || [] }); }
   const [from, to] = qsMonthRange(st.month);
-  let d; try{ d = await rpc(st.tab === 'qty' ? 'qs_quantities' : 'qs_manhours', { p_site: state.siteId, p_from: from, p_to: to }); }
+  const QS = { qty: ['qs_quantities', 'quantities', 'quantities', qsQtyHtml], mh: ['qs_manhours', 'manhours', 'man-hours', qsMhHtml], delays: ['qs_delays', 'delays', 'delays', qsDelaysHtml] }[st.tab];
+  let d; try{ d = await rpc(QS[0], { p_site: state.siteId, p_from: from, p_to: to }); }
   catch(e){ body.innerHTML = '<div class="card empty">' + esc(errText(e)) + '</div>'; return; }
   if(state.view !== 'qs') return;
-  const title = t(st.tab === 'qty' ? 'qs_quantities' : 'qs_manhours') + ' · ' + fmtDate(from) + ' – ' + fmtDate(to);
-  body.innerHTML = '<div class="onepage" id="qsSheet">' + printHead(title, esc(site().name)) + (st.tab === 'qty' ? qsQtyHtml(d) : qsMhHtml(d)) + qsSignoffsHtml(d.signoffs) + '</div>';
+  const title = t(QS[0]) + ' · ' + fmtDate(from) + ' – ' + fmtDate(to);
+  body.innerHTML = '<div class="onepage" id="qsSheet">' + printHead(title, esc(site().name)) + QS[3](d) + qsSignoffsHtml(d.signoffs) + '</div>';
   $('#qsPrint').addEventListener('click', () => window.print());
-  $('#qsDl').addEventListener('click', (e) => downloadMenu(e.currentTarget, (k) => saveTables('AHCD ' + (st.tab === 'qty' ? 'quantities' : 'man-hours') + ' ' + site().code + ' ' + st.month, title, qsSections(st.tab, d), k).catch((x) => toast(errText(x)))));
-  $('#qsSign').addEventListener('click', () => qsSignForm(st.tab === 'qty' ? 'quantities' : 'manhours', from, to, d, renderQs));
+  $('#qsDl').addEventListener('click', (e) => downloadMenu(e.currentTarget, (k) => saveTables('AHCD ' + QS[2] + ' ' + site().code + ' ' + st.month, title, qsSections(st.tab, d), k).catch((x) => toast(errText(x)))));
+  $('#qsSign').addEventListener('click', () => qsSignForm(QS[1], from, to, d, renderQs));
 }
 function qsQtyHtml(d){
   if(!d.rows.length) return '<div class="card empty">' + esc(t('no_data')) + '</div>';
@@ -632,6 +637,22 @@ function qsMhHtml(d){
       (c.trades || []).map((x) => '<tr><td>' + esc(x.trade) + '</td>' + cells(x) + '</tr>').join('') + '</tbody></table></div></div>').join('') +
     '<p class="hint">' + esc(t('qs_mh_hint')) + '</p>';
 }
+// Delay record: lost time from the reports, by cause and contractor, with machines standing.
+function qsDelaysHtml(d){
+  if(!d.lines.length && !d.machines.length) return '<div class="card empty">' + esc(t('qs_no_delays')) + '</div>';
+  const cost = d.costs, cc = (x) => cost ? '<td class="n num">' + (x.cost == null ? '–' : num(x.cost, 2)) + '</td>' : '', ch = cost ? '<th class="n">' + esc(t('cost_aed')) + '</th>' : '';
+  return '<div class="kpis"><div class="kpi"><span>⏸️ ' + esc(t('k_lost')) + '</span><b class="num">' + num(d.total_mh, 1) + '</b><small>' + esc(t('manhrs')) + '</small></div>' +
+      (cost ? '<div class="kpi"><span>' + esc(t('cost_aed')) + '</span><b class="num">' + num(d.total_cost, 2) + '</b></div>' : '') + '</div>' +
+    '<div class="grid2"><div class="card"><h2>' + esc(t('qs_by_cause')) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('main_reason')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th>' + ch + '</tr></thead><tbody>' +
+      d.by_cause.map((x) => '<tr><td>' + esc(x.cause) + '</td><td class="n num">' + num(x.manhours, 1) + '</td>' + cc(x) + '</tr>').join('') + '</tbody></table></div></div>' +
+    '<div class="card"><h2>' + esc(t('qs_by_contractor')) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('agency')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th>' + ch + '</tr></thead><tbody>' +
+      d.by_contractor.map((x) => '<tr><td>' + esc(x.contractor) + (x.kind ? ' <span class="mute">(' + esc(t('kind_' + x.kind)) + ')</span>' : '') + '</td><td class="n num">' + num(x.manhours, 1) + '</td>' + cc(x) + '</tr>').join('') + '</tbody></table></div></div></div>' +
+    (d.lines.length ? '<div class="card"><h2>' + esc(t('qs_delay_lines')) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('date')) + '</th><th>' + esc(t('report_no')) + '</th><th>' + esc(t('location')) + '</th><th>' + esc(t('agency')) + '</th><th>' + esc(t('main_reason')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('hours')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th>' + ch + '</tr></thead><tbody>' +
+      d.lines.map((x) => '<tr><td class="num">' + esc(fmtDate(x.date)) + '</td><td class="num">' + esc(x.code || '') + '</td><td>' + esc(x.location) + '</td><td>' + esc(x.contractor) + '</td><td>' + esc(x.cause) + (x.note ? '<br><span class="mute">' + esc(x.note) + '</span>' : '') + '</td><td class="n num">' + num(x.workers) + '</td><td class="n num">' + num(x.hours, 1) + '</td><td class="n num">' + num(x.manhours, 1) + '</td>' + cc(x) + '</tr>').join('') + '</tbody></table></div></div>' : '') +
+    (d.machines.length ? '<div class="card"><h2>🏗️ ' + esc(t('qs_machines_standing')) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('date')) + '</th><th>' + esc(t('report_no')) + '</th><th>' + esc(t('location')) + '</th><th>' + esc(t('equipment')) + '</th><th class="n">' + esc(t('hours')) + '</th><th>' + esc(t('note')) + '</th></tr></thead><tbody>' +
+      d.machines.map((x) => '<tr><td class="num">' + esc(fmtDate(x.date)) + '</td><td class="num">' + esc(x.code || '') + '</td><td>' + esc(x.location) + '</td><td>' + esc(x.equipment) + (+x.units > 1 ? ' ×' + num(x.units) : '') + '</td><td class="n num">' + num(x.hours_standing, 1) + '</td><td>' + esc(x.note || '') + '</td></tr>').join('') + '</tbody></table></div></div>' : '') +
+    '<p class="hint">' + esc(t('qs_delays_hint')) + '</p>';
+}
 function qsSignoffsHtml(list){
   return '<div class="card signoffs"><h2>✍️ ' + esc(t('qs_signed')) + '</h2>' + (list && list.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('name')) + '</th><th>' + esc(t('dates')) + '</th><th>' + esc(t('signature')) + '</th><th>' + esc(t('date_time')) + '</th><th>' + esc(t('comment')) + '</th></tr></thead><tbody>' +
     list.map((x) => '<tr><td>' + esc(x.name) + '<br><span class="mute">' + esc(roleName(x.role)) + '</span>' + (x.contractor ? '<br><span class="badge">' + esc(x.contractor) + '</span>' : '') + '</td><td class="num">' + esc(fmtDate(x.from)) + ' – ' + esc(fmtDate(x.to)) + '</td><td>' + (/^data:image\/png;base64,/.test(x.signature || '') ? '<img src="' + x.signature + '" alt="' + esc(t('signature_of', { n: x.name })) + '">' : '–') + '</td><td class="num">' + esc(fmtTime(x.at)) + '</td><td>' + esc(x.note || '') + '</td></tr>').join('') + '</tbody></table></div>'
@@ -639,6 +660,11 @@ function qsSignoffsHtml(list){
 }
 function qsSections(tab, d){
   const sig = { title: t('qs_signed'), rows: (d.signoffs || []).map((x) => ({ [t('name')]: x.name, [t('role')]: roleName(x.role), [t('agency')]: x.contractor || t('all'), [t('from')]: x.from, [t('to')]: x.to, [t('date_time')]: fmtTime(x.at), [t('comment')]: x.note || '' })) };
+  if(tab === 'delays') return [
+    { title: t('qs_delay_lines'), rows: d.lines.map((x) => Object.assign({ [t('date')]: x.date, [t('report_no')]: x.code || '', [t('location')]: x.location, [t('agency')]: x.contractor, [t('main_reason')]: x.cause, [t('note')]: x.note || '', [t('workers')]: x.workers, [t('hours')]: x.hours, [t('k_manhours')]: x.manhours }, d.costs ? { [t('cost_aed')]: x.cost ?? '' } : {})) },
+    { title: t('qs_by_cause'), rows: d.by_cause.map((x) => Object.assign({ [t('main_reason')]: x.cause, [t('k_manhours')]: x.manhours }, d.costs ? { [t('cost_aed')]: x.cost ?? '' } : {})) },
+    { title: t('qs_by_contractor'), rows: d.by_contractor.map((x) => Object.assign({ [t('agency')]: x.contractor, [t('k_manhours')]: x.manhours }, d.costs ? { [t('cost_aed')]: x.cost ?? '' } : {})) },
+    { title: t('qs_machines_standing'), rows: d.machines.map((x) => ({ [t('date')]: x.date, [t('report_no')]: x.code || '', [t('location')]: x.location, [t('equipment')]: x.equipment, [t('hours')]: x.hours_standing, [t('note')]: x.note || '' })) }, sig];
   if(tab === 'qty') return [
     { title: t('qs_by_boq'), rows: d.totals.map((x) => ({ [t('boq_code')]: x.boq || '', [t('activity')]: x.activity, [t('unit')]: x.unit, [t('qs_qty_all')]: x.quantity, [t('qs_qty_ok')]: x.approved })) },
     { title: t('qs_by_place'), rows: d.rows.map((x) => ({ [t('boq_code')]: x.boq || '', [t('boq_desc')]: x.boq_text || '', [t('activity')]: x.activity, [t('unit')]: x.unit, [t('location')]: x.location, [t('agency')]: x.contractor, [t('qs_qty_all')]: x.quantity, [t('qs_qty_ok')]: x.approved })) }, sig];
@@ -648,7 +674,7 @@ function qsSections(tab, d){
 }
 function qsSignForm(kind, from, to, d, done){
   const ags = kind === 'manhours' ? (d.contractors || []).filter((c) => c.agency_id) : [];
-  openModal(modalHead('✍️ ' + esc(t('qs_sign')) + ': ' + esc(t(kind === 'quantities' ? 'qs_quantities' : 'qs_manhours'))) +
+  openModal(modalHead('✍️ ' + esc(t('qs_sign')) + ': ' + esc(t({ quantities: 'qs_quantities', manhours: 'qs_manhours', delays: 'qs_delays' }[kind]))) +
     '<p class="mute" style="margin-top:0">' + esc(fmtDate(from)) + ' – ' + esc(fmtDate(to)) + '</p>' +
     '<div class="stamp">' + esc(state.me.full_name) + '<small>' + esc(roleName(state.me.role)) + ' · ' + esc(site().name) + '</small></div>' +
     (ags.length ? '<label class="f" for="qsAg" style="margin-top:12px">' + esc(t('agency')) + '</label><select id="qsAg"><option value="">' + esc(t('qs_all_contractors')) + '</option>' + ags.map((c) => '<option value="' + c.agency_id + '">' + esc(c.contractor) + '</option>').join('') + '</select>' : '') +
