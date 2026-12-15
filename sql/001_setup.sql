@@ -3861,6 +3861,9 @@ alter table public.plant_logs enable row level security;
 alter table public.plant_log_crew enable row level security;
 alter table public.plant_rates enable row level security;
 alter table public.plant_reports enable row level security;
+-- Supabase gives new tables full rights to the app by default; take them back (reads only).
+revoke all on public.machines, public.plant_logs, public.plant_log_crew, public.plant_rates, public.plant_reports from anon, authenticated;
+grant all on public.machines, public.plant_logs, public.plant_log_crew, public.plant_rates, public.plant_reports to service_role;
 grant select on public.machines to authenticated;
 drop policy if exists sel on public.machines;
 create policy sel on public.machines for select to authenticated using (private.is_member(site_id));

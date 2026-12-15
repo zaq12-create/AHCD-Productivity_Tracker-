@@ -7,6 +7,8 @@ here="$(cd "$(dirname "$0")" && pwd)"; db="${TEST_DB:-wf_test}"
 psql -X -q -d postgres -c "drop database if exists $db" -c "create database $db" >/dev/null
 P="psql -X -q -v ON_ERROR_STOP=1 -d $db"
 $P -f "$here/supabase_shim.sql" >/dev/null
+# Older Supabase projects (like the live one) give the app full rights on every new table; the setup must take them back.
+$P -c "alter default privileges in schema public grant all on tables to anon, authenticated" >/dev/null
 for i in 1 2; do out="$($P -f "$here/../sql/001_setup.sql" 2>&1)" || { echo "$out"; exit 1; }; done   # twice: it must be safe to re-run
 echo "$out" | grep -q MISSING && { echo "$out"; echo "FAIL a setup check says MISSING"; exit 1; }
 out="$($P -f "$here/db_tests.sql" 2>&1)" || { echo "$out"; exit 1; }
