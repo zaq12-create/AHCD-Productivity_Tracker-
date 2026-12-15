@@ -34,6 +34,9 @@ const MIME = { '.html': 'text/html', '.js': 'application/javascript', '.json': '
   await add('x400', 'Exec Omar', 'executive', []);
   await add('f500', 'Foreman Tower B', 'super_foreman', ['TB']);
   await add('q600', 'QS Huda', 'quantity_surveyor', []);
+  const k700 = await add('k700', 'Plant Mgr Karim', 'plant_manager', []);
+  const s800 = await add('s800', 'Plant Sup Sami', 'plant_supervisor', []);
+  await A('update public.site_members set reports_to = $1 where user_id = $2', [k700, s800]);
 
   const browser = await chromium.launch();
   const errors = [];
@@ -193,7 +196,7 @@ async function newPage(){
     await shot(page, '04-people'); await fits(page, 'people');
     await page.click('#aTabs [data-tab=ticks]'); await page.waitForSelector('.perm-grid');
     const nperm = (await A('select count(*)::int n from public.permission_keys'))[0].n;
-    ok('the ticks grid shows every permission for 7 roles', (await page.$$('.perm-grid input[type=checkbox]')).length === nperm * 7);
+    ok('the ticks grid shows every permission for 9 roles', (await page.$$('.perm-grid input[type=checkbox]')).length === nperm * 9);
     ok('foremen and charge hands have no dashboard by default', (await A("select count(*)::int n from public.role_permissions rp join public.sites s on s.id = rp.site_id where s.code = 'WF' and rp.perm = 'loc_dashboard' and rp.role in ('chargehand','super_foreman') and rp.allowed"))[0].n === 0);
     await page.click('#aTabs [data-tab=lists]'); await page.waitForSelector('[data-kind=agencies]');
     await page.click('[data-kind=agencies] [data-new]'); await page.fill('#liName', 'Al Noor Contracting'); await page.click('#liSave');
@@ -552,6 +555,53 @@ async function newPage(){
     await page.click('[data-qt=delays]'); await page.waitForSelector('#qsSheet');
     ok('the QS delay record opens with lost time by cause and contractor, or says there is none', /By cause|No lost time/.test(await text(page, '#qsSheet')));
     await shot(page, '19e-qs-delays'); await fits(page, 'QS delays');
+    await signOutUI(page);
+    await ctx.close();
+
+    // ------------------------------------------------------- build 3.7: the plant team
+    ({ page, ctx } = await newPage());
+    await page.setViewportSize({ width: 360, height: 740 });
+    await signIn(page, 'k700'); await page.waitForSelector('nav:visible [data-v=plant]');
+    ok('the plant manager has a Plant button', true);
+    await page.click('nav:visible [data-v=plant]'); await page.waitForSelector('#plTabs [data-t=machines]');
+    await page.click('#plTabs [data-t=machines]'); await page.waitForSelector('#mcNew');
+    await page.click('#mcNew'); await page.waitForSelector('#mcCode');
+    await page.selectOption('#mcType', { index: 0 }); await page.fill('#mcCode', 'tc-01'); await page.click('#mcSave');
+    await page.waitForSelector('[data-mc]');
+    ok('the plant manager adds a machine', (await A("select code from public.machines"))[0]?.code === 'TC-01');
+    await page.click('#plTabs [data-t=rates]'); await page.waitForSelector('[data-pw]');
+    await page.fill('[data-pw]', '200'); await page.fill('[data-pi]', '150'); await page.click('#prSave'); await page.waitForTimeout(700);
+    ok('he sets a machine rate per working and standing hour', (await A('select rate::float r, idle_rate::float i from public.plant_rates'))[0]?.i === 150);
+    await shot(page, '40-plant-rates');
+    await page.click('#plTabs [data-t=today]'); await page.waitForSelector('[data-log]');
+    ok('a machine with no log is flagged', (await text(page, '#plBody')).includes('no log'));
+    await signOutUI(page);
+    await signIn(page, 's800'); await page.waitForSelector('nav:visible [data-v=plant]');
+    await page.waitForSelector('#hPlantGo'); ok('Home shows the plant card', (await text(page, '#hPlantGo')).includes('0 / 1'));
+    await page.click('#hPlantGo'); await page.waitForSelector('[data-log]');
+    await page.click('[data-log]'); await page.waitForSelector('#plW');
+    await page.selectOption('#plLoc', { index: 1 });
+    await page.fill('#plW', '6'); await page.selectOption('#plAct', { index: 1 });
+    await page.fill('#plI', '2'); await page.selectOption('#plWhy', { index: 1 });
+    await page.selectOption('#plAddCrew', { index: 1 });
+    ok('crew are picked from the plant trades only', (await page.$$eval('#plAddCrew option', (o) => o.map((x) => x.textContent))).every((x) => !/Carpenter|Mason/.test(x)));
+    await shot(page, '41-plant-log');
+    await page.click('#plSave'); await page.waitForSelector('.plcard .hrow');
+    ok('the plant supervisor logs the machine; it waits for a check', (await A("select status from public.plant_logs"))[0]?.status === 'sent');
+    await shot(page, '42-plant-today');
+    await signOutUI(page);
+    await signIn(page, 'k700'); await page.click('nav:visible [data-v=plant]'); await page.waitForSelector('#plTabs [data-t=check]');
+    await page.click('#plTabs [data-t=check]'); await page.waitForSelector('[data-ok]');
+    await page.click('[data-ok]'); await page.waitForTimeout(700);
+    ok('the plant manager checks the log', (await A("select status from public.plant_logs"))[0]?.status === 'approved');
+    await page.click('#plTabs [data-t=reports]'); await page.waitForSelector('#plNewRep');
+    await page.click('#plNewRep'); await page.waitForSelector('#prPad');
+    await sign(page, '#prPad'); await page.click('#prSend'); await page.waitForSelector('[data-pr]');
+    ok('he sends the plant manager\'s daily report', (await A("select count(*)::int n from public.plant_reports"))[0].n === 1);
+    await page.click('[data-pr]'); await page.waitForSelector('.modal .kpis');
+    ok('the plant report shows hours and plant cost (6 × 200 + 2 × 150 = 1,500)', (await text(page, '.modal')).includes('1,500'));
+    await shot(page, '43-plant-report');
+    await closeModal(page);
     await signOutUI(page);
     await ctx.close();
 

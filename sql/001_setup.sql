@@ -37,7 +37,7 @@ create table if not exists public.profiles (
   id uuid primary key references auth.users (id) on delete cascade,
   full_name text not null check (length(full_name) between 2 and 80),
   login_id text not null unique,                 -- employee ID or email, lower case
-  role text not null check (role in ('chargehand','super_foreman','engineer','manager','project_manager','executive','quantity_surveyor')),
+  role text not null check (role in ('chargehand','super_foreman','engineer','manager','project_manager','executive','quantity_surveyor','plant_manager','plant_supervisor')),
   is_main_admin boolean not null default false,
   language text not null default 'en' check (language in ('en','hi','ur','ar')),
   phone text,
@@ -83,7 +83,7 @@ create table if not exists public.permission_keys (
 
 create table if not exists public.role_permissions (
   site_id uuid not null references public.sites (id) on delete cascade,
-  role text not null check (role in ('chargehand','super_foreman','engineer','manager','project_manager','executive','quantity_surveyor')),
+  role text not null check (role in ('chargehand','super_foreman','engineer','manager','project_manager','executive','quantity_surveyor','plant_manager','plant_supervisor')),
   perm text not null references public.permission_keys (key) on delete cascade,
   allowed boolean not null,
   primary key (site_id, role, perm)
@@ -447,6 +447,9 @@ alter table public.sites add column if not exists manager_due_time time;
 -- build 3.4: the weekly day off (no report expected) and the overtime pay factor for labour cost
 alter table public.sites add column if not exists days_off smallint[] not null default '{5}';
 alter table public.sites add column if not exists ot_factor numeric(4,2) not null default 1.25;
+-- build 3.7: the plant team logs machines (foremen stop), and when plant logs are due
+alter table public.sites add column if not exists plant_team boolean not null default false;
+alter table public.sites add column if not exists plant_due_time time;
 do $$ begin alter table public.sites add constraint sites_b34_ok check (ot_factor between 1 and 3 and days_off <@ '{1,2,3,4,5,6,7}'::smallint[]);
 exception when duplicate_object then null; end $$;
 -- Contractors (the old "agencies"): direct labour or subcontractor.
@@ -596,9 +599,9 @@ alter table public.rollup_events add constraint rollup_events_action_check check
 alter table public.report_events drop constraint if exists report_events_action_check;
 alter table public.report_events add constraint report_events_action_check check (action in ('submit','edit','resubmit','verify','approve','return','reopen'));
 alter table public.profiles drop constraint if exists profiles_role_check;
-alter table public.profiles add constraint profiles_role_check check (role in ('chargehand','super_foreman','engineer','manager','project_manager','executive','quantity_surveyor'));
+alter table public.profiles add constraint profiles_role_check check (role in ('chargehand','super_foreman','engineer','manager','project_manager','executive','quantity_surveyor','plant_manager','plant_supervisor'));
 alter table public.role_permissions drop constraint if exists role_permissions_role_check;
-alter table public.role_permissions add constraint role_permissions_role_check check (role in ('chargehand','super_foreman','engineer','manager','project_manager','executive','quantity_surveyor'));
+alter table public.role_permissions add constraint role_permissions_role_check check (role in ('chargehand','super_foreman','engineer','manager','project_manager','executive','quantity_surveyor','plant_manager','plant_supervisor'));
 
 -- One-off changes to data already in a database (each runs once, even if this file is run again).
 create table if not exists private.applied_changes (key text primary key, at timestamptz not null default now());
@@ -626,7 +629,11 @@ insert into public.permission_keys (key, label, sort_order) values
   ('all_sites',      'Dashboard across all their sites', 19),
   ('qs_view',        'QS screen: BOQ codes, monthly quantities and contractor man-hours (signed)', 20),
   ('stop_days',      'Mark stopped days (holidays, weather, incidents) for their places', 21),
-  ('set_rates',      'Set labour rates per contractor and trade (includes seeing costs)', 22)
+  ('set_rates',      'Set labour rates per contractor and trade (includes seeing costs)', 22),
+  ('plant_log',      'Log machines: hours working and standing, activity served and plant crew', 23),
+  ('plant_check',    'Check plant logs (a construction manager only when no plant manager is on site)', 24),
+  ('plant_report',   'Send the plant manager''s daily report and manage the machines list', 25),
+  ('plant_view',     'See the plant figures of the whole site', 26)
 on conflict (key) do update set label = excluded.label, sort_order = excluded.sort_order;
 
 -- Starting ticks for a new site (Abdul's table, 14 Dec 2026).
@@ -640,21 +647,25 @@ returns boolean language sql immutable set search_path = '' as $$
     when 'approve'        then p_role in ('engineer','manager')   --   the manager can step in when the engineer is away
     when 'loc_dashboard'  then p_role in ('engineer','manager','project_manager','executive','quantity_surveyor')
     when 'exec_dashboard' then p_role in ('project_manager','executive','quantity_surveyor')
-    when 'export'         then p_role in ('super_foreman','engineer','manager','project_manager','executive','quantity_surveyor')
+    when 'export'         then p_role in ('super_foreman','engineer','manager','project_manager','executive','quantity_surveyor','plant_manager')
     when 'set_norms'      then p_role in ('engineer','manager','project_manager','executive')
-    when 'all_locations'  then p_role in ('project_manager','executive','quantity_surveyor')
+    when 'all_locations'  then p_role in ('project_manager','executive','quantity_surveyor','plant_manager','plant_supervisor')
     when 'area_report'    then p_role = 'engineer'
     when 'review_area'    then p_role = 'manager'
     when 'manager_report' then p_role = 'manager'
     when 'send_back'      then p_role in ('project_manager','executive')
     when 'flag'           then p_role in ('project_manager','executive','quantity_surveyor')
-    when 'see_costs'      then p_role in ('manager','project_manager','executive','quantity_surveyor')
+    when 'see_costs'      then p_role in ('manager','project_manager','executive','quantity_surveyor','plant_manager')
     when 'set_targets'    then p_role in ('engineer','manager','project_manager')
-    when 'manage_team'    then p_role in ('manager','project_manager')
+    when 'manage_team'    then p_role in ('manager','project_manager','plant_manager')
     when 'all_sites'      then p_role = 'executive'
     when 'qs_view'        then p_role in ('project_manager','executive','quantity_surveyor')
     when 'stop_days'      then p_role in ('manager','project_manager')
-    when 'set_rates'      then p_role in ('manager','project_manager','quantity_surveyor')
+    when 'set_rates'      then p_role in ('manager','project_manager','quantity_surveyor','plant_manager')
+    when 'plant_log'      then p_role in ('plant_manager','plant_supervisor')
+    when 'plant_check'    then p_role in ('plant_manager','manager')
+    when 'plant_report'   then p_role in ('plant_manager','manager')
+    when 'plant_view'     then p_role in ('plant_manager','plant_supervisor','manager','project_manager','executive','quantity_surveyor')
     else false end
 $$;
 
@@ -662,7 +673,7 @@ create or replace function private.seed_site_permissions(p_site uuid)
 returns void language sql security definer set search_path = '' as $$
   insert into public.role_permissions (site_id, role, perm, allowed)
   select p_site, r, k.key, private.default_allowed(r, k.key)
-  from unnest(array['chargehand','super_foreman','engineer','manager','project_manager','executive','quantity_surveyor']) r
+  from unnest(array['chargehand','super_foreman','engineer','manager','project_manager','executive','quantity_surveyor','plant_manager','plant_supervisor']) r
   cross join public.permission_keys k
   on conflict do nothing;
 $$;
@@ -913,7 +924,7 @@ begin
                   from public.locations l where l.site_id = p_site and l.active),
     'equipment', (select coalesce(jsonb_agg(jsonb_build_object('id', e.id, 'key', e.key, 'labels', e.labels) order by e.sort_order, e.key), '[]')
                from public.equipment_types e where e.active and (e.site_id is null or e.site_id = p_site)),
-    'trades', (select coalesce(jsonb_agg(jsonb_build_object('id', t.id, 'key', t.key, 'labels', t.labels) order by t.sort_order, t.key), '[]')
+    'trades', (select coalesce(jsonb_agg(jsonb_build_object('id', t.id, 'key', t.key, 'labels', t.labels, 'plant', t.plant) order by t.sort_order, t.key), '[]')
                from public.trades t where t.active and (t.site_id is null or t.site_id = p_site)),
     'idle_reasons', (select coalesce(jsonb_agg(jsonb_build_object('id', i.id, 'key', i.key, 'labels', i.labels) order by i.sort_order, i.key), '[]')
                from public.idle_reasons i where i.active and (i.site_id is null or i.site_id = p_site)),
@@ -1029,6 +1040,14 @@ begin
 
   -- the site's own rules (Admin > Site settings)
   select * into v_site from public.sites where id = v_loc.site_id;
+  -- build 3.7: once the plant team logs machines, a crew report carries no plant trades and no machine lines
+  if v_site.plant_team then
+    if jsonb_array_length(coalesce(p -> 'equipment', '[]')) > 0 then
+      raise exception 'PLANT_TEAM_LOGS' using hint = 'The plant team logs machines on this site. Leave machines out of the crew report.'; end if;
+    if exists (select 1 from public.trades t where t.plant and t.id in (select (x ->> 'trade_id')::uuid from jsonb_array_elements(coalesce(p -> 'labour', '[]')) x
+                                                                         where coalesce((x ->> 'workers')::integer, 0) > 0)) then
+      raise exception 'PLANT_TEAM_LOGS' using hint = 'Operators, riggers, flagmen and signalmen are counted by the plant team on this site.'; end if;
+  end if;
   if v_site.idle_remark_pct is not null and v_hours > 0 and v_idle_mh * 100.0 / (v_workers * v_hours) > v_site.idle_remark_pct
      and length(trim(coalesce(p ->> 'remarks', ''))) < 3 then
     raise exception 'REMARKS_NEEDED_IDLE' using hint = 'Many workers were idle: say why in the remarks.';
@@ -1852,7 +1871,7 @@ declare v_email text; v_login text; v_id uuid; v_name text := trim(coalesce(p_fu
 begin
   if not private.is_site_admin(p_site) then raise exception 'ADMINS_ONLY'; end if;
   if length(v_name) < 2 or length(v_name) > 80 then raise exception 'NAME_NEEDED'; end if;
-  if p_role not in ('chargehand', 'super_foreman', 'engineer', 'manager', 'project_manager', 'executive', 'quantity_surveyor') then raise exception 'BAD_ROLE'; end if;
+  if p_role not in ('chargehand', 'super_foreman', 'engineer', 'manager', 'project_manager', 'executive', 'quantity_surveyor', 'plant_manager', 'plant_supervisor') then raise exception 'BAD_ROLE'; end if;
   v_email := private.login_to_email(p_login);
   v_login := case when v_email like '%@wf.local' then left(v_email, length(v_email) - 9) else v_email end;
   v_id := private.make_login(v_email, p_password, v_name);
@@ -1994,7 +2013,7 @@ returns jsonb language sql stable set search_path = '' as $$
     'default_hours', s.default_hours, 'cutoff_time', to_char(s.cutoff_time, 'HH24:MI'), 'photos_required', s.photos_required,
     'idle_remark_pct', s.idle_remark_pct, 'latitude', s.latitude, 'longitude', s.longitude, 'midday_break', s.midday_break,
     'area_due_time', to_char(s.area_due_time, 'HH24:MI'), 'manager_due_time', to_char(s.manager_due_time, 'HH24:MI'),
-    'days_off', to_jsonb(s.days_off), 'ot_factor', s.ot_factor,
+    'days_off', to_jsonb(s.days_off), 'ot_factor', s.ot_factor, 'plant_team', s.plant_team, 'plant_due_time', to_char(s.plant_due_time, 'HH24:MI'),
     'updated_at', s.settings_updated_at, 'updated_by', s.settings_updated_by)
 $$;
 
@@ -2058,6 +2077,8 @@ begin
     manager_due_time = case when p ? 'manager_due_time' then nullif(trim(p ->> 'manager_due_time'), '')::time else manager_due_time end,
     days_off = case when p ? 'days_off' then coalesce((select array_agg(distinct x::smallint order by x::smallint) from jsonb_array_elements_text(p -> 'days_off') x), '{}') else days_off end,
     ot_factor = case when p ? 'ot_factor' then (p ->> 'ot_factor')::numeric else ot_factor end,
+    plant_team = case when p ? 'plant_team' then coalesce((p ->> 'plant_team')::boolean, false) else plant_team end,
+    plant_due_time = case when p ? 'plant_due_time' then nullif(trim(p ->> 'plant_due_time'), '')::time else plant_due_time end,
     settings_updated_at = now(), settings_updated_by = (select full_name from public.profiles where id = (select auth.uid()))
   where id = p_site;
   return (select private.site_settings(s) from public.sites s where s.id = p_site);
@@ -3274,7 +3295,7 @@ $$;
 -- Labour cost and cost per unit of work, same filters as the dashboard (from, to, locations).
 create or replace function public.cost_summary(p_site uuid, f jsonb)
 returns jsonb language plpgsql stable security definer set search_path = '' as $$
-declare v_ids uuid[]; v_lang text;
+declare v_ids uuid[]; v_lang text; v_plocs uuid[];
 begin
   if not private.can(p_site, 'see_costs') then raise exception 'NOT_ALLOWED'; end if;
   select language into v_lang from public.profiles where id = (select auth.uid());
@@ -3283,7 +3304,11 @@ begin
     and r.location_id in (select private.my_locations(p_site))
     and (coalesce(jsonb_array_length(f -> 'locations'), 0) = 0 or r.location_id in (select (jsonb_array_elements_text(f -> 'locations'))::uuid))
     and (not coalesce((f ->> 'approved_only')::boolean, false) or r.status = 'approved');
+  select coalesce(array_agg(x), '{}') into v_plocs from private.my_locations(p_site) x
+  where coalesce(jsonb_array_length(f -> 'locations'), 0) = 0 or x in (select (jsonb_array_elements_text(f -> 'locations'))::uuid);
   return (with c as (select * from private.report_costs(v_ids)),
+    pl_lines as (select * from private.plant_lines(p_site, (f ->> 'from')::date, (f ->> 'to')::date, v_plocs)
+                 where not coalesce((f ->> 'approved_only')::boolean, false) or status in ('approved', 'stopped')),
     lines as (select w.activity_id, w.quantity, w.workers * coalesce(w.hours, r.normal_hours + r.ot_hours) * (c.cost / nullif(c.manhours, 0)) cost
               from public.report_work w join public.reports r on r.id = w.report_id join c on c.report_id = r.id where w.report_id = any (v_ids))
     select jsonb_build_object(
@@ -3296,9 +3321,21 @@ begin
       'unbooked', round(coalesce((select sum(cost) from c), 0) - coalesce((select sum(cost) from lines), 0), 2),
       'unbooked_mh', coalesce((select sum(manhours) from c), 0) - coalesce((select sum(w.workers * coalesce(w.hours, r.normal_hours + r.ot_hours))
                        from public.report_work w join public.reports r on r.id = w.report_id where w.report_id = any (v_ids)), 0),
-      'by_activity', (select coalesce(jsonb_agg(jsonb_build_object('label', private.label(a.labels, a.key, v_lang), 'unit', a.unit, 'quantity', round(z.q, 2),
-            'cost', round(z.c, 2), 'per_unit', case when z.q > 0 and z.c is not null then round(z.c / z.q, 2) end) order by z.c desc nulls last), '[]')
-          from (select activity_id, sum(quantity) q, sum(cost) c from lines group by 1) z join public.activities a on a.id = z.activity_id),
+      -- build 3.7: plant cost (machine working hours and its crew) is charged to the activity the machine served
+      'by_activity', (select coalesce(jsonb_agg(jsonb_build_object('label', private.label(a.labels, a.key, v_lang), 'unit', a.unit, 'quantity', round(coalesce(z.q, 0), 2),
+            'cost', round(z.c, 2), 'plant_cost', round(coalesce(z.pc, 0), 2),
+            'per_unit', case when z.q > 0 and z.c is not null then round(z.c / z.q, 2) end,
+            'plant_per_unit', case when z.q > 0 and z.pc is not null then round(z.pc / z.q, 2) end,
+            'total_per_unit', case when z.q > 0 then round((coalesce(z.c, 0) + coalesce(z.pc, 0)) / z.q, 2) end) order by coalesce(z.c, 0) + coalesce(z.pc, 0) desc), '[]')
+          from (select coalesce(lb.activity_id, pl.activity_id) activity_id, lb.q, lb.c, pl.c pc
+                from (select activity_id, sum(quantity) q, sum(cost) c from lines group by 1) lb
+                full join (select activity_id, sum(machine_cost + crew_cost) c from pl_lines where activity_id is not null group by 1) pl on pl.activity_id = lb.activity_id) z
+          join public.activities a on a.id = z.activity_id),
+      'plant', jsonb_build_object('cost', round(coalesce((select sum(machine_cost + idle_cost + crew_cost + crew_idle_cost) from pl_lines), 0), 2),
+          'idle_loss', round(coalesce((select sum(idle_cost + crew_idle_cost) from pl_lines), 0), 2),
+          'unbooked', round(coalesce((select sum(machine_cost + crew_cost) from pl_lines where activity_id is null), 0), 2),
+          'missing_rates', (select count(*) from pl_lines where missing_rate)),
+      'site_total', round(coalesce((select sum(cost) from c), 0) + coalesce((select sum(machine_cost + idle_cost + crew_cost + crew_idle_cost) from pl_lines), 0), 2),
       'by_contractor', (select coalesce(jsonb_agg(jsonb_build_object('name', coalesce(g.name, '—'), 'kind', g.kind, 'cost', round(z.c, 2), 'manhours', z.mh) order by z.c desc nulls last), '[]')
           from (select r.agency_id, sum(c.cost) c, sum(c.manhours) mh from c join public.reports r on r.id = c.report_id group by 1) z left join public.agencies g on g.id = z.agency_id)));
 end $$;
@@ -3346,7 +3383,7 @@ declare v_email text; v_login text; v_id uuid; v_name text := trim(coalesce(p_fu
 begin
   if not private.is_site_admin(p_site) then raise exception 'ADMINS_ONLY'; end if;
   if length(v_name) < 2 or length(v_name) > 80 then raise exception 'NAME_NEEDED'; end if;
-  if p_role not in ('chargehand', 'super_foreman', 'engineer', 'manager', 'project_manager', 'executive', 'quantity_surveyor') then raise exception 'BAD_ROLE'; end if;
+  if p_role not in ('chargehand', 'super_foreman', 'engineer', 'manager', 'project_manager', 'executive', 'quantity_surveyor', 'plant_manager', 'plant_supervisor') then raise exception 'BAD_ROLE'; end if;
   v_email := private.login_to_email(p_login);
   v_login := case when v_email like '%@wf.local' then left(v_email, length(v_email) - 9) else v_email end;
   select id into v_id from auth.users where lower(email) = lower(v_email);
@@ -3727,10 +3764,565 @@ returns jsonb language sql stable set search_path = '' as $$
 $$;
 revoke execute on function private.qs_fp(text, jsonb, uuid), private.qs_mark(text, jsonb) from public, anon, authenticated;
 
+-- ================================================================ build 3.7: the plant team
+-- A plant supervisor logs each machine every day (hours working, hours standing and why, the activity it
+-- served, and its crew: operators, riggers, flagmen, signalmen). The plant manager checks the logs and sends
+-- the plant manager's daily report straight to the project manager. A construction manager covers when no
+-- plant manager is on site. When the site turns the plant team on, foremen stop counting plant trades and
+-- machines, so nothing is counted twice. Plant hours never enter efficiency; plant cost is charged to the
+-- activity the machine served, and standing time is shown as idle loss in AED.
+alter table public.trades add column if not exists plant boolean not null default false;
+
+create table if not exists public.machines (
+  id uuid primary key default gen_random_uuid(),
+  site_id uuid not null references public.sites (id) on delete cascade,
+  equipment_id uuid not null references public.equipment_types (id),
+  code text not null check (length(code) between 1 and 30),          -- fleet or plate number
+  agency_id uuid references public.agencies (id),                     -- supplier (empty = our own plant)
+  location_id uuid references public.locations (id),                  -- where it usually works
+  on_hire date not null default current_date,
+  off_hire date,
+  active boolean not null default true,
+  created_at timestamptz not null default now(),
+  constraint machines_hire_ok check (off_hire is null or off_hire >= on_hire)
+);
+create unique index if not exists machines_code on public.machines (site_id, lower(code));
+
+create table if not exists public.plant_logs (
+  id uuid primary key default gen_random_uuid(),
+  site_id uuid not null references public.sites (id) on delete cascade,
+  machine_id uuid not null references public.machines (id) on delete cascade,
+  log_date date not null,
+  shift text not null default 'day' check (shift in ('day', 'night')),
+  location_id uuid not null references public.locations (id),
+  activity_id uuid references public.activities (id),
+  hours_working numeric(4,1) not null default 0 check (hours_working between 0 and 24),
+  hours_idle numeric(4,1) not null default 0 check (hours_idle between 0 and 24),
+  idle_reason_id uuid references public.idle_reasons (id),
+  note text not null default '',
+  status text not null default 'sent' check (status in ('sent', 'approved', 'returned')),
+  author_id uuid not null references public.profiles (id),
+  author_name text not null,
+  checked_by uuid references public.profiles (id),
+  checked_name text,
+  checked_at timestamptz,
+  return_note text not null default '',
+  late boolean not null default false,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint plant_logs_day_ok check (hours_working + hours_idle <= 24)
+);
+create unique index if not exists plant_logs_one on public.plant_logs (machine_id, log_date, shift);
+create index if not exists plant_logs_site_date on public.plant_logs (site_id, log_date);
+
+create table if not exists public.plant_log_crew (
+  log_id uuid not null references public.plant_logs (id) on delete cascade,
+  trade_id uuid not null references public.trades (id),
+  workers integer not null check (workers between 1 and 50),
+  hours numeric(4,1) not null check (hours between 0.5 and 24),
+  primary key (log_id, trade_id)
+);
+
+-- Machine rates by type and supplier, per working hour and per standing hour, each from a date.
+create table if not exists public.plant_rates (
+  id uuid primary key default gen_random_uuid(),
+  site_id uuid not null references public.sites (id) on delete cascade,
+  equipment_id uuid not null references public.equipment_types (id),
+  agency_id uuid references public.agencies (id) on delete cascade,
+  rate numeric(10,2) not null check (rate > 0 and rate < 100000),
+  idle_rate numeric(10,2) check (idle_rate >= 0 and idle_rate < 100000),   -- empty = same as working
+  valid_from date not null default '2000-01-01'
+);
+create unique index if not exists plant_rates_one on public.plant_rates (site_id, equipment_id, coalesce(agency_id, '00000000-0000-0000-0000-000000000000'::uuid), valid_from);
+
+create table if not exists public.plant_reports (
+  id uuid primary key default gen_random_uuid(),
+  site_id uuid not null references public.sites (id) on delete cascade,
+  report_date date not null,
+  code text,
+  log_ids uuid[] not null default '{}',
+  notes text not null default '',
+  author_id uuid not null references public.profiles (id),
+  author_name text not null,
+  author_role text not null,
+  signature text not null,
+  status text not null default 'sent' check (status in ('sent', 'accepted', 'returned')),
+  late boolean not null default false,
+  reviewed_by uuid references public.profiles (id),
+  reviewed_name text,
+  reviewed_at timestamptz,
+  review_note text not null default '',
+  sent_at timestamptz not null default now()
+);
+create index if not exists plant_reports_site on public.plant_reports (site_id, report_date);
+
+alter table public.machines enable row level security;
+alter table public.plant_logs enable row level security;
+alter table public.plant_log_crew enable row level security;
+alter table public.plant_rates enable row level security;
+alter table public.plant_reports enable row level security;
+grant select on public.machines to authenticated;
+drop policy if exists sel on public.machines;
+create policy sel on public.machines for select to authenticated using (private.is_member(site_id));
+grant select on public.plant_logs, public.plant_log_crew, public.plant_reports, public.plant_rates to authenticated;
+drop policy if exists sel on public.plant_logs;
+create policy sel on public.plant_logs for select to authenticated using (private.is_member(site_id));
+drop policy if exists sel on public.plant_log_crew;
+create policy sel on public.plant_log_crew for select to authenticated using (exists (select 1 from public.plant_logs l where l.id = log_id and private.is_member(l.site_id)));
+drop policy if exists sel on public.plant_reports;
+create policy sel on public.plant_reports for select to authenticated using (private.is_member(site_id));
+drop policy if exists sel on public.plant_rates;
+create policy sel on public.plant_rates for select to authenticated using (private.can(site_id, 'see_costs') or private.is_site_admin(site_id));
+
+-- A construction manager covers the plant team's checks only when no plant manager is on site
+-- (none active, or every plant manager marked away).
+create or replace function private.plant_cover(p_site uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select not exists (select 1 from public.site_members m join public.profiles p on p.id = m.user_id
+                     where m.site_id = p_site and p.active and p.role = 'plant_manager' and not m.away)
+$$;
+create or replace function private.plant_can(p_site uuid, p_perm text)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select private.is_site_admin(p_site) or (private.can(p_site, p_perm) and (
+    p_perm in ('plant_log', 'plant_view')
+    or coalesce((select role from public.profiles where id = (select auth.uid())), '') <> 'manager'
+    or private.plant_cover(p_site)))
+$$;
+create or replace function private.plant_rate_on(p_site uuid, p_equipment uuid, p_agency uuid, p_date date)
+returns numeric[] language sql stable security definer set search_path = '' as $$
+  select coalesce(
+    (select array[rate, coalesce(idle_rate, rate)] from public.plant_rates where site_id = p_site and equipment_id = p_equipment and p_agency is not null
+       and agency_id = p_agency and valid_from <= p_date order by valid_from desc limit 1),
+    (select array[rate, coalesce(idle_rate, rate)] from public.plant_rates where site_id = p_site and equipment_id = p_equipment and agency_id is null
+       and valid_from <= p_date order by valid_from desc limit 1))
+$$;
+
+-- Every plant line in a range: one per log, plus a machine on hire with no log on a stopped day (all standing).
+-- On a stopped day every hour on hire counts as standing, with the stop as its cause.
+create or replace function private.plant_lines(p_site uuid, p_from date, p_to date, p_locs uuid[])
+returns table (log_id uuid, log_date date, location_id uuid, activity_id uuid, machine_id uuid, equipment_id uuid, agency_id uuid,
+               status text, work_h numeric, idle_h numeric, cause text, crew_workers integer, crew_mh numeric,
+               machine_cost numeric, idle_cost numeric, crew_cost numeric, crew_idle_cost numeric, missing_rate boolean)
+language sql stable security definer set search_path = '' as $$
+  with base as (
+    select l.id log_id, l.log_date, l.location_id, l.activity_id, l.machine_id, m.equipment_id, m.agency_id, l.status,
+           st.reason stop_reason, l.hours_working hw, l.hours_idle hi,
+           (select coalesce(i.key, '') from public.idle_reasons i where i.id = l.idle_reason_id) idle_key
+    from public.plant_logs l join public.machines m on m.id = l.machine_id
+    left join lateral (select s.reason from public.site_stops s where s.site_id = p_site and l.log_date between s.from_date and s.to_date
+                         and (s.location_ids is null or l.location_id = any (s.location_ids)) order by s.created_at limit 1) st on true
+    where l.site_id = p_site and l.log_date between p_from and p_to and l.status <> 'returned' and l.location_id = any (p_locs)
+    union all
+    select null, d::date, coalesce(m.location_id, (select id from public.locations where site_id = p_site and active order by sort_order, code limit 1)),
+           null, m.id, m.equipment_id, m.agency_id, 'stopped', st.reason, 0, s.default_hours, ''
+    from public.machines m join public.sites s on s.id = m.site_id
+    cross join generate_series(p_from, least(p_to, (now() at time zone 'Asia/Dubai')::date), interval '1 day') d
+    join lateral (select x.reason from public.site_stops x where x.site_id = p_site and d::date between x.from_date and x.to_date
+                    and (x.location_ids is null or m.location_id = any (x.location_ids)) order by x.created_at limit 1) st on true
+    where m.site_id = p_site and m.active and m.on_hire <= d::date and (m.off_hire is null or m.off_hire >= d::date)
+      and (m.location_id is null or m.location_id = any (p_locs))
+      and not exists (select 1 from public.plant_logs l where l.machine_id = m.id and l.log_date = d::date)
+  ), b as (
+    select base.*, case when stop_reason is not null then 0 else hw end w, case when stop_reason is not null then hw + hi else hi end i,
+           private.plant_rate_on(p_site, equipment_id, agency_id, log_date) pr
+    from base
+  ), crew as (
+    select c.log_id, sum(c.workers)::integer n, sum(c.workers * c.hours) mh,
+           sum(c.workers * c.hours * private.rate_on(p_site, c.trade_id, b.agency_id, b.log_date)) cost,
+           bool_or(private.rate_on(p_site, c.trade_id, b.agency_id, b.log_date) is null) miss
+    from public.plant_log_crew c join b on b.log_id = c.log_id group by c.log_id
+  )
+  select b.log_id, b.log_date, b.location_id, b.activity_id, b.machine_id, b.equipment_id, b.agency_id, b.status, b.w, b.i,
+         case when b.stop_reason is not null then 'stop:' || b.stop_reason else nullif(b.idle_key, '') end,
+         coalesce(crew.n, 0), coalesce(crew.mh, 0),
+         round(b.w * b.pr[1], 2), round(b.i * b.pr[2], 2),
+         round(coalesce(crew.cost, 0) * case when b.w + b.i > 0 then b.w / (b.w + b.i) else 0 end, 2),
+         round(coalesce(crew.cost, 0) * case when b.w + b.i > 0 then b.i / (b.w + b.i) else 1 end, 2),
+         (b.pr is null and b.w + b.i > 0) or coalesce(crew.miss, false)
+  from b left join crew on crew.log_id = b.log_id
+$$;
+
+-- Figures of a set of plant lines (no costs unless asked).
+create or replace function private.plant_figures(p_site uuid, p_from date, p_to date, p_locs uuid[], p_logs uuid[], p_costs boolean, p_lang text)
+returns jsonb language sql stable security definer set search_path = '' as $$
+  with x as (select * from private.plant_lines(p_site, p_from, p_to, p_locs) z where p_logs is null or z.log_id = any (p_logs))
+  select jsonb_build_object(
+    'totals', jsonb_build_object('logs', (select count(log_id) from x), 'machines', (select count(distinct machine_id) from x),
+        'work_h', coalesce((select sum(work_h) from x), 0), 'idle_h', coalesce((select sum(idle_h) from x), 0),
+        'crew_workers', coalesce((select sum(crew_workers) from x), 0), 'crew_mh', coalesce((select sum(crew_mh) from x), 0),
+        'pending', (select count(*) from x where status = 'sent'),
+        'cost', case when p_costs then coalesce((select sum(machine_cost + idle_cost + crew_cost + crew_idle_cost) from x), 0) end,
+        'work_cost', case when p_costs then coalesce((select sum(machine_cost + crew_cost) from x), 0) end,
+        'idle_loss', case when p_costs then coalesce((select sum(idle_cost + crew_idle_cost) from x), 0) end,
+        'missing_rates', case when p_costs then (select count(*) from x where missing_rate) end),
+    'by_machine', (select coalesce(jsonb_agg(jsonb_build_object('id', m.id, 'code', m.code, 'type', private.label(e.labels, e.key, p_lang), 'type_key', e.key,
+          'supplier', g.name, 'work_h', z.w, 'idle_h', z.i, 'crew', z.n,
+          'cost', case when p_costs then z.c end, 'idle_loss', case when p_costs then z.l end) order by m.code), '[]')
+        from (select machine_id, sum(work_h) w, sum(idle_h) i, sum(crew_workers) n, sum(machine_cost + idle_cost + crew_cost + crew_idle_cost) c, sum(idle_cost + crew_idle_cost) l
+              from x group by 1) z join public.machines m on m.id = z.machine_id join public.equipment_types e on e.id = m.equipment_id
+        left join public.agencies g on g.id = m.agency_id),
+    'by_cause', (select coalesce(jsonb_agg(jsonb_build_object('cause', z.cause,
+          'label', case when z.cause like 'stop:%' then z.cause else coalesce((select private.label(i.labels, i.key, p_lang) from public.idle_reasons i
+                     where i.key = z.cause and (i.site_id is null or i.site_id = p_site) limit 1), z.cause) end,
+          'idle_h', z.h, 'idle_loss', case when p_costs then z.l end) order by z.h desc), '[]')
+        from (select coalesce(cause, '') cause, sum(idle_h) h, sum(idle_cost + crew_idle_cost) l from x where idle_h > 0 group by 1) z),
+    'by_activity', (select coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'label', private.label(a.labels, a.key, p_lang), 'unit', a.unit,
+          'work_h', z.w, 'cost', case when p_costs then z.c end) order by z.w desc), '[]')
+        from (select activity_id, sum(work_h) w, sum(machine_cost + crew_cost) c from x where activity_id is not null group by 1) z
+        join public.activities a on a.id = z.activity_id),
+    'no_activity_h', coalesce((select sum(work_h) from x where activity_id is null), 0))
+$$;
+
+-- Machines on hire with no log on a day (not a day off, not stopped).
+create or replace function private.plant_missing(p_site uuid, p_date date, p_locs uuid[])
+returns jsonb language sql stable security definer set search_path = '' as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', m.id, 'code', m.code, 'type_key', e.key, 'type_labels', e.labels) order by m.code), '[]')
+  from public.machines m join public.equipment_types e on e.id = m.equipment_id
+  where m.site_id = p_site and m.active and m.on_hire <= p_date and (m.off_hire is null or m.off_hire >= p_date)
+    and (m.location_id is null or m.location_id = any (p_locs))
+    and private.work_day(p_site, m.location_id, p_date)
+    and not exists (select 1 from public.plant_logs l where l.machine_id = m.id and l.log_date = p_date)
+$$;
+
+create or replace function private.plant_locs(p_site uuid)
+returns uuid[] language sql stable security definer set search_path = '' as $$
+  select coalesce(array_agg(l.id), '{}') from public.locations l where l.site_id = p_site and l.active
+    and (private.plant_can(p_site, 'plant_view') or private.plant_can(p_site, 'plant_log') or private.can(p_site, 'exec_dashboard')
+         or l.id in (select private.my_locations(p_site)))
+$$;
+
+-- The plant screen for one day: every machine on hire with its log, what I may do, and the plant trades.
+create or replace function public.plant_board(p_site uuid, p_date date)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare v_lang text; v_locs uuid[];
+begin
+  if not private.is_member(p_site) then raise exception 'NOT_ON_SITE'; end if;
+  if not (private.plant_can(p_site, 'plant_log') or private.plant_can(p_site, 'plant_check') or private.plant_can(p_site, 'plant_view')
+          or private.plant_can(p_site, 'plant_report')) then raise exception 'NOT_ALLOWED'; end if;
+  select language into v_lang from public.profiles where id = (select auth.uid());
+  v_locs := private.plant_locs(p_site);
+  return jsonb_build_object(
+    'date', p_date,
+    'plant_team', (select plant_team from public.sites where id = p_site),
+    'can', jsonb_build_object('log', private.plant_can(p_site, 'plant_log'), 'check', private.plant_can(p_site, 'plant_check'),
+                              'report', private.plant_can(p_site, 'plant_report'), 'machines', private.is_site_admin(p_site) or private.plant_can(p_site, 'plant_report'),
+                              'rates', private.can_set_rates(p_site), 'costs', private.can(p_site, 'see_costs'), 'cover', private.plant_cover(p_site)),
+    'machines', (select coalesce(jsonb_agg(jsonb_build_object('id', m.id, 'code', m.code, 'equipment_id', m.equipment_id, 'type_key', e.key, 'type_labels', e.labels,
+        'agency_id', m.agency_id, 'supplier', g.name, 'location_id', m.location_id, 'on_hire', m.on_hire, 'off_hire', m.off_hire,
+        'stopped', private.stopped(p_site, m.location_id, p_date),
+        'logs', (select coalesce(jsonb_agg(jsonb_build_object('id', l.id, 'shift', l.shift, 'location_id', l.location_id, 'activity_id', l.activity_id,
+                   'hours_working', l.hours_working, 'hours_idle', l.hours_idle, 'idle_reason_id', l.idle_reason_id, 'note', l.note, 'status', l.status,
+                   'author', l.author_name, 'checked_name', l.checked_name, 'return_note', l.return_note, 'late', l.late,
+                   'used_in', (select r.code from public.plant_reports r where l.id = any (r.log_ids) and r.status <> 'returned' limit 1),
+                   'crew', (select coalesce(jsonb_agg(jsonb_build_object('trade_id', c.trade_id, 'workers', c.workers, 'hours', c.hours)), '[]')
+                            from public.plant_log_crew c where c.log_id = l.id)) order by l.shift), '[]')
+                 from public.plant_logs l where l.machine_id = m.id and l.log_date = p_date)
+      ) order by e.sort_order, m.code), '[]')
+      from public.machines m join public.equipment_types e on e.id = m.equipment_id left join public.agencies g on g.id = m.agency_id
+      where m.site_id = p_site and m.active and (m.location_id is null or m.location_id = any (v_locs))
+        and m.on_hire <= p_date and (m.off_hire is null or m.off_hire >= p_date)),
+    'all_machines', (select coalesce(jsonb_agg(jsonb_build_object('id', m.id, 'code', m.code, 'equipment_id', m.equipment_id, 'agency_id', m.agency_id,
+        'location_id', m.location_id, 'on_hire', m.on_hire, 'off_hire', m.off_hire, 'active', m.active) order by m.code), '[]')
+      from public.machines m where m.site_id = p_site),
+    'missing', private.plant_missing(p_site, p_date, v_locs),
+    'pending', (select count(*) from public.plant_logs l where l.site_id = p_site and l.status = 'sent' and l.location_id = any (v_locs)),
+    'reports', (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'code', r.code, 'status', r.status, 'author', r.author_name)), '[]')
+                from public.plant_reports r where r.site_id = p_site and r.report_date = p_date),
+    'plant_trades', (select coalesce(jsonb_agg(jsonb_build_object('id', t.id, 'key', t.key, 'labels', t.labels) order by t.sort_order, t.key), '[]')
+                     from public.trades t where t.active and t.plant and (t.site_id is null or t.site_id = p_site)));
+end $$;
+
+-- Save one machine's log for a day. p: {id?, machine_id, log_date, shift, location_id, activity_id, hours_working,
+-- hours_idle, idle_reason_id, note, crew:[{trade_id, workers, hours}]}. A plant manager's own log counts as checked.
+create or replace function public.save_plant_log(p_site uuid, p jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare v_me public.profiles; v_m public.machines; v_old public.plant_logs; v_id uuid := nullif(p ->> 'id', '')::uuid;
+  v_date date := (p ->> 'log_date')::date; v_today date := (now() at time zone 'Asia/Dubai')::date;
+  v_loc uuid := nullif(p ->> 'location_id', '')::uuid; v_w numeric := coalesce(nullif(p ->> 'hours_working', '')::numeric, 0);
+  v_i numeric := coalesce(nullif(p ->> 'hours_idle', '')::numeric, 0); v_reason uuid := nullif(p ->> 'idle_reason_id', '')::uuid;
+  v_act uuid := nullif(p ->> 'activity_id', '')::uuid; v_shift text := coalesce(nullif(p ->> 'shift', ''), 'day');
+  v_check boolean; v_status text; v_due time; v_n integer;
+begin
+  select * into v_me from public.profiles where id = (select auth.uid()) and active;
+  if v_me.id is null then raise exception 'INACTIVE'; end if;
+  if not (private.plant_can(p_site, 'plant_log') or private.plant_can(p_site, 'plant_check')) then raise exception 'NOT_ALLOWED'; end if;
+  select * into v_m from public.machines where id = (p ->> 'machine_id')::uuid and site_id = p_site;
+  if v_m.id is null then raise exception 'NOT_FOUND'; end if;
+  if v_date is null or v_date > v_today or v_date < v_today - 60 then raise exception 'BAD_DATE'; end if;
+  if v_m.on_hire > v_date or (v_m.off_hire is not null and v_m.off_hire < v_date) then raise exception 'NOT_ON_HIRE'; end if;
+  if v_shift not in ('day', 'night') then raise exception 'BAD_SHIFT'; end if;
+  v_loc := coalesce(v_loc, v_m.location_id);
+  if v_loc is null or not exists (select 1 from public.locations where id = v_loc and site_id = p_site and active) then raise exception 'LOCATION_NEEDED'; end if;
+  if v_w < 0 or v_i < 0 or v_w + v_i > 24 then raise exception 'BAD_HOURS'; end if;
+  if v_w + v_i = 0 and not private.stopped(p_site, v_loc, v_date) then raise exception 'HOURS_NEEDED'; end if;
+  if v_i > 0 and v_reason is null and not private.stopped(p_site, v_loc, v_date) then raise exception 'IDLE_REASON_NEEDED'; end if;
+  if v_w > 0 and v_act is null then raise exception 'ACTIVITY_NEEDED' using hint = 'Pick the activity the machine worked for.'; end if;
+  if v_act is not null and not exists (select 1 from public.activities where id = v_act and (site_id is null or site_id = p_site)) then raise exception 'NOT_FOUND'; end if;
+  if exists (select 1 from jsonb_array_elements(coalesce(p -> 'crew', '[]')) c left join public.trades t on t.id = (c ->> 'trade_id')::uuid
+             where t.id is null or not t.plant) then raise exception 'PLANT_TRADE_ONLY'; end if;
+  if exists (select 1 from jsonb_array_elements(coalesce(p -> 'crew', '[]')) c
+             where coalesce((c ->> 'workers')::integer, 0) not between 1 and 50 or coalesce((c ->> 'hours')::numeric, 0) not between 0.5 and 24) then raise exception 'BAD_CREW'; end if;
+  v_check := private.plant_can(p_site, 'plant_check');
+  if v_id is null then select * into v_old from public.plant_logs where machine_id = v_m.id and log_date = v_date and shift = v_shift;
+  else select * into v_old from public.plant_logs where id = v_id and site_id = p_site; end if;
+  if v_id is not null and v_old.id is null then raise exception 'NOT_FOUND'; end if;
+  if v_old.id is not null then
+    if v_old.status = 'approved' and not v_check then raise exception 'NOT_ALLOWED_EDIT' using hint = 'This log is checked. Ask the plant manager to return it.'; end if;
+    if v_old.author_id <> v_me.id and not v_check then raise exception 'NOT_YOURS'; end if;
+    if exists (select 1 from public.plant_reports r where v_old.id = any (r.log_ids) and r.status <> 'returned') then
+      raise exception 'ALREADY_SENT' using hint = 'This log is in a plant manager''s daily report.'; end if;
+  end if;
+  v_status := case when v_check then 'approved' else 'sent' end;
+  select plant_due_time into v_due from public.sites where id = p_site;
+  if v_old.id is null then
+    insert into public.plant_logs (site_id, machine_id, log_date, shift, location_id, activity_id, hours_working, hours_idle, idle_reason_id, note,
+                                   status, author_id, author_name, checked_by, checked_name, checked_at, late)
+    values (p_site, v_m.id, v_date, v_shift, v_loc, v_act, v_w, v_i, case when v_i > 0 then v_reason end, left(coalesce(p ->> 'note', ''), 500),
+            v_status, v_me.id, v_me.full_name, case when v_check then v_me.id end, case when v_check then v_me.full_name end, case when v_check then now() end,
+            (v_due is not null and (now() at time zone 'Asia/Dubai') > v_date + v_due) or (v_due is null and v_date < v_today))
+    returning id into v_id;
+  else
+    v_id := v_old.id;
+    update public.plant_logs set log_date = v_date, shift = v_shift, location_id = v_loc, activity_id = v_act, hours_working = v_w, hours_idle = v_i,
+      idle_reason_id = case when v_i > 0 then v_reason end, note = left(coalesce(p ->> 'note', ''), 500), status = v_status, return_note = '',
+      checked_by = case when v_check then v_me.id end, checked_name = case when v_check then v_me.full_name end, checked_at = case when v_check then now() end,
+      updated_at = now()
+    where id = v_id;
+    delete from public.plant_log_crew where log_id = v_id;
+  end if;
+  insert into public.plant_log_crew (log_id, trade_id, workers, hours)
+  select v_id, (c ->> 'trade_id')::uuid, sum((c ->> 'workers')::integer), max((c ->> 'hours')::numeric)
+  from jsonb_array_elements(coalesce(p -> 'crew', '[]')) c group by 2;
+  return jsonb_build_object('id', v_id, 'status', v_status);
+end $$;
+
+-- The plant manager (or the construction manager covering) checks a log: approve, or return with a note.
+create or replace function public.check_plant_log(p_id uuid, p_action text, p_note text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare v public.plant_logs; v_me public.profiles;
+begin
+  select * into v from public.plant_logs where id = p_id;
+  if v.id is null then raise exception 'NOT_FOUND'; end if;
+  select * into v_me from public.profiles where id = (select auth.uid()) and active;
+  if not private.plant_can(v.site_id, 'plant_check') then raise exception 'NOT_ALLOWED'; end if;
+  if p_action not in ('approve', 'return') then raise exception 'BAD_ACTION'; end if;
+  if p_action = 'return' and length(trim(coalesce(p_note, ''))) < 3 then raise exception 'COMMENT_NEEDED'; end if;
+  if exists (select 1 from public.plant_reports r where v.id = any (r.log_ids) and r.status <> 'returned') then raise exception 'ALREADY_SENT'; end if;
+  update public.plant_logs set status = case when p_action = 'approve' then 'approved' else 'returned' end,
+    checked_by = v_me.id, checked_name = v_me.full_name, checked_at = now(), return_note = case when p_action = 'return' then left(trim(p_note), 500) else '' end,
+    updated_at = now()
+  where id = p_id;
+  return jsonb_build_object('status', case when p_action = 'approve' then 'approved' else 'returned' end);
+end $$;
+
+-- Logs waiting for a check, newest day first.
+create or replace function public.plant_to_check(p_site uuid)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not private.plant_can(p_site, 'plant_check') then raise exception 'NOT_ALLOWED'; end if;
+  return (select coalesce(jsonb_agg(jsonb_build_object('id', l.id, 'date', l.log_date, 'shift', l.shift, 'machine', m.code, 'type_key', e.key, 'type_labels', e.labels,
+      'hours_working', l.hours_working, 'hours_idle', l.hours_idle, 'author', l.author_name, 'late', l.late,
+      'crew', (select coalesce(sum(c.workers), 0) from public.plant_log_crew c where c.log_id = l.id)) order by l.log_date desc, m.code), '[]')
+    from public.plant_logs l join public.machines m on m.id = l.machine_id join public.equipment_types e on e.id = m.equipment_id
+    where l.site_id = p_site and l.status = 'sent');
+end $$;
+
+-- Machines on the site: the plant manager or an admin adds and changes them.
+create or replace function public.save_machine(p_site uuid, p jsonb)
+returns uuid language plpgsql security definer set search_path = '' as $$
+declare v_id uuid := nullif(p ->> 'id', '')::uuid; v_code text := upper(trim(coalesce(p ->> 'code', ''))); v_ag uuid := nullif(p ->> 'agency_id', '')::uuid;
+  v_loc uuid := nullif(p ->> 'location_id', '')::uuid; v_eq uuid := (p ->> 'equipment_id')::uuid;
+begin
+  if not (private.is_site_admin(p_site) or private.plant_can(p_site, 'plant_report')) then raise exception 'NOT_ALLOWED'; end if;
+  if length(v_code) < 1 then raise exception 'CODE_NEEDED'; end if;
+  if not exists (select 1 from public.equipment_types where id = v_eq and (site_id is null or site_id = p_site)) then raise exception 'NOT_FOUND'; end if;
+  if v_ag is not null and not exists (select 1 from public.agencies where id = v_ag and site_id = p_site) then raise exception 'NOT_FOUND'; end if;
+  if v_loc is not null and not exists (select 1 from public.locations where id = v_loc and site_id = p_site) then raise exception 'NOT_FOUND'; end if;
+  if nullif(p ->> 'off_hire', '')::date < coalesce(nullif(p ->> 'on_hire', '')::date, (now() at time zone 'Asia/Dubai')::date) then raise exception 'BAD_RANGE'; end if;
+  if exists (select 1 from public.machines where site_id = p_site and lower(code) = lower(v_code) and id is distinct from v_id) then
+    raise exception 'NAME_TAKEN' using hint = 'Another machine has this number.'; end if;
+  if v_id is null then
+    insert into public.machines (site_id, equipment_id, code, agency_id, location_id, on_hire, off_hire)
+    values (p_site, v_eq, v_code, v_ag, v_loc, coalesce(nullif(p ->> 'on_hire', '')::date, (now() at time zone 'Asia/Dubai')::date), nullif(p ->> 'off_hire', '')::date)
+    returning id into v_id;
+  else
+    update public.machines set equipment_id = v_eq, code = v_code, agency_id = v_ag, location_id = v_loc,
+      on_hire = coalesce(nullif(p ->> 'on_hire', '')::date, on_hire), off_hire = nullif(p ->> 'off_hire', '')::date,
+      active = coalesce((p ->> 'active')::boolean, active)
+    where id = v_id and site_id = p_site;
+    if not found then raise exception 'NOT_FOUND'; end if;
+  end if;
+  perform private.log(p_site, 'machine_save', v_code);
+  return v_id;
+end $$;
+
+-- Machine rates: same people who set labour rates.
+create or replace function public.plant_rates(p_site uuid)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not (private.can(p_site, 'see_costs') or private.is_site_admin(p_site)) then raise exception 'NOT_ALLOWED'; end if;
+  return (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'equipment_id', equipment_id, 'agency_id', agency_id, 'rate', rate, 'idle_rate', idle_rate, 'from', valid_from)
+            order by agency_id nulls first, equipment_id, valid_from), '[]') from public.plant_rates where site_id = p_site);
+end $$;
+create or replace function public.save_plant_rate(p_site uuid, p jsonb)
+returns void language plpgsql security definer set search_path = '' as $$
+declare v_ag uuid := nullif(p ->> 'agency_id', '')::uuid; v_eq uuid := (p ->> 'equipment_id')::uuid; v_rate numeric := nullif(p ->> 'rate', '')::numeric;
+  v_idle numeric := nullif(p ->> 'idle_rate', '')::numeric; v_from date := nullif(p ->> 'from', '')::date;
+begin
+  if not private.can_set_rates(p_site) then raise exception 'NOT_ALLOWED'; end if;
+  if not exists (select 1 from public.equipment_types where id = v_eq and (site_id is null or site_id = p_site)) then raise exception 'NOT_FOUND'; end if;
+  if v_ag is not null and not exists (select 1 from public.agencies where id = v_ag and site_id = p_site) then raise exception 'NOT_FOUND'; end if;
+  if v_from is null then
+    v_from := case when exists (select 1 from public.plant_rates where site_id = p_site and equipment_id = v_eq and agency_id is not distinct from v_ag)
+                   then (now() at time zone 'Asia/Dubai')::date else '2000-01-01'::date end;
+  end if;
+  delete from public.plant_rates where site_id = p_site and equipment_id = v_eq and agency_id is not distinct from v_ag and valid_from = v_from;
+  if v_rate is not null then
+    if v_rate <= 0 or v_rate >= 100000 or (v_idle is not null and (v_idle < 0 or v_idle >= 100000)) then raise exception 'BAD_RATE'; end if;
+    insert into public.plant_rates (site_id, equipment_id, agency_id, rate, idle_rate, valid_from) values (p_site, v_eq, v_ag, v_rate, v_idle, v_from);
+  end if;
+  perform private.log(p_site, 'plant_rate_set', coalesce((select name from public.agencies where id = v_ag), 'all suppliers') || ' · ' ||
+    coalesce((select key from public.equipment_types where id = v_eq), '') || ' · ' || coalesce(v_rate::text, 'removed') || ' from ' || v_from);
+end $$;
+
+-- Plant figures for the dashboard (same dates and places), with the site total when costs may be seen.
+create or replace function public.plant_summary(p_site uuid, f jsonb)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare v_from date := (f ->> 'from')::date; v_to date := (f ->> 'to')::date; v_locs uuid[]; v_lang text; v_costs boolean;
+  v_today date := (now() at time zone 'Asia/Dubai')::date; v_fig jsonb; v_lab numeric; v_workers numeric;
+begin
+  if not private.is_member(p_site) then raise exception 'NOT_ON_SITE'; end if;
+  if not (private.plant_can(p_site, 'plant_view') or private.plant_can(p_site, 'plant_log') or private.can(p_site, 'loc_dashboard') or private.can(p_site, 'exec_dashboard'))
+    then raise exception 'NOT_ALLOWED'; end if;
+  if v_from is null or v_to is null or v_to < v_from or v_to - v_from > 1100 then raise exception 'BAD_RANGE'; end if;
+  select language into v_lang from public.profiles where id = (select auth.uid());
+  v_costs := private.can(p_site, 'see_costs');
+  v_locs := private.plant_locs(p_site);
+  if coalesce(jsonb_array_length(f -> 'locations'), 0) > 0 then
+    select coalesce(array_agg(x), '{}') into v_locs from unnest(v_locs) x where x in (select (jsonb_array_elements_text(f -> 'locations'))::uuid);
+  end if;
+  v_fig := private.plant_figures(p_site, v_from, v_to, v_locs, null, v_costs, v_lang);
+  select coalesce(sum(r.workers), 0) into v_workers from public.reports r
+  where r.site_id = p_site and r.report_date between v_from and v_to and r.status <> 'returned' and r.location_id = any (v_locs);
+  if v_costs then
+    select coalesce(sum(c.cost), 0) into v_lab from private.report_costs((select coalesce(array_agg(r.id), '{}') from public.reports r
+      where r.site_id = p_site and r.report_date between v_from and v_to and r.status <> 'returned' and r.location_id = any (v_locs))) c;
+  end if;
+  return v_fig || jsonb_build_object(
+    'has_machines', exists (select 1 from public.machines where site_id = p_site),
+    'missing', case when v_to >= v_today and v_from <= v_today then private.plant_missing(p_site, v_today, v_locs) else '[]'::jsonb end,
+    'site_total', jsonb_build_object('construction_workers', v_workers, 'plant_workers', v_fig -> 'totals' -> 'crew_workers',
+        'workers', v_workers + (v_fig -> 'totals' ->> 'crew_workers')::numeric,
+        'labour_cost', case when v_costs then round(v_lab, 2) end, 'plant_cost', case when v_costs then round((v_fig -> 'totals' ->> 'cost')::numeric, 2) end,
+        'total_cost', case when v_costs then round(v_lab + (v_fig -> 'totals' ->> 'cost')::numeric, 2) end));
+end $$;
+
+-- The plant manager's daily report: checked logs of one day, signed, straight to the project manager.
+create or replace function public.send_plant_report(p_site uuid, p jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare v_me public.profiles; v_date date := (p ->> 'report_date')::date; v_ids uuid[]; v_id uuid := nullif(p ->> 'id', '')::uuid; v_old public.plant_reports;
+  v_n integer; v_code text; v_s public.sites;
+begin
+  select * into v_me from public.profiles where id = (select auth.uid()) and active;
+  if v_me.id is null then raise exception 'INACTIVE'; end if;
+  if not private.plant_can(p_site, 'plant_report') then raise exception 'NOT_ALLOWED'; end if;
+  if v_date is null then raise exception 'BAD_DATE'; end if;
+  perform private.check_signature(p ->> 'signature');
+  select coalesce(array_agg(l.id), '{}') into v_ids from public.plant_logs l
+  where l.site_id = p_site and l.log_date = v_date and l.id in (select (jsonb_array_elements_text(coalesce(p -> 'log_ids', '[]')))::uuid);
+  if cardinality(v_ids) = 0 then raise exception 'NOTHING_TO_SEND' using hint = 'Pick at least one machine log.'; end if;
+  if exists (select 1 from public.plant_logs where id = any (v_ids) and status <> 'approved') then
+    raise exception 'NOT_ALL_APPROVED' using hint = 'Check every log first, or leave it out.'; end if;
+  if exists (select 1 from public.plant_reports r where r.status <> 'returned' and r.id is distinct from v_id and r.log_ids && v_ids) then
+    raise exception 'ALREADY_SENT' using hint = 'One of these logs is already in another daily report.'; end if;
+  select * into v_s from public.sites where id = p_site;
+  if v_id is not null then
+    select * into v_old from public.plant_reports where id = v_id and site_id = p_site for update;
+    if v_old.id is null then raise exception 'NOT_FOUND'; end if;
+    if v_old.author_id <> v_me.id then raise exception 'NOT_YOURS'; end if;
+    update public.plant_reports set log_ids = v_ids, notes = left(coalesce(p ->> 'notes', ''), 2000), signature = p ->> 'signature', status = 'sent',
+      sent_at = now(), review_note = '', reviewed_by = null, reviewed_name = null, reviewed_at = null where id = v_id;
+  else
+    select count(*) + 1 into v_n from public.plant_reports where site_id = p_site;
+    v_code := coalesce(nullif(v_s.report_prefix, ''), v_s.code) || '-PR-' || lpad(v_n::text, 4, '0');
+    insert into public.plant_reports (site_id, report_date, code, log_ids, notes, author_id, author_name, author_role, signature, late)
+    values (p_site, v_date, v_code, v_ids, left(coalesce(p ->> 'notes', ''), 2000), v_me.id, v_me.full_name, v_me.role, p ->> 'signature',
+            v_s.manager_due_time is not null and (now() at time zone 'Asia/Dubai') > (v_date + v_s.manager_due_time
+              + case when v_s.manager_due_time < '12:00' then interval '1 day' else interval '0' end))
+    returning id into v_id;
+  end if;
+  perform private.log(p_site, 'plant_report', coalesce(v_code, v_old.code));
+  return jsonb_build_object('id', v_id, 'code', (select code from public.plant_reports where id = v_id));
+end $$;
+
+-- Who accepts a plant report: the person its author reports to, else anyone who may send reports back.
+create or replace function private.plant_report_reviewer(p_report uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.plant_reports r left join public.site_members m on m.site_id = r.site_id and m.user_id = r.author_id
+    where r.id = p_report and r.author_id <> (select auth.uid()) and (
+      (m.reports_to is not null and m.reports_to = (select auth.uid()))
+      or (m.reports_to is null and private.can(r.site_id, 'send_back'))
+      or private.is_site_admin(r.site_id)))
+$$;
+
+create or replace function public.list_plant_reports(p_site uuid, p_from date, p_to date)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not (private.plant_can(p_site, 'plant_view') or private.plant_can(p_site, 'plant_report') or private.can(p_site, 'send_back') or private.can(p_site, 'exec_dashboard'))
+    then raise exception 'NOT_ALLOWED'; end if;
+  return (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'code', r.code, 'date', r.report_date, 'status', r.status, 'author', r.author_name, 'late', r.late,
+      'machines', cardinality(r.log_ids), 'waiting_on_me', r.status = 'sent' and private.plant_report_reviewer(r.id)) order by r.report_date desc, r.code desc), '[]')
+    from public.plant_reports r where r.site_id = p_site and r.report_date between p_from and p_to);
+end $$;
+
+create or replace function public.get_plant_report(p_id uuid)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare v public.plant_reports; v_lang text;
+begin
+  select * into v from public.plant_reports where id = p_id;
+  if v.id is null then raise exception 'NOT_FOUND'; end if;
+  if not (private.plant_can(v.site_id, 'plant_view') or private.plant_can(v.site_id, 'plant_report') or private.can(v.site_id, 'send_back')
+          or private.can(v.site_id, 'exec_dashboard') or private.plant_report_reviewer(p_id)) then raise exception 'NOT_ALLOWED'; end if;
+  select language into v_lang from public.profiles where id = (select auth.uid());
+  return jsonb_build_object(
+    'report', to_jsonb(v) - 'signature' || jsonb_build_object('signature', v.signature),
+    'figures', private.plant_figures(v.site_id, v.report_date, v.report_date, (select coalesce(array_agg(id), '{}') from public.locations where site_id = v.site_id),
+                                     v.log_ids, private.can(v.site_id, 'see_costs'), v_lang),
+    'logs', (select coalesce(jsonb_agg(jsonb_build_object('machine', m.code, 'type_key', e.key, 'type_labels', e.labels, 'location', lo.name,
+        'activity', (select private.label(a.labels, a.key, v_lang) from public.activities a where a.id = l.activity_id),
+        'hours_working', l.hours_working, 'hours_idle', l.hours_idle,
+        'idle_reason', (select private.label(i.labels, i.key, v_lang) from public.idle_reasons i where i.id = l.idle_reason_id),
+        'crew', (select coalesce(sum(c.workers), 0) from public.plant_log_crew c where c.log_id = l.id), 'author', l.author_name, 'note', l.note) order by m.code), '[]')
+      from public.plant_logs l join public.machines m on m.id = l.machine_id join public.equipment_types e on e.id = m.equipment_id
+      join public.locations lo on lo.id = l.location_id where l.id = any (v.log_ids)),
+    'can', jsonb_build_object('accept', v.status = 'sent' and private.plant_report_reviewer(p_id), 'return', v.status = 'sent' and private.plant_report_reviewer(p_id),
+                              'resend', v.status = 'returned' and v.author_id = (select auth.uid())));
+end $$;
+
+create or replace function public.review_plant_report(p_id uuid, p_action text, p_note text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare v public.plant_reports; v_me public.profiles;
+begin
+  select * into v from public.plant_reports where id = p_id for update;
+  if v.id is null then raise exception 'NOT_FOUND'; end if;
+  if v.status <> 'sent' or not private.plant_report_reviewer(p_id) then raise exception 'NOT_ALLOWED'; end if;
+  if p_action not in ('accept', 'return') then raise exception 'BAD_ACTION'; end if;
+  if p_action = 'return' and length(trim(coalesce(p_note, ''))) < 3 then raise exception 'COMMENT_NEEDED'; end if;
+  select * into v_me from public.profiles where id = (select auth.uid());
+  update public.plant_reports set status = case when p_action = 'accept' then 'accepted' else 'returned' end, reviewed_by = v_me.id,
+    reviewed_name = v_me.full_name, reviewed_at = now(), review_note = left(coalesce(trim(p_note), ''), 1000) where id = p_id;
+  return jsonb_build_object('status', case when p_action = 'accept' then 'accepted' else 'returned' end);
+end $$;
+revoke execute on function private.plant_cover(uuid), private.plant_can(uuid, text), private.plant_rate_on(uuid, uuid, uuid, date),
+  private.plant_lines(uuid, date, date, uuid[]), private.plant_figures(uuid, date, date, uuid[], uuid[], boolean, text),
+  private.plant_missing(uuid, date, uuid[]), private.plant_locs(uuid), private.plant_report_reviewer(uuid) from public, anon, authenticated;
+
 -- Grants: the app calls only these functions.
 revoke execute on all functions in schema public from public, anon;
 do $$ declare f text; begin
-  foreach f in array array['stops(uuid,date,date)','save_stop(uuid,jsonb)','delete_stop(uuid,uuid)','app_bootstrap()','site_data(uuid)','set_my_language(text)','save_report(jsonb)',
+  foreach f in array array['plant_board(uuid,date)','save_plant_log(uuid,jsonb)','check_plant_log(uuid,text,text)','plant_to_check(uuid)',
+    'save_machine(uuid,jsonb)','plant_rates(uuid)','save_plant_rate(uuid,jsonb)','plant_summary(uuid,jsonb)','send_plant_report(uuid,jsonb)',
+    'list_plant_reports(uuid,date,date)','get_plant_report(uuid)','review_plant_report(uuid,text,text)','stops(uuid,date,date)','save_stop(uuid,jsonb)','delete_stop(uuid,uuid)','app_bootstrap()','site_data(uuid)','set_my_language(text)','save_report(jsonb)',
     'same_place_reports(uuid,date,text,text,uuid)','review_report(uuid,text,text,text)','list_reports(uuid,jsonb,integer,integer)',
     'get_report(uuid)','my_last_report(uuid,uuid)','dashboard(uuid,text,jsonb)','export_data(uuid,text,jsonb)',
     'set_norm(uuid,uuid,numeric,date,text)','suggested_norms(uuid,integer)','admin_site(uuid)','admin_update_member(uuid,uuid,jsonb)',
@@ -3786,8 +4378,8 @@ create or replace function public.setup_main_admin(p_email text, p_full_name tex
 returns text language plpgsql security definer set search_path = '' as $$
 declare v_id uuid; v_email text := lower(trim(p_email));
 begin
-  if p_role not in ('chargehand', 'super_foreman', 'engineer', 'manager', 'project_manager', 'executive', 'quantity_surveyor') then
-    raise exception 'The role must be one of: chargehand, super_foreman, engineer, manager, project_manager, executive, quantity_surveyor'; end if;
+  if p_role not in ('chargehand', 'super_foreman', 'engineer', 'manager', 'project_manager', 'executive', 'quantity_surveyor', 'plant_manager', 'plant_supervisor') then
+    raise exception 'The role must be one of: chargehand, super_foreman, engineer, manager, project_manager, executive, quantity_surveyor, plant_manager, plant_supervisor'; end if;
   select id into v_id from auth.users where lower(email) = v_email;
   if v_id is null then
     if p_password is null or length(p_password) < 8 then
@@ -3860,6 +4452,21 @@ insert into public.activities (key, labels, unit, main_trade_key, reference_rate
  ('duct',        '{"en":"Duct installation","hi":"डक्ट लगाना","ur":"ڈکٹ لگانا","ar":"تركيب مجاري الهواء"}', 'm²', 'duct_hvac', 1.5, 13)
 on conflict do nothing;
 
+-- build 3.7
+-- Plant trades: operators, riggers, flagmen and signalmen belong to the plant team.
+insert into public.trades (key, labels, sort_order, plant) values
+ ('rigger',    '{"en":"Rigger","hi":"रिगर","ur":"رگر","ar":"مربّط أحمال"}', 13, true),
+ ('flagman',   '{"en":"Flagman / banksman","hi":"फ्लैगमैन","ur":"فلیگ مین","ar":"عامل إشارة بالعلم"}', 14, true),
+ ('signalman', '{"en":"Signalman","hi":"सिग्नलमैन","ur":"سگنل مین","ar":"مُرشد الرافعة"}', 15, true)
+on conflict do nothing;
+do $$ begin
+  if not exists (select 1 from private.applied_changes where key = 'b37_plant_trades') then
+    update public.trades set plant = true where site_id is null and key in ('operator', 'rigger', 'flagman', 'signalman');
+    update public.trades set labels = '{"en":"Operator","hi":"ऑपरेटर","ur":"آپریٹر","ar":"مشغّل"}' where site_id is null and key = 'operator';
+    insert into private.applied_changes (key) values ('b37_plant_trades');
+  end if;
+end $$;
+
 insert into public.equipment_types (key, labels, sort_order) values
  ('tower_crane',   '{"en":"Tower crane","hi":"टावर क्रेन","ur":"ٹاور کرین","ar":"رافعة برجية"}', 1),
  ('mobile_crane',  '{"en":"Mobile crane","hi":"मोबाइल क्रेन","ur":"موبائل کرین","ar":"رافعة متحركة"}', 2),
@@ -3884,7 +4491,7 @@ select check_name, case when ok then 'ok' else 'MISSING' end as result from (val
        'report_idle','report_equipment','equipment_types','location_floors','activity_plans'))),
   ('no direct writes for the app', not exists (select 1 from information_schema.role_table_grants where grantee in ('authenticated','anon')
      and table_schema = 'public' and privilege_type in ('INSERT','UPDATE','DELETE'))),
-  ('ticks for every site', (select count(*) from public.role_permissions) = (select count(*) from public.sites) * 7 * (select count(*) from public.permission_keys)),
+  ('ticks for every site', (select count(*) from public.role_permissions) = (select count(*) from public.sites) * 9 * (select count(*) from public.permission_keys)),
   ('Al Hamra Waterfront locations', (select count(*) from public.locations l join public.sites s on s.id = l.site_id where s.code = 'WF') >= 6),
   ('trades, activities, idle reasons', (select count(*) from public.trades) >= 12 and (select count(*) from public.activities) >= 13 and (select count(*) from public.idle_reasons) >= 8),
   ('equipment list', (select count(*) from public.equipment_types) >= 8),

@@ -368,6 +368,7 @@ function paintEntryTargets(){
 
 /* ------------------------------------------------------ dashboard extras */
 async function loadDashExtras(r, filt, mode){
+  dashPlant(filt);
   const tg = $('#dTargets');
   if(tg){
     let rows = [];
@@ -396,10 +397,17 @@ async function loadDashExtras(r, filt, mode){
       '<div class="kpis"><div class="kpi"><span>' + esc(t('cost_total')) + '</span><b class="num">' + num(c.total) + '</b><small>' + esc(t('currency')) + '</small></div>' +
       '<div class="kpi"><span>' + esc(t('cost_per_mh')) + '</span><b class="num">' + num(c.per_mh, 2) + '</b><small>' + esc(t('currency')) + '</small></div></div>' +
       (+c.missing_rates ? '<p class="hint">⚠️ ' + esc(t('missing_rates', { n: c.missing_rates })) + '</p>' : '') +
-      ((c.by_activity || []).length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('actual')) + '</th><th class="n">' + esc(t('cost_total')) + '</th><th class="n">' + esc(t('cost_per_unit')) + '</th></tr></thead><tbody>' +
-        c.by_activity.map((a) => '<tr><td>' + esc(a.label) + '</td><td class="n num">' + num(a.quantity, 1) + ' ' + esc(a.unit) + '</td><td class="n num">' + num(a.cost) + '</td><td class="n num"><b>' + (a.per_unit == null ? '–' : num(a.per_unit, 2)) + '</b> / ' + esc(a.unit) + '</td></tr>').join('') +
-        (+c.unbooked > 0.5 ? '<tr id="dUnbooked"><td><i>' + esc(t('cost_unbooked')) + '</i></td><td class="n num">' + num(c.unbooked_mh, 1) + ' ' + esc(t('manhrs')) + '</td><td class="n num">' + num(c.unbooked) + '</td><td></td></tr>' : '') +
-        '<tr><td><b>' + esc(t('total')) + '</b></td><td></td><td class="n num"><b>' + num(c.total) + '</b></td><td></td></tr></tbody></table></div>' : '') +
+      ((c.by_activity || []).length ? (() => { const pl = c.plant || {}, hasPlant = +pl.cost > 0;
+        // build 3.7: with a plant team, each activity shows its labour cost, its plant cost, and the cost per unit split in two
+        return '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('actual')) + '</th><th class="n">' + esc(hasPlant ? t('labour_cost') : t('cost_total')) + '</th>' + (hasPlant ? '<th class="n">' + esc(t('plant_cost')) + '</th>' : '') + '<th class="n">' + esc(t('cost_per_unit')) + '</th></tr></thead><tbody>' +
+        c.by_activity.map((a) => '<tr><td>' + esc(a.label) + '</td><td class="n num">' + num(a.quantity, 1) + ' ' + esc(a.unit) + '</td><td class="n num">' + num(a.cost) + '</td>' + (hasPlant ? '<td class="n num">' + num(a.plant_cost) + '</td>' : '') +
+          '<td class="n num"><b>' + ((hasPlant ? a.total_per_unit : a.per_unit) == null ? '–' : num(hasPlant ? a.total_per_unit : a.per_unit, 2)) + '</b> / ' + esc(a.unit) +
+          (hasPlant && a.total_per_unit != null ? '<br><small class="mute">' + esc(t('per_unit_split', { l: num(a.per_unit || 0, 2), p: num(a.plant_per_unit || 0, 2) })) + '</small>' : '') + '</td></tr>').join('') +
+        (+c.unbooked > 0.5 ? '<tr id="dUnbooked"><td><i>' + esc(t('cost_unbooked')) + '</i></td><td class="n num">' + num(c.unbooked_mh, 1) + ' ' + esc(t('manhrs')) + '</td><td class="n num">' + num(c.unbooked) + '</td>' + (hasPlant ? '<td class="n num">' + num(pl.unbooked) + '</td>' : '') + '<td></td></tr>' : '') +
+        (hasPlant ? '<tr><td><i>' + esc(t('plant_idle_loss')) + '</i></td><td></td><td></td><td class="n num">' + num(pl.idle_loss) + '</td><td></td></tr>' : '') +
+        '<tr><td><b>' + esc(t('total')) + '</b></td><td></td><td class="n num"><b>' + num(c.total) + '</b></td>' + (hasPlant ? '<td class="n num"><b>' + num(pl.cost) + '</b></td>' : '') + '<td></td></tr>' +
+        (hasPlant ? '<tr><td><b>' + esc(t('site_total')) + '</b></td><td></td><td class="n num" colspan="2"><b>' + num(c.site_total) + '</b> ' + esc(t('currency')) + '</td><td></td></tr>' : '') +
+        '</tbody></table></div>'; })() : '') +
       (c.ot_factor != null ? '<p class="hint">' + esc(t('cost_ot_note', { n: num(c.ot_factor, 2) })) + '</p>' : '') +
       ((c.by_contractor || []).length ? '<h3 style="margin:10px 0 6px;font-size:15px">' + esc(t('agencies')) + '</h3><p>' + c.by_contractor.map((x) => esc(x.name) + (x.kind ? ' <span class="mute">(' + esc(t('kind_' + x.kind)) + ')</span>' : '') + ' <b class="num">' + num(x.cost) + '</b>').join(' · ') + '</p>' + kindTotalsHtml(c.by_contractor, 'cost', 0) : '');
   }
@@ -510,8 +518,8 @@ async function homeExtras(){
 }
 
 /* ------------------------------------------------------------- help page */
-const HELP_ROLES = ['chargehand', 'super_foreman', 'engineer', 'manager', 'project_manager', 'executive', 'quantity_surveyor'];
-const HELP_STEPS = { chargehand: 5, super_foreman: 6, engineer: 6, manager: 6, project_manager: 5, executive: 5, quantity_surveyor: 5 };
+const HELP_ROLES = ['chargehand', 'super_foreman', 'engineer', 'manager', 'project_manager', 'executive', 'quantity_surveyor', 'plant_manager', 'plant_supervisor'];
+const HELP_STEPS = { chargehand: 5, super_foreman: 6, engineer: 6, manager: 6, project_manager: 5, executive: 5, quantity_surveyor: 5, plant_manager: 6, plant_supervisor: 5 };
 let helpRole = null;
 function renderHelp(){
   const r = helpRole || (HELP_ROLES.includes(state.me.role) ? state.me.role : 'super_foreman');
@@ -851,4 +859,271 @@ function stopForm(d){
         }catch(x){ err.textContent = errText(x); ok.disabled = false; }
       });
     }, { sticky: true });
+}
+
+/* ------------------------------------------------ build 3.7: the plant team
+   The plant supervisor logs every machine each day (hours working and the activity served, hours standing and
+   why, and its crew). The plant manager checks the logs and sends the plant manager's daily report to the project
+   manager. A construction manager covers when no plant manager is on site. */
+function plantNav(){ return !!site() && (can('plant_log') || state.me.role === 'plant_manager'); }
+function canPlant(){ return !!site() && (plantNav() || can('plant_view') || can('plant_check') || can('plant_report') || isAdmin()); }
+const plantState = { tab: 'today', date: '' };
+const PLANT_ST = { sent: '⏳', approved: '✅', returned: '↩️' };
+const plantStatus = (s) => '<span class="badge ' + (s === 'approved' ? 'b-good' : s === 'returned' ? 'b-bad' : 'b-warn') + '">' + (PLANT_ST[s] || '') + ' ' + esc(t('pl_st_' + s)) + '</span>';
+const eqName = (labels, key) => L(labels, key);
+async function renderPlant(){
+  if(!canPlant()){ go('home'); return; }
+  const st = plantState; if(!st.date) st.date = todayStr();
+  $('#view').innerHTML = '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px"><h1 style="font-size:20px">🏗️ ' + esc(t('plant_screen')) + helpBtn('h_plant') + '</h1>' +
+      '<input type="date" id="plDate" value="' + esc(st.date) + '" max="' + todayStr() + '" style="max-width:180px" aria-label="' + esc(t('date')) + '"></div>' +
+    '<div class="seg" id="plTabs" role="group" style="margin-bottom:10px"></div><div id="plBody">' + skeleton() + '</div>';
+  $('#plDate').addEventListener('change', (e) => { st.date = e.target.value || todayStr(); renderPlant(); });
+  let b; try{ b = await rpc('plant_board', { p_site: state.siteId, p_date: st.date }); }
+  catch(e){ $('#plBody').innerHTML = '<div class="card empty">' + esc(errText(e)) + '</div>'; return; }
+  if(state.view !== 'plant') return;
+  const c = b.can || {};
+  const tabs = [['today', '🏗️ ' + t('pl_tab_today')]];
+  if(c.check) tabs.push(['check', '✓ ' + t('pl_tab_check') + (+b.pending ? ' (' + b.pending + ')' : '')]);
+  tabs.push(['reports', '📄 ' + t('pl_tab_reports')]);
+  if(c.machines) tabs.push(['machines', '🚜 ' + t('pl_tab_machines')]);
+  if(c.rates) tabs.push(['rates', '💰 ' + t('pl_tab_rates')]);
+  if(!tabs.some(([k]) => k === st.tab)) st.tab = 'today';
+  $('#plTabs').innerHTML = tabs.map(([k, n]) => '<button type="button" data-t="' + k + '" aria-pressed="' + (st.tab === k) + '">' + esc(n) + '</button>').join('');
+  $('#plTabs').addEventListener('click', (e) => { const x = e.target.closest('[data-t]'); if(!x) return; st.tab = x.dataset.t; renderPlant(); });
+  const body = $('#plBody');
+  if(st.tab === 'today') return plantToday(body, b);
+  if(st.tab === 'check') return plantCheck(body, b);
+  if(st.tab === 'reports') return plantReports(body, b);
+  if(st.tab === 'machines') return plantMachines(body, b);
+  if(st.tab === 'rates') return plantRatesCard(body);
+}
+function plantToday(body, b){
+  const c = b.can || {};
+  const locName = (id) => ((state.data.locations || []).find((l) => l.id === id) || {}).name || '';
+  const actName = (id) => { const a = (state.data.activities || []).find((x) => x.id === id); return a ? L(a.labels, a.key) : ''; };
+  body.innerHTML = (b.plant_team ? '' : '<div class="banner">ℹ️ ' + esc(t('pl_team_off')) + '</div>') +
+    ((b.missing || []).length ? '<div class="banner" style="border-color:var(--rose)">⚠️ <b>' + esc(t('pl_missing_n', { n: b.missing.length })) + '</b> ' + b.missing.map((m) => esc(m.code)).join(', ') + '</div>' : '') +
+    (b.machines.length ? b.machines.map((m) => '<div class="card plcard"><div class="row" style="justify-content:space-between;align-items:flex-start">' +
+        '<div><h2 style="margin:0">' + picSpan('equipment', m.type_key) + ' <span class="num">' + esc(m.code) + '</span> <small class="mute">' + esc(eqName(m.type_labels, m.type_key)) + '</small></h2>' +
+        '<p class="mute" style="margin:2px 0 0">' + esc(m.supplier || t('pl_own_plant')) + (m.location_id ? ' · ' + esc(locName(m.location_id)) : '') + (m.stopped ? ' · <span class="badge b-none">⛔ ' + esc(t('stopped_days')) + '</span>' : '') + '</p></div>' +
+        (c.log || c.check ? '<button class="btn s p" data-log="' + m.id + '">' + esc(m.logs.length ? t('pl_add_shift') : t('pl_log')) + '</button>' : '') + '</div>' +
+        (m.logs.length ? m.logs.map((l) => '<div class="hrow tap" data-edit="' + m.id + '|' + l.id + '"><span>' + (l.shift === 'night' ? '🌙' : '☀️') + ' <b class="num">' + num(l.hours_working, 1) + '</b> ' + esc(t('pl_h_working')) +
+            (l.activity_id ? ' (' + esc(actName(l.activity_id)) + ')' : '') + ' · <b class="num">' + num(l.hours_idle, 1) + '</b> ' + esc(t('pl_h_idle')) + ' · 👷 <span class="num">' + num(l.crew.reduce((n, x) => n + x.workers, 0)) + '</span></span> ' +
+            plantStatus(l.status) + (l.used_in ? ' <span class="badge b-none">' + esc(l.used_in) + '</span>' : '') + (l.return_note ? '<br><span class="err">↩️ ' + esc(l.return_note) + '</span>' : '') + '</div>').join('')
+          : '<p class="mute" style="margin:6px 0 0">' + esc(m.stopped ? t('pl_stopped_note') : t('pl_no_log')) + '</p>') + '</div>').join('')
+      : '<div class="card empty">' + esc(t('pl_no_machines')) + '</div>');
+  body.onclick = (e) => {
+    const lg = e.target.closest('[data-log]'); if(lg) return plantLogForm(b, b.machines.find((m) => m.id === lg.dataset.log), null);
+    const ed = e.target.closest('[data-edit]'); if(ed){ const [mid, lid] = ed.dataset.edit.split('|'); const m = b.machines.find((x) => x.id === mid); return plantLogForm(b, m, m.logs.find((x) => x.id === lid)); }
+  };
+}
+// One machine's log: shift, place, hours working and the activity served, hours standing and why, and the crew.
+function plantLogForm(b, m, log){
+  const d = state.data, crew = log ? log.crew.map((x) => Object.assign({}, x)) : [];
+  const shift = log ? log.shift : (m.logs.some((l) => l.shift === 'day') ? 'night' : 'day');
+  const opt = (arr, sel, lab, none) => (none ? '<option value="">' + esc(none) + '</option>' : '') + arr.map((x) => '<option value="' + x.id + '"' + (x.id === sel ? ' selected' : '') + '>' + esc(lab(x)) + '</option>').join('');
+  const { box, close } = openModal(modalHead(picSpan('equipment', m.type_key) + ' <span class="num">' + esc(m.code) + '</span> · ' + esc(fmtDate(b.date))) +
+    (m.stopped ? '<div class="banner">⛔ ' + esc(t('pl_stopped_note')) + '</div>' : '') +
+    (log && log.return_note ? '<div class="banner" style="border-color:var(--rose)">↩️ ' + esc(log.return_note) + '</div>' : '') +
+    '<div class="row"><div class="grow"><label class="f">' + esc(t('shift')) + '</label><div class="seg" id="plShift" role="group"><button type="button" data-v="day" aria-pressed="' + (shift === 'day') + '">☀️ ' + esc(t('day')) + '</button><button type="button" data-v="night" aria-pressed="' + (shift === 'night') + '">🌙 ' + esc(t('night')) + '</button></div></div>' +
+      '<div class="grow"><label class="f" for="plLoc">' + esc(t('location')) + '</label><select id="plLoc">' + opt(d.locations || [], log ? log.location_id : m.location_id, (x) => x.name, t('choose')) + '</select></div></div>' +
+    '<div class="row" style="margin-top:8px"><div class="grow"><label class="f" for="plW">' + esc(t('pl_hours_working')) + helpBtn('h_pl_working') + '</label><input id="plW" type="number" inputmode="decimal" min="0" max="24" step="0.5" value="' + esc(log ? log.hours_working : '') + '"></div>' +
+      '<div class="grow"><label class="f" for="plAct">' + esc(t('pl_activity')) + helpBtn('h_pl_activity') + '</label><select id="plAct">' + opt(d.activities || [], log && log.activity_id, (x) => L(x.labels, x.key), t('choose')) + '</select></div></div>' +
+    '<div class="row" style="margin-top:8px"><div class="grow"><label class="f" for="plI">' + esc(t('pl_hours_idle')) + helpBtn('h_pl_idle') + '</label><input id="plI" type="number" inputmode="decimal" min="0" max="24" step="0.5" value="' + esc(log ? log.hours_idle : '') + '"></div>' +
+      '<div class="grow"><label class="f" for="plWhy">' + esc(t('idle_cause')) + '</label><select id="plWhy">' + opt(d.idle_reasons || [], log && log.idle_reason_id, (x) => L(x.labels, x.key), t('choose')) + '</select></div></div>' +
+    '<h3 style="margin:14px 0 4px;font-size:15px">👷 ' + esc(t('pl_crew')) + helpBtn('h_pl_crew') + '</h3><div id="plCrew"></div>' +
+    '<div class="addtrade"><select id="plAddCrew" aria-label="' + esc(t('add_trade')) + '"></select></div>' +
+    '<label class="f" for="plNote" style="margin-top:10px">' + esc(t('ru_notes')) + ' (' + esc(t('optional')) + ')</label><textarea id="plNote" maxlength="500">' + esc(log ? log.note : '') + '</textarea>' +
+    '<p class="err" id="plErr" role="alert"></p><button class="btn p block" id="plSave">' + esc(t('save')) + '</button>', null, { sticky: true, noFocus: true });
+  const pts = b.plant_trades || [];
+  const drawCrew = () => {
+    $('#plCrew', box).innerHTML = crew.length ? crew.map((x, i) => { const tr = pts.find((p) => p.id === x.trade_id) || {};
+      return '<div class="tr on"><span class="tn">' + picSpan('trade', tr.key) + esc(L(tr.labels, tr.key)) + '</span><span class="row" style="gap:6px;flex-wrap:nowrap">' +
+        '<input data-ci="' + i + '" data-k="workers" inputmode="numeric" style="width:64px" value="' + esc(x.workers) + '" aria-label="' + esc(t('workers')) + '" placeholder="' + esc(t('workers')) + '">' +
+        '<input data-ci="' + i + '" data-k="hours" inputmode="decimal" style="width:64px" value="' + esc(x.hours) + '" aria-label="' + esc(t('hours')) + '" placeholder="' + esc(t('hours')) + '"></span>' +
+        '<button type="button" class="trx" data-rc="' + i + '" aria-label="' + esc(t('remove')) + '">×</button></div>'; }).join('') : '<p class="mute" style="margin:4px 0">' + esc(t('pl_no_crew')) + '</p>';
+    const rest = pts.filter((p) => !crew.some((x) => x.trade_id === p.id));
+    $('#plAddCrew', box).innerHTML = '<option value="">+ ' + esc(t('pl_add_crew')) + '</option>' + rest.map((p) => '<option value="' + p.id + '">' + esc(L(p.labels, p.key)) + '</option>').join('');
+    $('#plAddCrew', box).parentNode.hidden = !rest.length;
+  };
+  drawCrew();
+  let sh = shift;
+  $('#plShift', box).addEventListener('click', (e) => { const x = e.target.closest('[data-v]'); if(!x) return; sh = x.dataset.v; $$('#plShift button', box).forEach((y) => y.setAttribute('aria-pressed', y === x)); });
+  $('#plAddCrew', box).addEventListener('change', (e) => { if(!e.target.value) return; const w = +$('#plW', box).value || 0, i = +$('#plI', box).value || 0;
+    crew.push({ trade_id: e.target.value, workers: 1, hours: (w + i) || siteSettings().default_hours || 8 }); drawCrew(); });
+  $('#plCrew', box).addEventListener('input', (e) => { const x = e.target.closest('[data-ci]'); if(x) crew[+x.dataset.ci][x.dataset.k] = x.value; });
+  $('#plCrew', box).addEventListener('click', (e) => { const x = e.target.closest('[data-rc]'); if(x){ crew.splice(+x.dataset.rc, 1); drawCrew(); } });
+  $('#plSave', box).addEventListener('click', async () => {
+    const p = { id: log ? log.id : null, machine_id: m.id, log_date: b.date, shift: sh, location_id: $('#plLoc', box).value || null,
+      hours_working: $('#plW', box).value, activity_id: $('#plAct', box).value || null, hours_idle: $('#plI', box).value, idle_reason_id: $('#plWhy', box).value || null,
+      note: $('#plNote', box).value.trim(), crew: crew.map((x) => ({ trade_id: x.trade_id, workers: +x.workers, hours: +x.hours })) };
+    $('#plSave', box).disabled = true; $('#plErr', box).textContent = '';
+    try{ const r = await rpc('save_plant_log', { p_site: state.siteId, p }); close(); toast(r.status === 'approved' ? t('pl_saved_checked') : t('pl_saved')); renderPlant(); }
+    catch(e){ $('#plErr', box).textContent = errText(e); $('#plSave', box).disabled = false; }
+  });
+}
+async function plantCheck(body){
+  let list; try{ list = await rpc('plant_to_check', { p_site: state.siteId }); }catch(e){ body.innerHTML = '<div class="card empty">' + esc(errText(e)) + '</div>'; return; }
+  body.innerHTML = '<p class="hint" style="margin-top:0">' + esc(t('h_pl_check')) + '</p>' + (list.length ? list.map((x) => '<div class="card plcard"><div class="row" style="justify-content:space-between;align-items:center">' +
+      '<div><b class="num">' + esc(x.machine) + '</b> ' + esc(eqName(x.type_labels, x.type_key)) + ' <span class="mute num">' + esc(fmtDate(x.date)) + ' ' + (x.shift === 'night' ? '🌙' : '☀️') + '</span><br>' +
+      '<span class="num">' + num(x.hours_working, 1) + '</span> ' + esc(t('pl_h_working')) + ' · <span class="num">' + num(x.hours_idle, 1) + '</span> ' + esc(t('pl_h_idle')) + ' · 👷 ' + num(x.crew) + ' · ' + esc(x.author) + (x.late ? ' <span class="badge b-warn">' + esc(t('late')) + '</span>' : '') + '</div>' +
+      '<div class="row" style="gap:6px"><button class="btn s p" data-ok="' + x.id + '">✓ ' + esc(t('approve')) + '</button><button class="btn s d" data-ret="' + x.id + '">↩ ' + esc(t('return')) + '</button></div></div></div>').join('')
+    : '<div class="card empty">' + esc(t('pl_nothing_to_check')) + '</div>');
+  body.onclick = async (e) => {
+    const ok = e.target.closest('[data-ok]'), rt = e.target.closest('[data-ret]');
+    if(ok){ try{ await rpc('check_plant_log', { p_id: ok.dataset.ok, p_action: 'approve', p_note: '' }); toast(t('pl_checked')); renderPlant(); }catch(x){ toast(errText(x)); } }
+    if(rt) askNote(t('return'), t('pl_return_why'), async (note) => { await rpc('check_plant_log', { p_id: rt.dataset.ret, p_action: 'return', p_note: note }); toast(t('pl_returned')); renderPlant(); });
+  };
+}
+function askNote(title, label, onOk){
+  openModal(modalHead(esc(title)) + '<label class="f" for="anText">' + esc(label) + '</label><textarea id="anText" maxlength="500"></textarea><p class="err" id="anErr" role="alert"></p><button class="btn p block" id="anOk">' + esc(title) + '</button>',
+    (box, close) => $('#anOk', box).addEventListener('click', async () => { try{ await onOk($('#anText', box).value.trim()); close(); }catch(e){ $('#anErr', box).textContent = errText(e); } }));
+}
+async function plantReports(body, b){
+  const c = b.can || {}, today = todayStr();
+  let list; try{ list = await rpc('list_plant_reports', { p_site: state.siteId, p_from: addDays(today, -30), p_to: today }); }catch(e){ list = []; }
+  body.innerHTML = (c.report ? '<button class="btn p block" id="plNewRep" style="margin-bottom:10px">+ ' + esc(t('pl_new_report')) + '</button>' : '') +
+    '<p class="hint" style="margin-top:0">' + esc(t('h_pl_report')) + '</p>' +
+    (list.length ? '<div class="sheet cards"><table class="reg"><thead><tr><th>' + esc(t('report_no')) + '</th><th>' + esc(t('date')) + '</th><th class="n">' + esc(t('pl_machines')) + '</th><th>' + esc(t('status')) + '</th><th>' + esc(t('by')) + '</th></tr></thead><tbody>' +
+      list.map((x) => '<tr class="tap" data-pr="' + x.id + '" tabindex="0"><td class="num"><b>' + esc(x.code || '') + '</b></td><td class="num">' + esc(fmtDate(x.date)) + '</td><td class="n num">' + num(x.machines) + '</td><td>' + esc(t('pr_st_' + x.status)) +
+        (x.late ? ' <span class="badge b-warn">' + esc(t('late')) + '</span>' : '') + (x.waiting_on_me ? ' <span class="badge b-bad">⏳ ' + esc(t('waiting_on_me')) + '</span>' : '') + '</td><td>' + esc(x.author) + '</td></tr>').join('') + '</tbody></table></div>'
+      : '<div class="card empty">' + esc(t('pl_no_reports')) + '</div>');
+  const nb = $('#plNewRep'); if(nb) nb.addEventListener('click', () => newPlantReport(b, null));
+  body.onclick = (e) => { const r = e.target.closest('[data-pr]'); if(r) openPlantReport(r.dataset.pr); };
+}
+function newPlantReport(b, prev){
+  const logs = []; b.machines.forEach((m) => m.logs.forEach((l) => logs.push(Object.assign({ code: m.code, type_key: m.type_key, type_labels: m.type_labels }, l))));
+  const free = (l) => l.status === 'approved' && (!l.used_in || (prev && l.used_in === prev.code));
+  const { box, close } = openModal(modalHead('📄 ' + esc(t('pl_new_report')) + ' · ' + esc(fmtDate(b.date))) + '<p class="hint" style="margin-top:0">' + esc(t('h_pl_new_report')) + '</p>' +
+    (logs.length ? logs.map((l) => '<label class="chk ru-pick' + (free(l) ? '' : ' off') + '"><input type="checkbox" data-id="' + l.id + '"' + (free(l) ? ' checked' : ' disabled') + '> <span><b class="num">' + esc(l.code) + '</b> ' + esc(eqName(l.type_labels, l.type_key)) +
+        ' · <span class="num">' + num(l.hours_working, 1) + '</span> / <span class="num">' + num(l.hours_idle, 1) + '</span> h</span> ' + plantStatus(l.status) + (l.used_in && !free(l) ? ' <span class="badge b-none">' + esc(t('ru_used_in', { code: l.used_in })) + '</span>' : '') + '</label>').join('')
+      : '<p class="mute">' + esc(t('pl_no_logs_day')) + '</p>') +
+    '<label class="f" for="prNotes" style="margin-top:10px">' + esc(t('ru_notes')) + ' (' + esc(t('optional')) + ')</label><textarea id="prNotes" maxlength="2000"></textarea>' +
+    '<label class="f" style="margin-top:12px">' + esc(t('sign_here')) + ' *</label><canvas class="sigpad" id="prPad"></canvas><button class="btn s" id="prClear" type="button" style="margin-top:6px">' + esc(t('clear')) + '</button>' +
+    '<p class="err" id="prErr" role="alert"></p><button class="btn p block" id="prSend" disabled>✍️ ' + esc(t('sign_and_send')) + '</button>', null, { sticky: true, noFocus: true });
+  const pad = sigPad($('#prPad', box), () => upd());
+  const upd = () => { $('#prSend', box).disabled = !pad.drawn() || !$$('input[data-id]:checked', box).length; };
+  box.addEventListener('change', upd); $('#prClear', box).addEventListener('click', () => { pad.clear(); upd(); });
+  $('#prSend', box).addEventListener('click', async () => {
+    $('#prSend', box).disabled = true; $('#prErr', box).textContent = '';
+    try{ const r = await rpc('send_plant_report', { p_site: state.siteId, p: { id: prev ? prev.id : null, report_date: b.date, notes: $('#prNotes', box).value.trim(), signature: pad.data(),
+        log_ids: $$('input[data-id]:checked', box).map((i) => i.dataset.id) } });
+      close(); toast(t('sent_code', { code: r.code })); renderPlant(); }
+    catch(e){ $('#prErr', box).textContent = errText(e); upd(); }
+  });
+}
+async function openPlantReport(id){
+  const m = openModal('<p class="empty">' + esc(t('loading')) + '</p>', null, { noFocus: true });
+  m.box.parentNode.classList.add('wide');
+  let d; try{ d = await rpc('get_plant_report', { p_id: id }); }catch(e){ m.box.innerHTML = modalHead('') + '<p class="err">' + esc(errText(e)) + '</p>'; return; }
+  const r = d.report, f = d.figures || {}, k = f.totals || {}, c = d.can || {};
+  m.box.innerHTML = printHead(t('pl_report') + ' ' + (r.code || ''), esc(fmtDate(r.report_date)), t('date')) +
+    modalHead('<span class="num" style="color:var(--red)">' + esc(r.code || '') + '</span> ' + esc(t('pl_report'))) +
+    '<p style="margin:-4px 0 6px">' + esc(fmtDate(r.report_date)) + ' · ' + esc(t('pr_st_' + r.status)) + (r.late ? ' <span class="badge b-warn">' + esc(t('late')) + '</span>' : '') + '</p>' +
+    '<p class="mute">' + esc(t('prepared_by')) + ': <b>' + esc(r.author_name) + '</b> (' + esc(roleName(r.author_role)) + ')</p>' +
+    (r.review_note ? '<div class="banner">💬 ' + esc(r.reviewed_name || '') + ': ' + esc(r.review_note) + '</div>' : '') +
+    plantKpis(k) +
+    '<div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('pl_machine')) + '</th><th>' + esc(t('location')) + '</th><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('pl_h_working')) + '</th><th class="n">' + esc(t('pl_h_idle')) + '</th><th>' + esc(t('idle_cause')) + '</th><th class="n">👷</th></tr></thead><tbody>' +
+      d.logs.map((l) => '<tr><td><b class="num">' + esc(l.machine) + '</b> <span class="mute">' + esc(eqName(l.type_labels, l.type_key)) + '</span></td><td>' + esc(l.location) + '</td><td>' + esc(l.activity || '–') + '</td><td class="n num">' + num(l.hours_working, 1) + '</td><td class="n num">' + num(l.hours_idle, 1) + '</td><td>' + esc(l.idle_reason || '') + '</td><td class="n num">' + num(l.crew) + '</td></tr>').join('') + '</tbody></table></div>' +
+    (r.notes ? '<div class="card"><h2>📝 ' + esc(t('ru_notes')) + '</h2><p style="white-space:pre-wrap;margin:0">' + esc(r.notes) + '</p></div>' : '') +
+    '<div class="card signoffs"><h2>' + esc(t('signoffs')) + '</h2><p>' + esc(r.author_name) + '</p>' + (/^data:image\/png;base64,/.test(r.signature || '') ? '<img src="' + r.signature + '" alt="' + esc(t('signature_of', { n: r.author_name })) + '">' : '') + '</div>' +
+    '<div class="row noprint" style="margin-bottom:8px">' + (c.accept ? '<button class="btn p grow" data-act="accept">✓ ' + esc(t('accept')) + '</button>' : '') +
+      (c.return ? '<button class="btn d grow" data-act="return">↩ ' + esc(t('return')) + '</button>' : '') + '<button class="btn grow" data-act="print">🖨 ' + esc(t('print_pdf')) + '</button></div>';
+  m.box.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-act]'); if(!b) return;
+    if(b.dataset.act === 'print') return printModal();
+    if(b.dataset.act === 'accept'){ try{ await rpc('review_plant_report', { p_id: id, p_action: 'accept', p_note: '' }); m.close(); toast(t('pl_accepted')); if(state.view === 'plant') renderPlant(); }catch(x){ toast(errText(x)); } }
+    if(b.dataset.act === 'return') askNote(t('return'), t('pl_return_why'), async (note) => { await rpc('review_plant_report', { p_id: id, p_action: 'return', p_note: note }); m.close(); toast(t('pl_returned')); if(state.view === 'plant') renderPlant(); });
+  });
+}
+function plantKpis(k){
+  return '<div class="kpis"><div class="kpi"><span>' + esc(t('pl_h_working')) + '</span><b class="num">' + num(k.work_h, 1) + '</b><small>' + esc(t('pl_machines_n', { n: num(k.machines) })) + '</small></div>' +
+    '<div class="kpi"><span>' + esc(t('pl_h_idle')) + '</span><b class="num">' + num(k.idle_h, 1) + '</b></div>' +
+    '<div class="kpi"><span>' + esc(t('pl_crew')) + '</span><b class="num">' + num(k.crew_workers) + '</b><small><span class="num">' + num(k.crew_mh, 1) + '</span> ' + esc(t('manhrs')) + '</small></div>' +
+    (k.cost != null ? '<div class="kpi"><span>' + esc(t('plant_cost')) + '</span><b class="num">' + num(k.cost) + '</b><small>' + esc(t('currency')) + '</small></div>' +
+      '<div class="kpi"><span>' + esc(t('plant_idle_loss')) + '</span><b class="num">' + num(k.idle_loss) + '</b><small>' + esc(t('currency')) + '</small></div>' : '') + '</div>' +
+    (+k.missing_rates ? '<p class="hint">⚠️ ' + esc(t('pl_missing_rates', { n: k.missing_rates })) + '</p>' : '');
+}
+function plantMachines(body, b){
+  const d = state.data, eq = d.equipment || [], ags = d.agencies || [], locs = d.locations || [];
+  const nm = (arr, id, f) => { const x = arr.find((y) => y.id === id); return x ? f(x) : ''; };
+  body.innerHTML = '<button class="btn p block" id="mcNew" style="margin-bottom:10px">+ ' + esc(t('pl_add_machine')) + '</button><p class="hint" style="margin-top:0">' + esc(t('h_pl_machines')) + '</p>' +
+    (b.all_machines.length ? '<div class="sheet cards"><table class="reg"><thead><tr><th>' + esc(t('pl_machine')) + '</th><th>' + esc(t('pl_type')) + '</th><th>' + esc(t('pl_supplier')) + '</th><th>' + esc(t('location')) + '</th><th>' + esc(t('pl_on_hire')) + '</th></tr></thead><tbody>' +
+      b.all_machines.map((m) => '<tr class="tap" data-mc="' + m.id + '" tabindex="0"' + (m.active ? '' : ' style="opacity:.55"') + '><td class="num"><b>' + esc(m.code) + '</b></td><td>' + esc(nm(eq, m.equipment_id, (x) => L(x.labels, x.key))) + '</td><td>' + esc(nm(ags, m.agency_id, (x) => x.name) || t('pl_own_plant')) + '</td><td>' + esc(nm(locs, m.location_id, (x) => x.name) || '–') + '</td>' +
+        '<td class="num">' + esc(fmtDate(m.on_hire)) + (m.off_hire ? ' – ' + esc(fmtDate(m.off_hire)) : '') + '</td></tr>').join('') + '</tbody></table></div>' : '<div class="card empty">' + esc(t('pl_no_machines')) + '</div>');
+  $('#mcNew').addEventListener('click', () => machineForm(null));
+  body.onclick = (e) => { const r = e.target.closest('[data-mc]'); if(r) machineForm(b.all_machines.find((m) => m.id === r.dataset.mc)); };
+}
+function machineForm(m){
+  const d = state.data, opt = (arr, sel, lab, none) => (none != null ? '<option value="">' + esc(none) + '</option>' : '') + arr.map((x) => '<option value="' + x.id + '"' + (x.id === sel ? ' selected' : '') + '>' + esc(lab(x)) + '</option>').join('');
+  const ags = (d.agencies || []).slice().sort((a, b) => (a.kind === 'plant' ? 0 : 1) - (b.kind === 'plant' ? 0 : 1));
+  openModal(modalHead(esc(m ? t('edit') : t('pl_add_machine'))) +
+    '<div class="row"><div class="grow"><label class="f" for="mcType">' + esc(t('pl_type')) + '</label><select id="mcType">' + opt(d.equipment || [], m && m.equipment_id, (x) => L(x.labels, x.key)) + '</select></div>' +
+      '<div class="grow"><label class="f" for="mcCode">' + esc(t('pl_code')) + helpBtn('h_pl_code') + '</label><input id="mcCode" maxlength="30" value="' + esc(m ? m.code : '') + '" placeholder="TC-01"></div></div>' +
+    '<div class="row" style="margin-top:8px"><div class="grow"><label class="f" for="mcAg">' + esc(t('pl_supplier')) + helpBtn('h_pl_supplier') + '</label><select id="mcAg">' + opt(ags, m && m.agency_id, (x) => (KIND_IC[x.kind] || '') + ' ' + x.name, t('pl_own_plant')) + '</select></div>' +
+      '<div class="grow"><label class="f" for="mcLoc">' + esc(t('pl_usual_place')) + '</label><select id="mcLoc">' + opt(d.locations || [], m && m.location_id, (x) => x.name, t('pl_whole_site')) + '</select></div></div>' +
+    '<div class="row" style="margin-top:8px"><div class="grow"><label class="f" for="mcOn">' + esc(t('pl_on_hire')) + '</label><input type="date" id="mcOn" value="' + esc(m ? m.on_hire : todayStr()) + '"></div>' +
+      '<div class="grow"><label class="f" for="mcOff">' + esc(t('pl_off_hire')) + ' (' + esc(t('optional')) + ')</label><input type="date" id="mcOff" value="' + esc(m && m.off_hire || '') + '"></div></div>' +
+    (m ? '<label class="row" style="align-items:center;gap:8px;margin-top:10px;min-height:44px"><input type="checkbox" id="mcActive"' + (m.active ? ' checked' : '') + '> ' + esc(t('active')) + '</label>' : '') +
+    '<p class="err" id="mcErr" role="alert"></p><button class="btn p block" id="mcSave">' + esc(t('save')) + '</button>',
+    (box, close) => $('#mcSave', box).addEventListener('click', async () => {
+      try{ await rpc('save_machine', { p_site: state.siteId, p: { id: m ? m.id : null, equipment_id: $('#mcType', box).value, code: $('#mcCode', box).value, agency_id: $('#mcAg', box).value || null,
+          location_id: $('#mcLoc', box).value || null, on_hire: $('#mcOn', box).value, off_hire: $('#mcOff', box).value || null, active: $('#mcActive', box) ? $('#mcActive', box).checked : true } });
+        close(); toast(t('saved')); renderPlant(); }
+      catch(e){ $('#mcErr', box).textContent = errText(e); }
+    }));
+}
+// Machine rates: per working hour and per standing hour, for every supplier or one, each from a date.
+function plantRatesCard(el){
+  const d = state.data, card = document.createElement('div'); card.className = 'card'; el.innerHTML = ''; el.appendChild(card);
+  let ag = '';
+  const draw = async () => {
+    let rates = []; try{ rates = await rpc('plant_rates', { p_site: state.siteId }); }catch(e){ card.innerHTML = '<p class="err">' + esc(errText(e)) + '</p>'; return; }
+    const today = todayStr(), cur = (eq) => { let best = null; for(const r of rates) if(r.equipment_id === eq && (r.agency_id || '') === ag && r.from <= today && (!best || r.from > best.from)) best = r; return best; };
+    const gen = (eq) => { let best = null; for(const r of rates) if(r.equipment_id === eq && !r.agency_id && r.from <= today && (!best || r.from > best.from)) best = r; return best; };
+    const ags = (d.agencies || []).filter((a) => a.kind === 'plant').concat((d.agencies || []).filter((a) => a.kind !== 'plant'));
+    card.innerHTML = '<h2>💰 ' + esc(t('pl_rates')) + helpBtn('h_pl_rates') + '</h2><p class="hint" style="margin-top:0">' + esc(t('pl_rates_help')) + '</p>' +
+      '<label class="f" for="prAg">' + esc(t('pl_supplier')) + '</label><select id="prAg"><option value="">' + esc(t('pl_all_suppliers')) + '</option>' + ags.map((a) => '<option value="' + a.id + '"' + (a.id === ag ? ' selected' : '') + '>' + esc((KIND_IC[a.kind] || '') + ' ' + a.name) + '</option>').join('') + '</select>' +
+      '<div class="scroll" style="margin-top:8px"><table class="rates"><thead><tr><th>' + esc(t('pl_type')) + '</th><th>' + esc(t('pl_rate_work')) + '</th><th>' + esc(t('pl_rate_idle')) + '</th></tr></thead><tbody>' +
+      (d.equipment || []).map((e) => { const c = cur(e.id), g = ag ? gen(e.id) : null;
+        return '<tr><td>' + picSpan('equipment', e.key) + esc(L(e.labels, e.key)) + '</td><td><input data-pw="' + e.id + '" data-was="' + esc(c ? c.rate : '') + '" inputmode="decimal" style="width:100px" value="' + esc(c ? c.rate : '') + '" placeholder="' + esc(g ? t('rate_general_ph', { n: num(g.rate, 2) }) : '0.00') + '"></td>' +
+          '<td><input data-pi="' + e.id + '" data-was="' + esc(c && c.idle_rate != null ? c.idle_rate : '') + '" inputmode="decimal" style="width:100px" value="' + esc(c && c.idle_rate != null ? c.idle_rate : '') + '" placeholder="' + esc(t('pl_same_rate')) + '"></td></tr>'; }).join('') + '</tbody></table></div>' +
+      rateFromHtml('prFrom') + '<p class="hint">' + esc(t('pl_crew_rates_note')) + '</p><p class="err" id="prErr" role="alert"></p><button class="btn p" id="prSave">' + esc(t('save_rates')) + '</button>';
+    $('#prAg', card).addEventListener('change', (e) => { ag = e.target.value; draw(); });
+    $('#prSave', card).addEventListener('click', async () => {
+      $('#prErr', card).textContent = ''; let n = 0;
+      try{ for(const i of $$('[data-pw]', card)){ const idle = $('[data-pi="' + i.dataset.pw + '"]', card);
+          if(i.value.trim() === String(i.dataset.was) && idle.value.trim() === String(idle.dataset.was)) continue;
+          await rpc('save_plant_rate', { p_site: state.siteId, p: { equipment_id: i.dataset.pw, agency_id: ag || null, rate: i.value.trim(), idle_rate: idle.value.trim(), from: $('#prFrom', card).value || null } }); n++; }
+        toast(n ? t('saved') : t('nothing_changed')); draw(); }
+      catch(e){ $('#prErr', card).textContent = errText(e); }
+    });
+  };
+  draw();
+}
+// Home: what the plant team has to do today.
+async function homePlant(){
+  const el = $('#hPlant'); if(!el || !(plantNav() || (can('plant_check') && state.me.role !== 'manager'))) return;
+  let b; try{ b = await rpc('plant_board', { p_site: state.siteId, p_date: todayStr() }); }catch(e){ return; }
+  if(state.view !== 'home' || !$('#hPlant')) return;
+  const logged = b.machines.filter((m) => m.logs.length).length;
+  el.innerHTML = '<div class="card tap" id="hPlantGo"><h2>🏗️ ' + esc(t('plant_screen')) + '</h2><p style="margin:0"><b class="num">' + num(logged) + ' / ' + num(b.machines.length) + '</b> ' + esc(t('pl_logged_today')) +
+    ((b.missing || []).length ? ' · <span class="badge b-bad">⚠️ ' + esc(t('pl_missing_n', { n: b.missing.length })) + '</span>' : '') +
+    (b.can.check && +b.pending ? ' · <span class="badge b-warn">⏳ ' + esc(t('pl_to_check_n', { n: b.pending })) + '</span>' : '') + '</p></div>';
+  $('#hPlantGo').addEventListener('click', () => go('plant'));
+}
+// Dashboard: the plant card, and the site total (construction + plant).
+async function dashPlant(filt){
+  const el = $('#dPlant'); if(!el) return;
+  let s; try{ s = await rpc('plant_summary', { p_site: state.siteId, f: filt }); }catch(e){ return; }
+  if(!$('#dPlant') || !s.has_machines) return;
+  const k = s.totals || {}, st = s.site_total || {};
+  el.hidden = false;
+  el.innerHTML = '<h2>🏗️ ' + esc(t('plant_screen')) + helpBtn('h_pl_dash') + '</h2>' + plantKpis(k) +
+    ((s.missing || []).length ? '<p class="err" style="margin:4px 0">⚠️ ' + esc(t('pl_missing_n', { n: s.missing.length })) + ': ' + s.missing.map((m) => esc(m.code)).join(', ') + '</p>' : '') +
+    ((s.by_cause || []).length ? '<h3 style="margin:10px 0 6px;font-size:15px">' + esc(t('pl_idle_by_cause')) + '</h3><p>' + s.by_cause.map((x) => esc(x.cause.startsWith('stop:') ? '⛔ ' + t('stop_' + x.cause.slice(5)) : (x.label || t('idle_no_reason'))) + ' <b class="num">' + num(x.idle_h, 1) + ' h</b>' + (x.idle_loss != null ? ' <span class="mute num">(' + num(x.idle_loss) + ' ' + esc(t('currency')) + ')</span>' : '')).join(' · ') + '</p>' : '') +
+    '<h3 style="margin:10px 0 6px;font-size:15px">' + esc(t('site_total')) + helpBtn('h_site_total') + '</h3><table class="sumtbl"><tbody>' +
+      '<tr><td>' + esc(t('workers')) + '</td><td class="n num">' + num(st.construction_workers) + ' <span class="mute">' + esc(t('pl_construction')) + '</span> + ' + num(st.plant_workers) + ' <span class="mute">' + esc(t('pl_plant')) + '</span> = <b>' + num(st.workers) + '</b></td></tr>' +
+      (st.total_cost != null ? '<tr><td>' + esc(t('cost_total')) + '</td><td class="n num">' + num(st.labour_cost) + ' <span class="mute">' + esc(t('labour_cost')) + '</span> + ' + num(st.plant_cost) + ' <span class="mute">' + esc(t('plant_cost')) + '</span> = <b>' + num(st.total_cost) + '</b> ' + esc(t('currency')) + '</td></tr>' : '') +
+    '</tbody></table><p class="hint">' + esc(t('pl_eff_note')) + '</p>';
 }

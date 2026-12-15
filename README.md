@@ -1,6 +1,6 @@
 # AHCD Productivity Tracker
 
-Build 3.6. A phone app for daily labour and productivity reports on construction sites. It runs on
+Build 3.7. A phone app for daily labour and productivity reports on construction sites. It runs on
 **Netlify** (the app) and **Supabase** (the database, sign-in and photos), the same way as the Site
 Observation Tracker, and installs on a phone from the browser. It has no build step and no other server.
 
@@ -80,6 +80,25 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
     and Consultant each on its own line. The daily summary prints on one A4 page.
   - Netlify's "Powered by Netlify" badge: turn it off under Project configuration › General › Powered by Netlify
     badge (if the plan allows); it is kept out of prints.
+- **Build 3.7 (plant team):**
+  - **Two new roles:** Plant manager and Plant supervisor, with their own ticks (plant log, plant check, plant
+    report, see plant). When the site has no active plant manager (or he is away), the Construction manager does
+    the plant checks and report.
+  - **Turn it on per site:** Admin › Site settings › Plant team › "The plant team logs machines", with the time
+    logs are due. While it is on, foremen no longer list machines or plant crew (operators, riggers, flagmen,
+    signalmen); the plant team logs them instead.
+  - **Daily plant log per machine:** shift, location, hours working, activity served, hours standing and why, and
+    the plant crew. The plant supervisor logs, the plant manager checks (approve or send back), and a missing-log
+    alert shows each machine on hire with no log.
+  - **Plant manager's daily report** (WF-PR-0001) goes straight to the project manager to review.
+  - **Rates:** machine rates by supplier with start dates (Plant › Machine rates); plant crew rates in Labour rates.
+  - **Cost:** plant cost is charged to the activity served. Standing hours show as plant idle loss in AED.
+    Plant hours are kept out of productivity. A machine on hire on a stopped day counts as standing, with the
+    stop as the cause.
+  - **Totals:** the dashboard cost card shows Construction, Plant and Site total, and cost per unit split into
+    labour and plant. The same totals show for the plant manager, construction manager, PM, executive and QS
+    (checked in the tests).
+  - Help and tips on every plant screen, in English, Hindi, Urdu and Arabic.
 - **Build 3.6:**
   - **A manager's own crew report** counts as approved when he sends it (marked "Own report, approved"), skips the
     engineer, and goes straight into his own manager's daily report. Every crew report goes up in one daily
@@ -206,12 +225,12 @@ an ID that was switched off is brought back.
 
 ## Checks
 
-- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (327 checks).
-- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (163 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
+- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (372 checks).
+- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (173 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
 
 ## Status
 
-Build 3.6 is ready to try. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
+Build 3.7 is ready to try. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
 re-run). It has been checked on a local copy of the database and in phone-sized and computer-sized browsers,
 not yet on a live Supabase project or on real phones. The productivity norms start empty, and Hindi, Urdu and
 Arabic need checking by site staff.

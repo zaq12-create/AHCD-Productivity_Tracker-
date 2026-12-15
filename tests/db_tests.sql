@@ -1064,3 +1064,163 @@ do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; begin
 end $$;
 select t.logout();
 update public.report_work set quantity = quantity - 5 where report_id = t.id('own1');
+-- ================================================================ build 3.7: the plant team
+do $$ declare v uuid; w uuid; begin
+  insert into auth.users (email) values ('plm@wf.local') returning id into v;
+  insert into auth.users (email) values ('pls@wf.local') returning id into w;
+  insert into t.ids values ('plm', v), ('pls', w);
+  insert into public.profiles (id, full_name, login_id, role) values (v, 'Plant Manager K', 'plm@wf.local', 'plant_manager'), (w, 'Plant Supervisor S', 'pls@wf.local', 'plant_supervisor');
+  insert into public.site_members (site_id, user_id, reports_to) values (t.id('wf'), v, t.id('pm')), (t.id('wf'), w, v);
+end $$;
+insert into t.ids select 'trade_op', id from public.trades where key = 'operator' and site_id is null;
+insert into t.ids select 'trade_rig', id from public.trades where key = 'rigger' and site_id is null;
+insert into t.ids select 'eq_tc', id from public.equipment_types where key = 'tower_crane' and site_id is null;
+insert into t.ids select 'eq_mc', id from public.equipment_types where key = 'mobile_crane' and site_id is null;
+select t.ok('plant trades: operator, rigger, flagman, signalman', (select count(*) from public.trades where plant and site_id is null) = 4);
+select t.ok('the two plant roles get their ticks', (select bool_and(allowed) from public.role_permissions where site_id = t.id('wf')
+  and ((role = 'plant_supervisor' and perm = 'plant_log') or (role = 'plant_manager' and perm in ('plant_check', 'plant_report', 'see_costs', 'set_rates', 'all_locations')))));
+select t.ok('a foreman has no plant ticks', not exists (select 1 from public.role_permissions where site_id = t.id('wf') and role = 'super_foreman' and perm like 'plant%' and allowed));
+
+-- the admin turns the plant team on: foremen stop counting plant trades and machines
+select t.login(t.id('admin'));
+do $$ begin perform public.admin_save_site_settings(t.id('wf'), '{"plant_team":true,"plant_due_time":"18:00"}');
+  perform t.ok('the site setting turns the plant team on', (select plant_team from public.sites where id = t.id('wf'))); end $$;
+select t.logout();
+select t.login(t.id('f1'));
+select t.fails('with the plant team on, a crew report cannot count operators', $q$ select public.save_report(t.report(gen_random_uuid(), t.id('loc_ta')) || '{"attachments":1}'
+  || jsonb_build_object('labour', jsonb_build_array(jsonb_build_object('trade_id', t.id('trade_carp'), 'workers', 10), jsonb_build_object('trade_id', t.id('trade_op'), 'workers', 1)))) $q$, 'PLANT_TEAM_LOGS');
+select t.fails('nor machine lines', $q$ select public.save_report(t.report(gen_random_uuid(), t.id('loc_ta')) || '{"attachments":1}'
+  || jsonb_build_object('equipment', jsonb_build_array(jsonb_build_object('equipment_id', t.id('eq_tc'), 'units', 1, 'hours_used', 8, 'hours_idle', 0)))) $q$, 'PLANT_TEAM_LOGS');
+select t.logout();
+
+-- crew rates (months the QS signed are locked, so set straight in the table for the test)
+insert into public.labour_rates (site_id, trade_id, rate, valid_from) values (t.id('wf'), t.id('trade_op'), 20, '2000-01-01'), (t.id('wf'), t.id('trade_rig'), 15, '2000-01-01');
+-- the plant manager adds machines and machine rates
+select t.login(t.id('plm'));
+do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; begin
+  insert into t.ids values ('m_tc', public.save_machine(t.id('wf'), jsonb_build_object('equipment_id', t.id('eq_tc'), 'code', 'tc-01', 'agency_id', t.id('ag_plant'),
+    'location_id', t.id('loc_ta'), 'on_hire', d - 10)));
+  insert into t.ids values ('m_mc', public.save_machine(t.id('wf'), jsonb_build_object('equipment_id', t.id('eq_mc'), 'code', 'MC-02', 'location_id', t.id('loc_tb'), 'on_hire', d - 10)));
+  perform t.ok('the plant manager adds machines (numbers in capitals)', (select code from public.machines where id = t.id('m_tc')) = 'TC-01');
+  perform public.save_plant_rate(t.id('wf'), jsonb_build_object('equipment_id', t.id('eq_tc'), 'agency_id', t.id('ag_plant'), 'rate', 200, 'idle_rate', 150));
+  perform public.save_plant_rate(t.id('wf'), jsonb_build_object('equipment_id', t.id('eq_mc'), 'rate', 120));
+  perform t.ok('machine rates by type and supplier, from a date', jsonb_array_length(public.plant_rates(t.id('wf'))) = 2);
+end $$;
+select t.fails('a machine number is used once on a site', $q$ select public.save_machine(t.id('wf'), jsonb_build_object('equipment_id', t.id('eq_mc'), 'code', 'TC-01')) $q$, 'NAME_TAKEN');
+select t.logout();
+select t.login(t.id('pls'));
+select t.fails('a plant supervisor cannot add machines', $q$ select public.save_machine(t.id('wf'), jsonb_build_object('equipment_id', t.id('eq_mc'), 'code', 'X-9')) $q$, 'NOT_ALLOWED');
+select t.fails('a machine log takes plant trades only', $q$ select public.save_plant_log(t.id('wf'), jsonb_build_object('machine_id', t.id('m_tc'), 'log_date', (now() at time zone 'Asia/Dubai')::date,
+  'hours_working', 8, 'activity_id', t.id('act_shut'), 'crew', jsonb_build_array(jsonb_build_object('trade_id', t.id('trade_carp'), 'workers', 1, 'hours', 8)))) $q$, 'PLANT_TRADE_ONLY');
+select t.fails('working hours need the activity served', $q$ select public.save_plant_log(t.id('wf'), jsonb_build_object('machine_id', t.id('m_tc'), 'log_date', (now() at time zone 'Asia/Dubai')::date,
+  'hours_working', 8)) $q$, 'ACTIVITY_NEEDED');
+select t.fails('standing hours need a reason', $q$ select public.save_plant_log(t.id('wf'), jsonb_build_object('machine_id', t.id('m_tc'), 'log_date', (now() at time zone 'Asia/Dubai')::date,
+  'hours_working', 6, 'activity_id', t.id('act_shut'), 'hours_idle', 2)) $q$, 'IDLE_REASON_NEEDED');
+select t.fails('a machine off hire cannot be logged', $q$ select public.save_plant_log(t.id('wf'), jsonb_build_object('machine_id', t.id('m_tc'), 'log_date', (now() at time zone 'Asia/Dubai')::date - 20,
+  'hours_working', 6, 'activity_id', t.id('act_shut'))) $q$, 'NOT_ON_HIRE');
+do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; r jsonb; b jsonb; begin
+  r := public.save_plant_log(t.id('wf'), jsonb_build_object('machine_id', t.id('m_tc'), 'log_date', d, 'hours_working', 6, 'activity_id', t.id('act_shut'),
+    'hours_idle', 2, 'idle_reason_id', t.id('idle_mat'), 'crew', jsonb_build_array(jsonb_build_object('trade_id', t.id('trade_op'), 'workers', 1, 'hours', 8),
+                                                                               jsonb_build_object('trade_id', t.id('trade_rig'), 'workers', 2, 'hours', 8))));
+  insert into t.ids values ('log1', (r ->> 'id')::uuid);
+  perform t.ok('the plant supervisor logs a machine; it waits for the plant manager', r ->> 'status' = 'sent');
+  b := public.plant_board(t.id('wf'), d);
+  perform t.ok('the plant screen lists each machine on hire with its log', jsonb_array_length(b -> 'machines') = 2
+    and exists (select 1 from jsonb_array_elements(b -> 'machines') m where m ->> 'code' = 'TC-01' and jsonb_array_length(m -> 'logs') = 1));
+  perform t.ok('a machine with no log today is flagged', (b -> 'missing') @> jsonb_build_array(jsonb_build_object('code', 'MC-02'))
+    or extract(isodow from d) = 5);
+  perform t.ok('the supervisor sees no costs', not (b -> 'can' ->> 'costs')::boolean and not (b -> 'can' ->> 'check')::boolean);
+end $$;
+select t.fails('the supervisor cannot check his own log', $q$ select public.check_plant_log(t.id('log1'), 'approve', '') $q$, 'NOT_ALLOWED');
+select t.logout();
+select t.login(t.id('mgr'));
+select t.fails('a construction manager does not check plant logs while the plant manager is on site', $q$ select public.check_plant_log(t.id('log1'), 'approve', '') $q$, 'NOT_ALLOWED');
+select t.logout();
+-- efficiency stays the same whatever the plant team logs
+select t.login(t.id('plm'));
+do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; s jsonb; begin
+  perform public.check_plant_log(t.id('log1'), 'approve', '');
+  perform t.ok('the plant manager checks the log', (select status from public.plant_logs where id = t.id('log1')) = 'approved' and (select checked_name from public.plant_logs where id = t.id('log1')) = 'Plant Manager K');
+  s := public.plant_summary(t.id('wf'), jsonb_build_object('from', d, 'to', d));
+  perform t.ok('plant figures: 6 hours working, 2 standing, a crew of 3', (s -> 'totals' ->> 'work_h')::numeric = 6 and (s -> 'totals' ->> 'idle_h')::numeric = 2
+    and (s -> 'totals' ->> 'crew_workers')::int = 3 and (s -> 'totals' ->> 'crew_mh')::numeric = 24);
+  perform t.ok('plant cost: machine 6 × 200 + standing 2 × 150 + crew 400 = 1,900 AED', (s -> 'totals' ->> 'cost')::numeric = 1900);
+  perform t.ok('idle loss: standing machine 300 + the crew''s standing share 100 = 400 AED', (s -> 'totals' ->> 'idle_loss')::numeric = 400);
+  perform t.ok('standing time is listed by cause', exists (select 1 from jsonb_array_elements(s -> 'by_cause') x where x ->> 'cause' = 'material' and (x ->> 'idle_h')::numeric = 2));
+  perform t.ok('the site total adds construction and plant workers', (s -> 'site_total' ->> 'workers')::numeric = (s -> 'site_total' ->> 'construction_workers')::numeric + 3);
+  perform t.ok('the site total cost is labour plus plant', (s -> 'site_total' ->> 'total_cost')::numeric = (s -> 'site_total' ->> 'labour_cost')::numeric + 1900);
+end $$;
+select t.fails('the plant manager''s daily report must be signed', $q$ select public.send_plant_report(t.id('wf'), jsonb_build_object('report_date', (now() at time zone 'Asia/Dubai')::date, 'log_ids', jsonb_build_array(t.id('log1')))) $q$, 'SIGNATURE_NEEDED');
+do $$ declare r jsonb; begin
+  r := public.send_plant_report(t.id('wf'), jsonb_build_object('report_date', (now() at time zone 'Asia/Dubai')::date, 'signature', t.sig(), 'log_ids', jsonb_build_array(t.id('log1'))));
+  insert into t.ids values ('pr1', (r ->> 'id')::uuid);
+  perform t.ok('the plant manager sends his daily report with its own number', r ->> 'code' like '%-PR-0001');
+end $$;
+select t.fails('a log goes up in one plant report only', $q$ select public.send_plant_report(t.id('wf'), jsonb_build_object('report_date', (now() at time zone 'Asia/Dubai')::date, 'signature', t.sig(), 'log_ids', jsonb_build_array(t.id('log1')))) $q$, 'ALREADY_SENT');
+select t.fails('a log in a sent report cannot be changed', $q$ select public.save_plant_log(t.id('wf'), jsonb_build_object('id', t.id('log1'), 'machine_id', t.id('m_tc'), 'log_date', (now() at time zone 'Asia/Dubai')::date,
+  'hours_working', 8, 'activity_id', t.id('act_shut'))) $q$, 'ALREADY_SENT');
+select t.logout();
+-- the plant manager's daily report goes straight to the project manager
+select t.login(t.id('pm'));
+do $$ declare g jsonb; d date := (now() at time zone 'Asia/Dubai')::date; begin
+  perform t.ok('it is waiting on the project manager', exists (select 1 from jsonb_array_elements(public.list_plant_reports(t.id('wf'), d, d)) x where (x ->> 'id')::uuid = t.id('pr1') and (x ->> 'waiting_on_me')::boolean));
+  g := public.get_plant_report(t.id('pr1'));
+  perform t.ok('the project manager sees the same plant figures as the plant manager', (g -> 'figures' -> 'totals' ->> 'cost')::numeric = 1900
+    and (g -> 'figures' -> 'totals' ->> 'work_h')::numeric = 6 and jsonb_array_length(g -> 'logs') = 1);
+  perform public.review_plant_report(t.id('pr1'), 'accept', '');
+  perform t.ok('the project manager accepts it', (select status from public.plant_reports where id = t.id('pr1')) = 'accepted');
+end $$;
+select t.logout();
+select t.login(t.id('mgr'));
+select t.fails('a construction manager cannot accept a plant report sent to the project manager', $q$ select public.review_plant_report(t.id('pr1'), 'accept', '') $q$, 'NOT_ALLOWED');
+select t.logout();
+
+-- cost per unit splits into labour and plant; the plant cost lands on the activity served
+select t.login(t.id('exe'));
+do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; c jsonb; a jsonb; begin
+  c := public.cost_summary(t.id('wf'), jsonb_build_object('from', d, 'to', d));
+  select x into a from jsonb_array_elements(c -> 'by_activity') x where x ->> 'label' = (select labels ->> 'en' from public.activities where id = t.id('act_shut'));
+  perform t.ok('shuttering carries the crane''s working cost (1,200 machine + 300 crew)', (a ->> 'plant_cost')::numeric = 1500);
+  perform t.ok('cost per unit = labour per unit + plant per unit', abs((a ->> 'total_per_unit')::numeric - (a ->> 'per_unit')::numeric - (a ->> 'plant_per_unit')::numeric) < 0.02);
+  perform t.ok('the plant idle loss is shown apart', (c -> 'plant' ->> 'idle_loss')::numeric = 400 and (c -> 'plant' ->> 'cost')::numeric = 1900);
+  perform t.ok('site total = labour + plant', (c ->> 'site_total')::numeric = (c ->> 'total')::numeric + 1900);
+end $$;
+select t.logout();
+-- the same totals for every role that can see them (cross-role check)
+do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; v numeric; ok boolean := true; who text; begin
+  foreach who in array array['plm', 'pm', 'exe', 'qs', 'mgr'] loop
+    perform t.login(t.id(who));
+    v := (public.plant_summary(t.id('wf'), jsonb_build_object('from', d, 'to', d)) -> 'totals' ->> 'cost')::numeric;
+    if v is distinct from 1900 then ok := false; raise notice 'plant cost for %: %', who, v; end if;
+    perform t.logout();
+  end loop;
+  perform t.ok('plant cost is the same for the plant manager, PM, executive, QS and construction manager', ok);
+end $$;
+select t.login(t.id('eng'));
+do $$ declare s jsonb; d date := (now() at time zone 'Asia/Dubai')::date; begin
+  s := public.plant_summary(t.id('wf'), jsonb_build_object('from', d, 'to', d));
+  perform t.ok('an engineer sees plant hours for his towers but no costs', (s -> 'totals' ->> 'work_h')::numeric = 6 and s -> 'totals' -> 'cost' = 'null'::jsonb);
+end $$;
+select t.logout();
+
+-- a construction manager covers when the plant manager is away; a stopped day counts machines as standing
+update public.site_members set away = true where site_id = t.id('wf') and user_id = t.id('plm');
+select t.login(t.id('pls'));
+do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; r jsonb; begin
+  r := public.save_plant_log(t.id('wf'), jsonb_build_object('machine_id', t.id('m_tc'), 'log_date', d, 'shift', 'night', 'hours_working', 4, 'activity_id', t.id('act_shut')));
+  insert into t.ids values ('log2', (r ->> 'id')::uuid);
+end $$;
+select t.logout();
+select t.login(t.id('mgr'));
+do $$ begin perform public.check_plant_log(t.id('log2'), 'return', 'Night shift was cancelled');
+  perform t.ok('with the plant manager away, the construction manager checks plant logs', (select status from public.plant_logs where id = t.id('log2')) = 'returned'); end $$;
+do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; s jsonb; begin
+  perform public.save_stop(t.id('wf'), jsonb_build_object('from', d, 'reason', 'weather', 'location_ids', jsonb_build_array(t.id('loc_tb'))));
+  s := public.plant_summary(t.id('wf'), jsonb_build_object('from', d, 'to', d));
+  perform t.ok('on a stopped day a machine on hire counts as standing, with the stop as the cause',
+    exists (select 1 from jsonb_array_elements(s -> 'by_cause') x where x ->> 'cause' = 'stop:weather' and (x ->> 'idle_h')::numeric > 0));
+  perform t.ok('and is not flagged as a missing log', not (s -> 'missing') @> jsonb_build_array(jsonb_build_object('code', 'MC-02')));
+  perform t.ok('a returned log is not counted', (s -> 'totals' ->> 'work_h')::numeric = 6);
+end $$;
+select t.logout();
+update public.site_members set away = false where site_id = t.id('wf') and user_id = t.id('plm');
