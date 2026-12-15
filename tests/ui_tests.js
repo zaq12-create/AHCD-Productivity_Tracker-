@@ -123,6 +123,22 @@ async function newPage(){
     ok('days off default to Friday', await page.$eval('#ssDaysOff [data-off="5"]', (b) => b.getAttribute('aria-pressed') === 'true'));
     const sx = (await A("select days_off, ot_factor from public.sites where code = 'WF'"))[0];
     ok('saving keeps Friday off and overtime at 1.25', JSON.stringify(sx.days_off) === '[5]' && +sx.ot_factor === 1.25, JSON.stringify(sx));
+    // build 3.5: stopped days
+    await page.click('nav:visible [data-v=more]'); await page.click('[data-go=stops]'); await page.waitForSelector('#spAdd');
+    await page.click('#spAdd'); await page.waitForSelector('#spLocs');
+    await page.click('#spOk');
+    ok('a stop needs a place', (await text(page, '#spErr')).length > 0);
+    await page.click('#spLocs [data-loc]'); await page.click('[data-why=weather]'); await page.fill('#spNote', 'Heavy rain');
+    await page.click('#spOk'); await page.waitForSelector('#spBody .stopcard');
+    ok('the stop is listed with its reason and note', /Weather/.test(await text(page, '#spBody')) && /Heavy rain/.test(await text(page, '#spBody')));
+    ok('the stop is saved for one tower today', (await A("select count(*)::int n from public.site_stops where location_ids is not null and from_date = (now() at time zone 'Asia/Dubai')::date"))[0].n === 1);
+    await shot(page, '02b-stopped-days'); await fits(page, 'stopped days');
+    await page.click('#hLogo'); await page.waitForSelector('#hStops .stopban');
+    ok('Home tells everyone the tower is stopped today', /stopped today/.test(await text(page, '#hStops')));
+    await page.click('nav:visible [data-v=more]'); await page.click('[data-go=stops]'); await page.waitForSelector('[data-del]');
+    await page.click('[data-del]'); await page.click('#cOk');
+    await page.waitForFunction(() => !document.querySelector('[data-del]'));
+    ok('the stop can be removed', (await A("select count(*)::int n from public.site_stops"))[0].n === 0);
     await page.waitForFunction(() => document.querySelector('#siteBtn').textContent.trim() === '18039');
     ok('only the project code shows under the app name', true);
     await page.click('#hLogo'); await page.waitForSelector('.home-hello');

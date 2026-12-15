@@ -561,6 +561,25 @@ create index if not exists qs_signoffs_site on public.qs_signoffs (site_id, from
 alter table public.qs_signoffs drop constraint if exists qs_signoffs_kind_check;
 alter table public.qs_signoffs add constraint qs_signoffs_kind_check check (kind in ('quantities', 'manhours', 'delays'));
 
+-- build 3.5: stopped days. A planned holiday, bad weather, an incident or an authority order stops the whole site
+-- (location_ids null) or some places for one or more days. Nothing is expected from a stopped place on a stopped day:
+-- no missing report, no reminder, no target, no late flag.
+create table if not exists public.site_stops (
+  id uuid primary key default gen_random_uuid(),
+  site_id uuid not null references public.sites (id) on delete cascade,
+  from_date date not null,
+  to_date date not null,
+  location_ids uuid[],
+  reason text not null check (reason in ('holiday', 'weather', 'incident', 'authority', 'other')),
+  note text not null default '' check (length(note) <= 300),
+  created_by uuid references public.profiles (id) on delete set null,
+  created_name text not null default '',
+  created_at timestamptz not null default now(),
+  check (to_date >= from_date and to_date - from_date <= 60),
+  check (location_ids is null or cardinality(location_ids) > 0)
+);
+create index if not exists site_stops_site on public.site_stops (site_id, from_date, to_date);
+
 alter table public.notifications add column if not exists rollup_id uuid references public.rollups (id) on delete cascade;
 alter table public.notifications drop constraint if exists notifications_kind_check;
 alter table public.notifications add constraint notifications_kind_check check (kind in ('submitted','resubmitted','verified','returned','approved','reopened',
@@ -598,7 +617,8 @@ insert into public.permission_keys (key, label, sort_order) values
   ('set_targets',    'Set daily and weekly targets', 17),
   ('manage_team',    'Manage the people who report to them (ticks, deadlines, away)', 18),
   ('all_sites',      'Dashboard across all their sites', 19),
-  ('qs_view',        'QS screen: BOQ codes, monthly quantities and contractor man-hours (signed)', 20)
+  ('qs_view',        'QS screen: BOQ codes, monthly quantities and contractor man-hours (signed)', 20),
+  ('stop_days',      'Mark stopped days (holidays, weather, incidents) for their places', 21)
 on conflict (key) do update set label = excluded.label, sort_order = excluded.sort_order;
 
 -- Starting ticks for a new site (Abdul's table, 14 Dec 2026).
@@ -625,6 +645,7 @@ returns boolean language sql immutable set search_path = '' as $$
     when 'manage_team'    then p_role in ('manager','project_manager')
     when 'all_sites'      then p_role = 'executive'
     when 'qs_view'        then p_role in ('project_manager','executive','quantity_surveyor')
+    when 'stop_days'      then p_role in ('manager','project_manager')
     else false end
 $$;
 
@@ -722,7 +743,7 @@ do $$ declare t text; begin
     'role_permissions','user_permissions','trades','idle_reasons','activities','agencies','activity_norms',
     'reports','report_labour','report_work','report_photos','report_events','app_settings','notifications',
     'report_idle','equipment_types','report_equipment','location_floors','activity_plans','login_codes','deleted_reports','admin_log','announcements',
-    'rollups','rollup_events','comments','targets','labour_rates','activity_boq','qs_signoffs'] loop
+    'rollups','rollup_events','comments','targets','labour_rates','activity_boq','qs_signoffs','site_stops'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on public.%I from anon, authenticated', t);
     execute format('grant select on public.%I to authenticated', t);
@@ -790,6 +811,8 @@ drop policy if exists sel on public.activity_boq;
 create policy sel on public.activity_boq for select to authenticated using (private.is_member(site_id));
 drop policy if exists sel on public.qs_signoffs;
 create policy sel on public.qs_signoffs for select to authenticated using (private.can(site_id, 'qs_view') or private.is_site_admin(site_id));
+drop policy if exists sel on public.site_stops;
+create policy sel on public.site_stops for select to authenticated using (private.is_member(site_id));
 drop policy if exists sel on public.deleted_reports;
 create policy sel on public.deleted_reports for select to authenticated using (private.is_site_admin(site_id));
 drop policy if exists sel on public.announcements;
@@ -1020,7 +1043,8 @@ begin
       v_idle_workers, (select id from public.idle_reasons where id = v_first_reason),
       left(coalesce(p ->> 'remarks', ''), 1000),
       v_no, coalesce(nullif(v_site.report_prefix, ''), v_site.code) || '-' || v_loc.code || '-' || lpad(v_no::text, 4, '0'),
-      coalesce(v_due, v_site.cutoff_time) is not null and (now() at time zone 'Asia/Dubai') > (v_date + coalesce(v_due, v_site.cutoff_time)),
+      coalesce(v_due, v_site.cutoff_time) is not null and (now() at time zone 'Asia/Dubai') > (v_date + coalesce(v_due, v_site.cutoff_time))
+        and not private.stopped(v_loc.site_id, v_loc.id, v_date),
       left(coalesce(v_first_note, ''), 200), private.clean_weather(p -> 'weather'))
     returning id into v_id;
     v_action := 'submit';
@@ -1296,8 +1320,10 @@ begin
   select jsonb_build_object(
     'kpi', (select jsonb_build_object(
         'reports', count(*), 'location_days', count(distinct (r.location_id, r.report_date)),
+        -- build 3.5: a place that sent a report on a day off or a stopped day counts on both sides ("11 of 11", not "11 of 10")
         'expected', (select count(*) from unnest(v_locs) x, generate_series(v_from, least(v_to, v_today), interval '1 day') g
-                     where private.report_expected(x, g::date)),
+                     where private.report_expected(x, g::date)
+                        or exists (select 1 from public.reports r2 where r2.location_id = x and r2.report_date = g::date)),
         'workers', coalesce(sum(case when v_trade is null then r.workers else (select rl.workers from public.report_labour rl where rl.report_id = r.id and rl.trade_id = v_trade) end), 0),
         'manhours', coalesce(sum(r.workers * (r.normal_hours + r.ot_hours)), 0),
         'idle', coalesce(sum(r.idle_workers), 0),
@@ -1357,6 +1383,7 @@ begin
                    from _wl w join public.reports r on r.id = w.report_id group by 1) y on y.agency_id is not distinct from z.agency_id
         left join public.agencies g on g.id = z.agency_id),
     'missing_day', v_missing_day,
+    'stops', private.stops_in(p_site, v_locs, v_from, v_to),
     'missing', (select coalesce(jsonb_agg(jsonb_build_object('id', l.id, 'name', l.name) order by l.sort_order, l.code), '[]')
         from public.locations l where l.id = any (v_locs) and v_missing_day >= v_from and private.report_expected(l.id, v_missing_day)
           and not exists (select 1 from public.reports r where r.location_id = l.id and r.report_date = v_missing_day)),
@@ -1404,7 +1431,7 @@ begin
       left join public.agencies g on g.id = r.agency_id join public.activities a on a.id = w.activity_id),
     -- build 3.4: the targets set in Plan and targets, against what was done, for the same dates
     'targets', (select coalesce(jsonb_agg(jsonb_build_object('Activity', x ->> 'activity', 'Location', coalesce(nullif(x ->> 'location', ''), 'Whole site'),
-        'Unit', x ->> 'unit', 'Target', (x ->> 'target')::numeric, 'Actual', (x ->> 'actual')::numeric,
+        'Unit', x ->> 'unit', 'Target', round((x ->> 'target')::numeric, case when (x ->> 'target')::numeric >= 10 then 0 else 1 end), 'Actual', (x ->> 'actual')::numeric,
         '% of target', case when (x ->> 'target')::numeric > 0 then round(100 * (x ->> 'actual')::numeric / (x ->> 'target')::numeric, 1) end)), '[]')
       from jsonb_array_elements(case when (f ->> 'to')::date - (f ->> 'from')::date <= 400 then public.target_progress(p_site, (f ->> 'from')::date, (f ->> 'to')::date, null) else '[]' end) x),
     'labour', (select coalesce(jsonb_agg(jsonb_build_object('Report no.', r.report_code, 'Date', r.report_date, 'Shift', r.shift, 'Location', l.name, 'Floor / zone', r.floor,
@@ -1897,6 +1924,9 @@ begin
                                     'names', v_names, 'date', v_now::date); end if;
     end if;
     if v_rem is not null and v_now::time >= v_rem and extract(isodow from v_now)::smallint = any (v_days) and private.can(s.id, 'submit')
+       -- build 3.5: no reminder when every one of my places (or the whole site) is stopped today
+       and (exists (select 1 from private.my_locations(s.id) ml where not private.stopped(s.id, ml, v_now::date))
+            or (not exists (select 1 from private.my_locations(s.id)) and not private.stopped(s.id, null, v_now::date)))
        and not exists (select 1 from public.reports r where r.site_id = s.id and r.author_id = v_me and r.report_date = v_now::date) then
       v_alerts := v_alerts || jsonb_build_object('kind', 'reminder', 'site_id', s.id, 'site_name', s.name, 'n', 1, 'at', to_char(v_rem, 'HH24:MI'));
     end if;
@@ -2012,10 +2042,51 @@ end $$;
 
 -- build 3.4: a report is expected from a place only on a working day (not a site day off) and only when it has a
 -- crew: a crew lead (may send reports, does not check them) is assigned there, or a report came from it in the 14 days before.
+-- build 3.5: is a place (or, with p_loc null, the whole site) stopped on a day?
+create or replace function private.stopped(p_site uuid, p_loc uuid, p_date date)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.site_stops s where s.site_id = p_site and p_date between s.from_date and s.to_date
+    and (s.location_ids is null or (p_loc is not null and p_loc = any (s.location_ids))))
+$$;
+
+-- build 3.5: a working day for a place: not a site day off and not stopped.
+create or replace function private.work_day(p_site uuid, p_loc uuid, p_date date)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select not (extract(isodow from p_date)::smallint = any (coalesce((select days_off from public.sites where id = p_site), '{}'::smallint[])))
+     and not private.stopped(p_site, p_loc, p_date)
+$$;
+
+-- The n-th working day after a date (for finish forecasts). Gives up after five years.
+create or replace function private.work_day_after(p_site uuid, p_loc uuid, p_from date, p_n integer)
+returns date language plpgsql stable security definer set search_path = '' as $$
+declare d date := p_from; k integer := 0;
+begin
+  if p_n <= 0 then return p_from; end if;
+  while k < p_n loop
+    d := d + 1;
+    if d > p_from + 1830 then return null; end if;
+    if private.work_day(p_site, p_loc, d) then k := k + 1; end if;
+  end loop;
+  return d;
+end $$;
+
+-- Stopped days touching a range, for the places given (null = every place).
+create or replace function private.stops_in(p_site uuid, p_locs uuid[], p_from date, p_to date)
+returns jsonb language sql stable security definer set search_path = '' as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', s.id, 'from', s.from_date, 'to', s.to_date, 'reason', s.reason, 'note', s.note,
+      'whole_site', s.location_ids is null, 'location_ids', to_jsonb(coalesce(s.location_ids, '{}')),
+      'locations', (select coalesce(jsonb_agg(l.name order by l.sort_order, l.code), '[]') from public.locations l where l.id = any (s.location_ids)),
+      'by', s.created_name, 'at', s.created_at) order by s.from_date, s.created_at), '[]')
+  from public.site_stops s
+  where s.site_id = p_site and s.from_date <= p_to and s.to_date >= p_from
+    and (s.location_ids is null or p_locs is null or s.location_ids && p_locs)
+$$;
+
 create or replace function private.report_expected(p_loc uuid, p_date date)
 returns boolean language sql stable security definer set search_path = '' as $$
   select exists (select 1 from public.locations l join public.sites s on s.id = l.site_id
     where l.id = p_loc and l.active and not (extract(isodow from p_date)::smallint = any (s.days_off))
+      and not private.stopped(l.site_id, l.id, p_date)
       and (exists (select 1 from public.user_locations ul join public.site_members m on m.user_id = ul.user_id and m.site_id = l.site_id
                    join public.profiles pr on pr.id = ul.user_id and pr.active
                    where ul.location_id = l.id and private.user_can(ul.user_id, l.site_id, 'submit')
@@ -2033,6 +2104,69 @@ returns jsonb language sql stable security definer set search_path = '' as $$
     and private.report_expected(l.id, p_date)
     and not exists (select 1 from public.reports r where r.location_id = l.id and r.report_date = p_date)
 $$;
+
+-- build 3.5: stopped days I may see in a range, and whether I may add one.
+create or replace function public.stops(p_site uuid, p_from date, p_to date)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare v_all boolean; v_locs uuid[];
+begin
+  if not private.is_member(p_site) then raise exception 'NOT_ON_SITE'; end if;
+  if p_to < p_from or p_to - p_from > 400 then raise exception 'BAD_RANGE'; end if;
+  v_all := private.is_site_admin(p_site) or private.can(p_site, 'all_locations') or private.can(p_site, 'exec_dashboard');
+  select coalesce(array_agg(l), '{}') into v_locs from private.my_locations(p_site) l;
+  return jsonb_build_object(
+    'can_add', private.can(p_site, 'stop_days') or private.is_site_admin(p_site),
+    'whole_site', private.is_site_admin(p_site) or private.can(p_site, 'all_locations'),
+    'list', (select coalesce(jsonb_agg(x || jsonb_build_object('can_delete',
+                (private.can(p_site, 'stop_days') or private.is_site_admin(p_site))
+                and case when (x ->> 'whole_site')::boolean then private.is_site_admin(p_site) or private.can(p_site, 'all_locations')
+                         else private.is_site_admin(p_site) or private.can(p_site, 'all_locations')
+                              or not exists (select 1 from jsonb_array_elements_text(x -> 'location_ids') e where e::uuid <> all (v_locs)) end)), '[]')
+             from jsonb_array_elements(private.stops_in(p_site, case when v_all then null else v_locs end, p_from, p_to)) x));
+end $$;
+
+-- p: {from, to, location_ids [] (empty = the whole site), reason, note}
+create or replace function public.save_stop(p_site uuid, p jsonb)
+returns uuid language plpgsql security definer set search_path = '' as $$
+declare v_from date := nullif(p ->> 'from', '')::date; v_to date := coalesce(nullif(p ->> 'to', '')::date, nullif(p ->> 'from', '')::date);
+  v_locs uuid[]; v_today date := (now() at time zone 'Asia/Dubai')::date; v_id uuid; l uuid;
+begin
+  if not (private.can(p_site, 'stop_days') or private.is_site_admin(p_site)) then raise exception 'NOT_ALLOWED'; end if;
+  if v_from is null or v_to < v_from or v_to - v_from > 60 then raise exception 'BAD_RANGE' using hint = 'Pick a start and an end date, at most 60 days apart.'; end if;
+  if v_from < v_today - 60 or v_from > v_today + 400 then raise exception 'BAD_RANGE' using hint = 'Pick dates from the last 60 days or ahead.'; end if;
+  if coalesce(p ->> 'reason', '') not in ('holiday', 'weather', 'incident', 'authority', 'other') then raise exception 'BAD_REASON'; end if;
+  if coalesce(p ->> 'reason', '') = 'other' and trim(coalesce(p ->> 'note', '')) = '' then raise exception 'NOTE_NEEDED' using hint = 'Say why work stopped.'; end if;
+  select array_agg(distinct x::uuid) into v_locs from jsonb_array_elements_text(coalesce(p -> 'location_ids', '[]')) x;
+  if v_locs is null then
+    perform private.check_my_location(p_site, null);
+  else
+    foreach l in array v_locs loop
+      if not exists (select 1 from public.locations where id = l and site_id = p_site) then raise exception 'NOT_FOUND'; end if;
+      perform private.check_my_location(p_site, l);
+    end loop;
+  end if;
+  insert into public.site_stops (site_id, from_date, to_date, location_ids, reason, note, created_by, created_name)
+  values (p_site, v_from, v_to, v_locs, p ->> 'reason', left(trim(coalesce(p ->> 'note', '')), 300), (select auth.uid()),
+          coalesce((select full_name from public.profiles where id = (select auth.uid())), ''))
+  returning id into v_id;
+  perform private.log(p_site, 'stop_add', (p ->> 'reason') || ' ' || v_from || ' – ' || v_to || ' · ' ||
+    coalesce((select string_agg(name, ', ' order by sort_order, code) from public.locations where id = any (v_locs)), 'whole site'));
+  return v_id;
+end $$;
+
+create or replace function public.delete_stop(p_site uuid, p_id uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+declare x public.site_stops; l uuid;
+begin
+  if not (private.can(p_site, 'stop_days') or private.is_site_admin(p_site)) then raise exception 'NOT_ALLOWED'; end if;
+  select * into x from public.site_stops where id = p_id and site_id = p_site;
+  if x.id is null then raise exception 'NOT_FOUND'; end if;
+  if x.location_ids is null then perform private.check_my_location(p_site, null);
+  else foreach l in array x.location_ids loop perform private.check_my_location(p_site, l); end loop; end if;
+  delete from public.site_stops where id = p_id;
+  perform private.log(p_site, 'stop_remove', x.reason || ' ' || x.from_date || ' – ' || x.to_date || ' · ' ||
+    coalesce((select string_agg(name, ', ' order by sort_order, code) from public.locations where id = any (x.location_ids)), 'whole site'));
+end $$;
 
 -- One day on one site, for the printed daily summary.
 create or replace function public.daily_summary(p_site uuid, p_date date)
@@ -2073,6 +2207,7 @@ begin
           order by l.sort_order, r.shift, r.floor), '[]')
         from public.reports r join public.locations l on l.id = r.location_id left join _ds d on d.report_id = r.id
         where r.id = any (v_ids)),
+    'stops', private.stops_in(p_site, v_locs, p_date, p_date),
     'missing', (select coalesce(jsonb_agg(l.name order by l.sort_order, l.code), '[]') from public.locations l
         where l.id = any (v_locs) and private.report_expected(l.id, p_date)
           and not exists (select 1 from public.reports r where r.location_id = l.id and r.report_date = p_date)));
@@ -2100,9 +2235,11 @@ create or replace function private.plan_progress(p_site uuid, p_locs uuid[], p_l
 returns jsonb language sql stable security definer set search_path = '' as $$
   select coalesce(jsonb_agg(jsonb_build_object('id', pl.id, 'activity_id', a.id, 'activity', private.label(a.labels, a.key, p_lang), 'unit', a.unit,
       'location_id', pl.location_id, 'location', l.name, 'planned', pl.planned_qty, 'done', d.done, 'pct', round(least(d.done / pl.planned_qty, 9.99), 4),
-      'per_day', round(d.last14 / 14, 2), 'start_date', pl.start_date, 'finish_date', pl.finish_date, 'note', pl.note,
+      -- build 3.5: the pace is per working day (days off and stopped days left out), and the finish date skips them too
+      'per_day', round(d.last14 / greatest(wd.n, 1), 2), 'start_date', pl.start_date, 'finish_date', pl.finish_date, 'note', pl.note,
       'forecast', case when d.done >= pl.planned_qty then null when d.last14 > 0
-                       then (now() at time zone 'Asia/Dubai')::date + ceil((pl.planned_qty - d.done) / (d.last14 / 14))::integer end,
+                       then private.work_day_after(p_site, pl.location_id, (now() at time zone 'Asia/Dubai')::date,
+                              ceil((pl.planned_qty - d.done) / (d.last14 / greatest(wd.n, 1)))::integer) end,
       'complete', d.done >= pl.planned_qty)
       order by l.sort_order nulls first, a.sort_order), '[]')
   from public.activity_plans pl join public.activities a on a.id = pl.activity_id
@@ -2114,6 +2251,8 @@ returns jsonb language sql stable security definer set search_path = '' as $$
     where r.site_id = p_site and w.activity_id = pl.activity_id and r.status <> 'returned'
       and (pl.start_date is null or r.report_date >= pl.start_date)
       and (case when pl.location_id is null then r.location_id = any (p_locs) else r.location_id = pl.location_id end)) d
+  cross join lateral (select count(*) n from generate_series((now() at time zone 'Asia/Dubai')::date - 13, (now() at time zone 'Asia/Dubai')::date, interval '1 day') g
+                      where private.work_day(p_site, pl.location_id, g::date)) wd
   where pl.site_id = p_site and (pl.location_id is null or pl.location_id = any (p_locs))
 $$;
 revoke execute on function private.floor_list(uuid), private.idle_text(uuid, text), private.plan_progress(uuid, uuid[], text),
@@ -2694,7 +2833,8 @@ begin
     v_code := coalesce(nullif(v_s.report_prefix, ''), v_s.code) || case when v_level = 'area' then '-AR-' else '-MR-' end || lpad(v_n::text, 4, '0');
     insert into public.rollups (site_id, level, report_date, title, location_ids, report_ids, child_ids, author_id, author_name, author_role, notes, code, late)
     values (p_site, v_level, v_date, v_title, v_locs, v_ids, coalesce(v_kids, '{}'), v_me.id, v_me.full_name, v_me.role, left(coalesce(p ->> 'notes', ''), 2000), v_code,
-            v_due is not null and (now() at time zone 'Asia/Dubai') > (v_date + v_due + case when v_level = 'manager' and v_due < '12:00' then interval '1 day' else interval '0' end))
+            v_due is not null and (now() at time zone 'Asia/Dubai') > (v_date + v_due + case when v_level = 'manager' and v_due < '12:00' then interval '1 day' else interval '0' end)
+              and not private.stopped(p_site, null, v_date))
     returning id into v_id;
   end if;
   insert into public.rollup_events (rollup_id, action, actor_id, actor_name, actor_role, signature, comment)
@@ -2762,7 +2902,10 @@ begin
       'return', x.level = 'area' and x.status in ('sent', 'verified', 'approved') and x.author_id <> v_me and private.can(x.site_id, 'review_area') and v_mine_team,
       'send_back', x.level = 'manager' and x.status = 'sent' and x.author_id <> v_me and private.can(x.site_id, 'send_back'),
       -- build 3.4: the project manager accepts the manager report, so it does not stay "sent" for ever
-      'accept', x.level = 'manager' and x.status = 'sent' and x.author_id <> v_me and private.can(x.site_id, 'send_back'),
+      -- build 3.5: only the person the manager reports to (or, with no one set, anyone who may send it back)
+      'accept', x.level = 'manager' and x.status = 'sent' and x.author_id <> v_me and private.can(x.site_id, 'send_back')
+                and coalesce((select m.reports_to from public.site_members m join public.profiles p on p.id = m.reports_to and p.active
+                              where m.site_id = x.site_id and m.user_id = x.author_id), v_me) = v_me,
       'flag', x.author_id <> v_me and private.can(x.site_id, 'flag'),
       'resend', x.author_id = v_me and x.status in ('returned', 'sent'),
       'comment', true));
@@ -2912,22 +3055,29 @@ end $$;
 -- so what was not done earlier in the week is spread over the remaining days.
 create or replace function private.target_for_day(t public.targets, d date)
 returns numeric language plpgsql stable security definer set search_path = '' as $$
-declare v_ws date := d - (extract(isodow from d)::integer - 1); v_done numeric; v_left integer;
+declare v_ws date := d - (extract(isodow from d)::integer - 1); v_done numeric; v_left integer; v_plan integer; v_open integer;
 begin
   if d < t.start_date or (t.end_date is not null and d > t.end_date) or not (extract(isodow from d)::smallint = any (t.days)) then return 0; end if;
+  if private.stopped(t.site_id, t.location_id, d) then return 0; end if;   -- build 3.5: nothing is due on a stopped day
   if t.period = 'day' then return t.quantity; end if;
+  -- build 3.5: a weekly target shrinks by the share of its stopped days, so a stop never counts against the crew
+  select count(*), count(*) filter (where not private.stopped(t.site_id, t.location_id, g::date)) into v_plan, v_open
+  from generate_series(v_ws, v_ws + 6, interval '1 day') g
+  where extract(isodow from g)::smallint = any (t.days) and g::date >= t.start_date and (t.end_date is null or g::date <= t.end_date);
   select coalesce(sum(w.quantity), 0) into v_done from public.report_work w join public.reports r on r.id = w.report_id
   where r.site_id = t.site_id and w.activity_id = t.activity_id and (t.location_id is null or r.location_id = t.location_id)
     and r.report_date >= greatest(v_ws, t.start_date) and r.report_date < d and r.status <> 'returned';
   select count(*) into v_left from generate_series(d, v_ws + 6, interval '1 day') g
-  where extract(isodow from g)::smallint = any (t.days) and (t.end_date is null or g::date <= t.end_date);
-  return greatest(0, round((t.quantity - v_done) / greatest(v_left, 1), 2));
+  where extract(isodow from g)::smallint = any (t.days) and (t.end_date is null or g::date <= t.end_date)
+    and not private.stopped(t.site_id, t.location_id, g::date);
+  return greatest(0, round((t.quantity * v_open / greatest(v_plan, 1) - v_done) / greatest(v_left, 1), 2));
 end $$;
 
 -- The plain share of a target on one day, for a range of days: a weekly target split evenly over its working days that week.
 create or replace function private.target_share(t public.targets, d date)
 returns numeric language sql stable security definer set search_path = '' as $$
   select case when d < t.start_date or (t.end_date is not null and d > t.end_date) or not (extract(isodow from d)::smallint = any (t.days)) then 0
+              when private.stopped(t.site_id, t.location_id, d) then 0
               when t.period = 'day' then t.quantity
               else t.quantity / greatest(1, (select count(*) from generate_series(d - (extract(isodow from d)::integer - 1), d - (extract(isodow from d)::integer - 1) + 6, interval '1 day') g
                      where extract(isodow from g)::smallint = any (t.days) and g::date >= t.start_date and (t.end_date is null or g::date <= t.end_date))) end
@@ -3101,6 +3251,7 @@ begin
                    coalesce((select array_agg(id) from public.reports where id = any (v_ids) and report_date = g::date), '{}')))) order by g), '[]')
         from generate_series(p_from, p_to, interval '1 day') g),
     'targets', public.target_progress(p_site, p_from, p_to, null),
+    'stops', private.stops_in(p_site, case when v_all then null else (select coalesce(array_agg(l), '{}') from private.my_locations(p_site) l) end, p_from, p_to),
     'missing_days', (select count(*) from generate_series(p_from, least(p_to, (now() at time zone 'Asia/Dubai')::date), interval '1 day') g, public.locations l
                      where l.site_id = p_site and l.active and l.id in (select private.my_locations(p_site)) and private.report_expected(l.id, g::date)
                        and not exists (select 1 from public.reports r where r.location_id = l.id and r.report_date = g::date)));
@@ -3442,6 +3593,8 @@ begin
             order by r.report_date, l.sort_order), '[]')
           from public.report_equipment e join public.reports r on r.id = e.report_id join public.locations l on l.id = r.location_id
           join public.equipment_types et on et.id = e.equipment_id where e.report_id = any (v_ids) and e.hours_idle > 0),
+      -- build 3.5: stopped days other than holidays, for delay claims
+      'stops', (select coalesce(jsonb_agg(x), '[]') from jsonb_array_elements(private.stops_in(p_site, null, p_from, p_to)) x where x ->> 'reason' <> 'holiday'),
       'signoffs', private.qs_signoff_list(p_site, 'delays', p_from, p_to)));
 end $$;
 
@@ -3476,7 +3629,7 @@ revoke execute on function private.qs_ok(uuid), private.qs_signoff_list(uuid, te
 -- Grants: the app calls only these functions.
 revoke execute on all functions in schema public from public, anon;
 do $$ declare f text; begin
-  foreach f in array array['app_bootstrap()','site_data(uuid)','set_my_language(text)','save_report(jsonb)',
+  foreach f in array array['stops(uuid,date,date)','save_stop(uuid,jsonb)','delete_stop(uuid,uuid)','app_bootstrap()','site_data(uuid)','set_my_language(text)','save_report(jsonb)',
     'same_place_reports(uuid,date,text,text,uuid)','review_report(uuid,text,text,text)','list_reports(uuid,jsonb,integer,integer)',
     'get_report(uuid)','my_last_report(uuid,uuid)','dashboard(uuid,text,jsonb)','export_data(uuid,text,jsonb)',
     'set_norm(uuid,uuid,numeric,date,text)','suggested_norms(uuid,integer)','admin_site(uuid)','admin_update_member(uuid,uuid,jsonb)',

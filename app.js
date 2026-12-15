@@ -3,7 +3,7 @@
    Every read and write goes through a database function (see sql/001_setup.sql),
    so the rules live in one place and each screen needs one request. */
 'use strict';
-const APP_BUILD = '3.4';
+const APP_BUILD = '3.5';
 const CFG = window.WF_CONFIG || {};
 const sb = window.supabase.createClient(CFG.url, CFG.anonKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'wf-auth' }
@@ -464,7 +464,7 @@ function navItems(){
 }
 function renderNav(){
   const items = navItems();
-  const cur = (k) => state.view === k || (k === 'more' && ['norms', 'admin', 'more', 'team', 'help'].includes(state.view)) || (k === 'reg' && state.view === 'rollups') || (k === 'dash' && state.view === 'exec');
+  const cur = (k) => state.view === k || (k === 'more' && ['norms', 'admin', 'more', 'team', 'help', 'stops'].includes(state.view)) || (k === 'reg' && state.view === 'rollups') || (k === 'dash' && state.view === 'exec');
   const html = items.map(([k, label]) => '<button type="button" data-v="' + k + '" title="' + esc(label) + '"' + (cur(k) ? ' aria-current="page"' : '') + '>' + ICONS[k] + '<span class="lbl">' + esc(label) + '</span></button>').join('');
   $('#navInner').innerHTML = html; $('#navTop').innerHTML = html;
 }
@@ -504,7 +504,7 @@ function render(){
   if(!s || !state.data){ view.innerHTML = '<div class="card empty">' + esc(t('no_site_long')) + '</div>' + moreHtml(); bindMore(view); return; }
   if(state.view === 'dash' && !can('loc_dashboard') && can('exec_dashboard')) state.view = 'exec';
   ({ home: renderHome, dash: () => renderDashboard('loc'), exec: () => renderDashboard('exec'), new: () => renderEntry(), reg: renderRegister,
-     more: renderMore, norms: renderNorms, admin: renderAdmin, rollups: renderRollups, team: renderTeam, help: renderHelp, qs: renderQs }[state.view] || renderHome)();
+     more: renderMore, norms: renderNorms, admin: renderAdmin, rollups: renderRollups, team: renderTeam, help: renderHelp, qs: renderQs, stops: renderStops }[state.view] || renderHome)();
 }
 
 // Excel library, loaded only when someone exports (keeps the first screen fast).
@@ -694,6 +694,7 @@ function dashboardHtml(r, filt, mode){
   h += '<p class="legend"><span class="sw c-b-good"></span>' + esc(t('lg_good')) + ' <span class="sw c-b-warn"></span>' + esc(t('lg_warn')) + ' <span class="sw c-b-bad"></span>' + esc(t('lg_bad')) + ' <span class="sw c-b-none"></span>' + esc(t('norm_pending')) + '</p>';
   if(!oneDay) h += '<div class="card"><h2>' + esc(t('eff_trend')) + ' <small>' + esc(k.weekly ? t('by_week') : t('by_day')) + '</small></h2>' + trendSvg(r.trend || []) + '</div>';
   if(r.missing && r.missing.length) h += '<div class="card" style="border-color:var(--amber)"><h2>' + esc(t('missing_reports')) + ' <small>' + esc(fmtDate(r.missing_day)) + '</small></h2><div class="chips">' + r.missing.map((m) => '<span class="badge b-warn" style="font-size:14px">' + esc(m.name) + '</span>').join('') + '</div></div>';
+  h += stopsCardHtml(r.stops);
   h += unaccountedHtml(r.unaccounted, k.manhours);
   if(mode === 'exec'){
     h += '<div class="card"><h2>' + esc(t('location_comparison')) + '</h2><div class="scroll"><table><thead><tr><th>' + esc(t('location')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th class="n">' + esc(t('reports')) + '</th><th class="n">' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
@@ -746,6 +747,7 @@ function whatsappText(r, filt){
   if(+k.lost_hours) lines.push('', t('k_lost') + ': ' + num(k.lost_hours, 1) + (r.idle && r.idle[0] ? ' – ' + r.idle[0].label : ''));
   (r.plans || []).slice(0, 5).forEach((p) => lines.push('🎯 ' + p.activity + (p.location ? ' (' + p.location + ')' : '') + ': ' + pct(p.pct) + (p.forecast ? ' · ' + t('forecast') + ' ' + fmtDate(p.forecast) : '')));
   if(r.missing && r.missing.length) lines.push(t('missing_reports') + ': ' + r.missing.map((m) => m.name).join(', '));
+  (r.stops || []).forEach((x) => lines.push('⛔ ' + stopLine(x)));
   if(r.unaccounted && +r.unaccounted.manhours > 0.05) lines.push(t('unacc_title') + ': ' + num(r.unaccounted.manhours, 1));
   const low = (r.by_activity || []).filter((a) => a.eff != null && a.eff < 0.8).slice(0, 3);
   if(low.length) lines.push(t('low') + ': ' + low.map((a) => a.label + ' ' + pct(a.eff)).join(', '));
@@ -771,7 +773,7 @@ function bindDashActions(r, filt, mode){
   on('dDaily', () => openDailySummary(filt.to === filt.from ? filt.from : addDays(todayStr(), -1)));
   on('dPlanEdit', () => openPlans(() => renderDashboard(mode)));
   on('dAll', () => openPortfolio());
-  showMissingBanner(); loadDashExtras(r, filt, mode);
+  showMissingBanner(r); loadDashExtras(r, filt, mode);
 }
 
 /* ------------------------------------------------- planned quantities (build 3) */
@@ -825,8 +827,10 @@ async function openPlans(after){
     });
 }
 // Checkers see, each morning, which of their locations sent nothing yesterday.
-async function showMissingBanner(){
+// build 3.5: only when the dashboard does not already list missing places, so there is one list on the screen.
+async function showMissingBanner(r){
   const el = $('#dMissing'); if(!el || !(can('verify') || can('approve') || isAdmin())) return;
+  if(r && r.missing && r.missing.length) return;
   const day = addDays(todayStr(), -1);
   let m; try{ m = await rpc('missing_reports', { p_site: state.siteId, p_date: day }); }catch(e){ return; }
   if(!m || !m.length || !$('#dMissing')) return;
@@ -854,6 +858,7 @@ async function openDailySummary(day){
       '<div class="kpi"><span>' + esc(t('reports')) + '</span><b class="num">' + num(k.reports) + '</b><small>' + esc(t('approved_n', { n: num(k.approved) })) + (k.late ? ' · ' + esc(t('late_n', { n: num(k.late) })) : '') + '</small></div>' +
       '<div class="kpi"><span>' + esc(t('k_lost')) + '</span><b class="num">' + num(k.lost_hours, 1) + '</b></div></div>' +
       (r.missing && r.missing.length ? '<div class="banner"><b>' + esc(t('missing_reports')) + ':</b> ' + esc(r.missing.join(', ')) + '</div>' : '') +
+      (r.stops || []).map((x) => '<div class="banner stopban">⛔ ' + esc(stopLine(x)) + '</div>').join('') +
       '<h3 style="margin:12px 0 6px">' + esc(t('by_location')) + '</h3><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('location')) + '</th><th class="wide">' + esc(t('reports')) + '</th><th>' + esc(t('workers')) + '</th><th class="wide">' + esc(t('k_manhours')) + '</th><th class="wide">' + esc(t('k_idle')) + '</th><th>' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
         r.by_location.map((l) => '<tr><td>' + esc(l.name) + '</td><td class="num wide">' + num(l.reports) + '</td><td class="num">' + num(l.workers) + '</td><td class="num wide">' + num(l.manhours, 1) + '</td><td class="num wide">' + num(l.idle) + '</td><td>' + pct(l.eff) + '</td></tr>').join('') + '</tbody></table></div>' +
       (r.by_trade.length ? '<h3 style="margin:12px 0 6px">' + esc(t('labour_by_trade')) + '</h3><p>' + r.by_trade.map((x) => esc(x.label) + ' <b class="num">' + num(x.workers) + '</b>').join(' · ') + '</p>' : '') +
@@ -913,9 +918,9 @@ async function renderHome(){
     (can('submit') ? '<button class="bigbtn" id="hNew"><span class="pic" aria-hidden="true">📝</span><span><b>' + esc(t('new_report')) + '</b><small>' + esc(t('new_report_sub')) + '</small></span></button>' : '') + '</section>' +
     queuedHtml() +
     '<div class="home-tiles" id="hTiles">' + skeleton() + '</div>' +
-    '<div class="home-cols"><div class="home-main"><div id="hTargets"></div><div id="hToday"></div><div id="hRecent" class="desk-only"></div></div>' +
+    '<div id="hStops"></div><div class="home-cols"><div class="home-main"><div id="hTargets"></div><div id="hToday"></div><div id="hRecent" class="desk-only"></div></div>' +
     '<div class="home-side"><div id="hAnn"></div>' + (can('submit') ? '<div id="hWeek"></div>' : '') + '<div id="hTip"></div></div></div></div>';
-  homeWeather(st); homeAnn();
+  homeWeather(st); homeAnn(); homeStops();
   const nb = $('#hNew'); if(nb) nb.addEventListener('click', () => go('new'));
   const qb = $('#queued'); if(qb) qb.addEventListener('click', (e) => { const b = e.target.closest('[data-qedit]'); if(b) editQueued(b.dataset.qedit); });
   const lr = (f) => rpc('list_reports', { p_site: state.siteId, f, p_offset: 0, p_limit: 20 }).catch(() => null);
@@ -1820,6 +1825,7 @@ function moreHtml(){
       (s && (can('set_targets') || can('set_norms') || isAdmin()) ? '<button class="btn grow" id="mTargets">🎯 ' + esc(t('plan_targets')) + '</button>' : '') +
       (s && (can('loc_dashboard') || can('exec_dashboard')) ? '<button class="btn grow" id="mPeriod">📋 ' + esc(t('summary')) + '</button>' : '') +
       (s && canQs() ? '<button class="btn grow" data-go="qs">📐 ' + esc(t('qs_screen')) + '</button>' : '') +
+      (s ? '<button class="btn grow" data-go="stops">⛔ ' + esc(t('stopped_days')) + '</button>' : '') +
       (s && canRollups() ? '<button class="btn grow" data-go="rollups">🧩 ' + esc(t('combined_reports')) + '</button>' : '') +
       (s && state.sites.length > 1 && (can('all_sites') || can('exec_dashboard')) ? '<button class="btn grow" id="mAll">🌐 ' + esc(t('all_sites')) + '</button>' : '') + '</div></div>' +
     '<div class="card"><h2><label for="mLang">' + esc(t('language')) + '</label></h2><select id="mLang">' + LANGS.map(([k, n]) => '<option value="' + k + '"' + (k === lang ? ' selected' : '') + '>' + n + '</option>').join('') + '</select><p class="hint">' + esc(t('machine_translated')) + '</p>' +

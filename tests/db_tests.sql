@@ -847,6 +847,10 @@ end $$;
 select t.logout();
 -- the project manager accepts the manager report; it is not sent to the QS
 select t.ok('the QS is not alerted about manager reports', not exists (select 1 from public.notifications where rollup_id = t.id('mr1') and user_id = t.id('qs')));
+select t.login(t.id('exe'));
+select t.ok('an executive cannot accept a manager report sent to the project manager', not (public.get_rollup(t.id('mr1')) -> 'can' ->> 'accept')::boolean);
+select t.fails('an executive accepting is refused', $q$ select public.review_rollup(t.id('mr1'), 'accept', null, '') $q$, 'NOT_ALLOWED');
+select t.logout();
 select t.login(t.id('pm'));
 do $$ begin
   perform t.ok('the project manager can accept a sent manager report', (public.get_rollup(t.id('mr1')) -> 'can' ->> 'accept')::boolean);
@@ -871,3 +875,85 @@ do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; x jsonb; begin
   perform t.ok('the QS signs the delay record', jsonb_array_length(public.qs_delays(t.id('wf'), d - 60, d) -> 'signoffs') = 1);
 end $$;
 select t.logout();
+
+-- ================================================================ build 3.5: stopped days
+-- On a stopped day nothing counts against anyone: no missing report, no reminder, no target, no late flag.
+select t.login(t.id('eng'));
+select t.fails('an engineer cannot mark stopped days', $q$ select public.save_stop(t.id('wf'), jsonb_build_object('from', current_date, 'reason', 'weather')) $q$, 'NOT_ALLOWED');
+select t.logout();
+select t.login(t.id('mgr'));
+select t.fails('a manager cannot stop the whole site', $q$ select public.save_stop(t.id('wf'), jsonb_build_object('from', current_date, 'reason', 'weather')) $q$, 'LOCATION_NEEDED');
+select t.fails('"other" needs a note', $q$ select public.save_stop(t.id('wf'), jsonb_build_object('from', current_date, 'reason', 'other', 'location_ids', jsonb_build_array(t.id('loc_tb')))) $q$, 'NOTE_NEEDED');
+do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; dm date; tg uuid; wk0 numeric; wk1 numeric; e0 int; e1 int; v uuid; lst jsonb; begin
+  dm := d - (extract(isodow from d)::integer - 1);           -- this week's Monday (a working day)
+  -- a weekly target on Tower B, every day of the week
+  tg := public.save_target(t.id('wf'), jsonb_build_object('activity_id', t.id('act_shut'), 'location_id', t.id('loc_tb'), 'period', 'week', 'quantity', 70,
+          'days', '[1,2,3,4,5,6,7]'::jsonb, 'start_date', dm - 7));
+  select (x ->> 'target')::numeric into wk0 from jsonb_array_elements(public.target_progress(t.id('wf'), dm, dm + 6, t.id('loc_tb'))) x where (x ->> 'id')::uuid = tg;
+  e0 := (public.dashboard(t.id('wf'), 'loc', jsonb_build_object('from', dm, 'to', dm)) -> 'kpi' ->> 'expected')::int;
+  perform t.ok('before the stop, Tower B is expected to report on Monday', private.report_expected(t.id('loc_tb'), dm) or exists (select 1 from public.reports where location_id = t.id('loc_tb') and report_date = dm));
+  v := public.save_stop(t.id('wf'), jsonb_build_object('from', dm, 'to', d, 'reason', 'weather', 'note', 'Heavy rain', 'location_ids', jsonb_build_array(t.id('loc_tb'))));
+  insert into t.ids values ('stop1', v);
+  perform t.ok('a manager stops one of their towers', exists (select 1 from public.site_stops where id = v and location_ids = array[t.id('loc_tb')]));
+  perform t.ok('a stopped tower is not expected to report', not private.report_expected(t.id('loc_tb'), dm) and not private.report_expected(t.id('loc_tb'), d));
+  perform t.ok('a stopped tower is not a missing report', not exists (select 1 from jsonb_array_elements(public.missing_reports(t.id('wf'), dm)) x where (x ->> 'id')::uuid = t.id('loc_tb')));
+  perform t.ok('the other towers still count', private.report_expected(t.id('loc_ta'), dm) = (extract(isodow from dm) <> 5));
+  e1 := (public.dashboard(t.id('wf'), 'loc', jsonb_build_object('from', dm, 'to', dm)) -> 'kpi' ->> 'expected')::int;
+  perform t.ok('the reports tile expects one place fewer (unless it reported anyway)', e1 = e0 - 1 or exists (select 1 from public.reports where location_id = t.id('loc_tb') and report_date = dm));
+  perform t.ok('no target is due on a stopped day', not exists (select 1 from jsonb_array_elements(public.target_progress(t.id('wf'), dm, dm, t.id('loc_tb'))) x
+      where (x ->> 'location_id')::uuid = t.id('loc_tb') and (x ->> 'target')::numeric > 0));
+  select (x ->> 'target')::numeric into wk1 from jsonb_array_elements(public.target_progress(t.id('wf'), dm, dm + 6, t.id('loc_tb'))) x where (x ->> 'id')::uuid = tg;
+  perform t.ok('a weekly target shrinks by its stopped days', wk0 = 70 and abs(wk1 - 70.0 * (7 - (d - dm + 1)) / 7) < 0.05);
+  perform t.ok('the daily share after the stop is the rest of the shrunk week spread over the days left', d - dm >= 6 or abs(coalesce((select (x ->> 'target')::numeric
+      from jsonb_array_elements(public.target_progress(t.id('wf'), d + 1, d + 1, t.id('loc_tb'))) x where (x ->> 'id')::uuid = tg), 0)
+      - greatest(0, round((70.0 * (7 - (d - dm + 1)) / 7 - coalesce((select sum(w.quantity) from public.report_work w join public.reports r on r.id = w.report_id
+          where r.location_id = t.id('loc_tb') and w.activity_id = t.id('act_shut') and r.report_date between dm and d and r.status <> 'returned'), 0)) / (6 - (d - dm)), 2))) < 0.05);
+  lst := public.stops(t.id('wf'), dm, d);
+  perform t.ok('the manager sees the stop and may remove it', (lst ->> 'can_add')::boolean and exists (select 1 from jsonb_array_elements(lst -> 'list') x where (x ->> 'id')::uuid = v and (x ->> 'can_delete')::boolean));
+  perform t.ok('the dashboard lists the stop', exists (select 1 from jsonb_array_elements(public.dashboard(t.id('wf'), 'loc', jsonb_build_object('from', dm, 'to', d)) -> 'stops') x where (x ->> 'id')::uuid = v));
+  perform t.ok('the daily summary lists the stop', jsonb_array_length(public.daily_summary(t.id('wf'), d) -> 'stops') >= 1);
+  perform t.ok('the finish forecast skips a stopped day', private.work_day_after(t.id('wf'), t.id('loc_tb'), dm - 1, 1) > dm);
+  perform t.ok('the reports tile never shows more reported than expected', not exists (select 1 from (select public.dashboard(t.id('wf'), 'loc', jsonb_build_object('from', d - 60, 'to', d)) -> 'kpi' k) z
+      where (k ->> 'location_days')::int > (k ->> 'expected')::int));
+end $$;
+select t.logout();
+-- the crew of the stopped tower: no reminder, no late flag, and they cannot remove the stop
+select t.login(t.id('f3'));
+do $$ declare a jsonb; r jsonb; begin
+  perform public.set_my_reminder('00:01', '{1,2,3,4,5,6,7}');
+  a := public.my_notifications(20) -> 'alerts';
+  perform t.ok('no "send your report" reminder on a stopped day', not exists (select 1 from jsonb_array_elements(a) x where x ->> 'kind' = 'reminder' and (x ->> 'site_id')::uuid = t.id('wf')));
+  perform t.ok('the crew sees the stop on Home', jsonb_array_length(public.stops(t.id('wf'), (now() at time zone 'Asia/Dubai')::date, (now() at time zone 'Asia/Dubai')::date) -> 'list') >= 1
+    and not (public.stops(t.id('wf'), current_date, current_date) ->> 'can_add')::boolean);
+  r := public.save_report(t.report3(gen_random_uuid()) || jsonb_build_object('location_id', t.id('loc_tb')));
+  perform t.ok('a report sent on a stopped day is never late', not (select late from public.reports where id = (r ->> 'id')::uuid));
+end $$;
+select t.fails('the crew cannot remove a stop', $q$ select public.delete_stop(t.id('wf'), t.id('stop1')) $q$, 'NOT_ALLOWED');
+select t.logout();
+-- the project manager stops the whole site for a holiday
+select t.login(t.id('pm'));
+do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; h date; v uuid; begin
+  h := d + 7 + ((3 - extract(isodow from d)::integer + 7) % 7);   -- a Wednesday ahead
+  v := public.save_stop(t.id('wf'), jsonb_build_object('from', h, 'reason', 'holiday', 'note', 'National Day'));
+  perform t.ok('the project manager stops the whole site ahead of time', (select location_ids is null from public.site_stops where id = v));
+  perform t.ok('nobody is expected on a site holiday', jsonb_array_length(public.missing_reports(t.id('wf'), h)) = 0
+    and not exists (select 1 from public.locations l where l.site_id = t.id('wf') and private.report_expected(l.id, h)));
+  perform t.ok('no target is due anywhere on a site holiday', not exists (select 1 from jsonb_array_elements(public.target_progress(t.id('wf'), h, h, null)) x where (x ->> 'target')::numeric > 0)
+    and exists (select 1 from public.targets where site_id = t.id('wf')));
+end $$;
+select t.logout();
+select t.login(t.id('qs'));
+do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; x jsonb; begin
+  x := public.qs_delays(t.id('wf'), d - 30, d + 60);
+  perform t.ok('the QS delay record lists weather stops, not holidays', exists (select 1 from jsonb_array_elements(x -> 'stops') z where z ->> 'reason' = 'weather')
+    and not exists (select 1 from jsonb_array_elements(x -> 'stops') z where z ->> 'reason' = 'holiday'));
+end $$;
+select t.logout();
+select t.login(t.id('mgr'));
+do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; begin
+  perform public.delete_stop(t.id('wf'), t.id('stop1'));
+  perform t.ok('removing a stop brings the tower back', not exists (select 1 from public.site_stops where id = t.id('stop1')) and not private.stopped(t.id('wf'), t.id('loc_tb'), d)
+  );
+end $$;
+select t.logout();
+select t.ok('adding and removing stops is kept in the log', exists (select 1 from public.admin_log where action = 'stop_add') and exists (select 1 from public.admin_log where action = 'stop_remove'));

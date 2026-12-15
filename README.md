@@ -1,6 +1,6 @@
 # AHCD Productivity Tracker
 
-Build 3.4. A phone app for daily labour and productivity reports on construction sites. It runs on
+Build 3.5. A phone app for daily labour and productivity reports on construction sites. It runs on
 **Netlify** (the app) and **Supabase** (the database, sign-in and photos), the same way as the Site
 Observation Tracker, and installs on a phone from the browser. It has no build step and no other server.
 
@@ -80,6 +80,17 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
     and Consultant each on its own line. The daily summary prints on one A4 page.
   - Netlify's "Powered by Netlify" badge: turn it off under Project configuration › General › Powered by Netlify
     badge (if the plan allows); it is kept out of prints.
+- **Build 3.5:**
+  - **Stopped days** (More › Stopped days): a holiday, weather, an incident or a client/authority order stops the
+    whole site or some places for one or more days, entered ahead of time or afterwards (up to 60 days back).
+    Managers stop their own places; the project manager and admins can stop the whole site ("Mark stopped days" tick).
+    On a stopped day nothing counts: no missing report, no reminder, no late flag, no target; weekly targets shrink
+    by the stopped days and planned-quantity finish dates skip them. Efficiency and man-hours only ever come from
+    reports, so they are unchanged. Stops show on Home (today and tomorrow), dashboards, summaries, the WhatsApp
+    text and, except holidays, the QS delay record.
+  - A report on a day off or a stopped day counts on both sides of the tile ("11 of 11", not "11 of 10").
+  - Only the person the manager reports to accepts a manager report.
+  - One missing-reports list on the dashboard; targets rounded in exports.
 - **Build 3.4:** fixes from the role-by-role check.
   - **Places reported:** the reports tile and missing reports count only places with a crew lead (or a report in
     the last 14 days) on working days. **Days off** (Friday by default) are set in Admin › Settings.
@@ -177,12 +188,12 @@ an ID that was switched off is brought back.
 
 ## Checks
 
-- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (270 checks).
-- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (146 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
+- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (299 checks).
+- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (152 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
 
 ## Status
 
-Build 3.4 is ready to try. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
+Build 3.5 is ready to try. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
 re-run). It has been checked on a local copy of the database and in phone-sized and computer-sized browsers,
 not yet on a live Supabase project or on real phones. The productivity norms start empty, and Hindi, Urdu and
 Arabic need checking by site staff.

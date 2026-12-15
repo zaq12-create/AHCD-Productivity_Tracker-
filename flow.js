@@ -449,6 +449,7 @@ async function openPeriodSummary(kind, anchor){
       '<div class="kpi"><span>' + esc(t('reports')) + '</span><b class="num">' + num(k.reports) + '</b><small>' + esc(t('approved_n', { n: num(k.approved) })) + (+r.missing_days ? ' · ' + esc(t('missing_days_n', { n: r.missing_days })) : '') + '</small></div>' +
       '<div class="kpi"><span>' + esc(t('k_lost')) + '</span><b class="num">' + num(k.lost, 1) + '</b>' + deltaHtml(k.lost, b.lost) + '</div></div>' +
       '<p class="hint" style="margin:0 0 6px">' + esc(t('vs_before')) + '</p>' +
+      (r.stops || []).map((x) => '<div class="banner stopban">⛔ ' + esc(stopLine(x)) + '</div>').join('') +
       '<div class="grid2"><div><h3 style="margin:6px 0">' + esc(t('eff_trend')) + '</h3>' + trendSvg(r.days.map((x) => ({ d: x.date, eff: x.eff }))) + '</div>' +
       '<div><h3 style="margin:6px 0">' + esc(t('workers_per_day')) + '</h3><div class="daybars">' + r.days.map((x) => '<span title="' + esc(fmtDate(x.date)) + ': ' + num(x.workers) + '"><i style="height:' + (100 * (+x.workers || 0) / maxW).toFixed(1) + '%"></i><small>' + esc(st.kind === 'week' ? dayName(((new Date(x.date + 'T12:00:00Z').getUTCDay() + 6) % 7) + 1).slice(0, 3) : x.date.slice(8)) + '</small></span>').join('') + '</div></div></div>' +
       '<h3 style="margin:10px 0 6px">' + esc(t('by_location')) + '</h3><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('location')) + '</th><th class="n">' + esc(t('reports')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th class="n">' + esc(t('k_lost')) + '</th><th>' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
@@ -514,7 +515,7 @@ function renderHelp(){
     '<div class="help-cols"><div class="card"><h2>' + esc(t('help_your_job', { r: roleName(r) })) + '</h2><p class="mute">' + esc(t('hr_' + r + '_intro')) + '</p>' + steps(r) + '</div>' +
     '<div class="card"><h2>🔁 ' + esc(t('help_flow_title')) + '</h2><ol class="help-steps">' + [1, 2, 3, 4, 5].map((i) => '<li>' + esc(t('help_flow_' + i)) + '</li>').join('') + '</ol></div></div>' +
     '<div class="card"><h2>💡 ' + esc(t('help_tips')) + '</h2><ul class="help-steps">' + Array.from({ length: TIP_COUNT }, (_, i) => '<li>' + esc(t('tip_' + (i + 1))) + '</li>').join('') + '</ul></div>' +
-    '<div class="card"><h2>❓ ' + esc(t('help_faq')) + '</h2>' + [1, 2, 3, 4, 5, 6].map((i) => '<details class="more"><summary>' + esc(t('faq_q' + i)) + '</summary><p>' + esc(t('faq_a' + i)) + '</p></details>').join('') + '</div>' +
+    '<div class="card"><h2>❓ ' + esc(t('help_faq')) + '</h2>' + [1, 2, 3, 4, 5, 6, 7].map((i) => '<details class="more"><summary>' + esc(t('faq_q' + i)) + '</summary><p>' + esc(t('faq_a' + i)) + '</p></details>').join('') + '</div>' +
     (isAdmin() ? '<div class="card"><h2>🛠 ' + esc(t('help_admin')) + '</h2><ol class="help-steps">' + [1, 2, 3, 4, 5, 6].map((i) => '<li>' + esc(t('help_admin_' + i)) + '</li>').join('') + '</ol></div>' : '');
   $('#hpRole').addEventListener('change', (e) => { helpRole = e.target.value; renderHelp(); });
 }
@@ -639,7 +640,7 @@ function qsMhHtml(d){
 }
 // Delay record: lost time from the reports, by cause and contractor, with machines standing.
 function qsDelaysHtml(d){
-  if(!d.lines.length && !d.machines.length) return '<div class="card empty">' + esc(t('qs_no_delays')) + '</div>';
+  if(!d.lines.length && !d.machines.length && !(d.stops || []).length) return '<div class="card empty">' + esc(t('qs_no_delays')) + '</div>';
   const cost = d.costs, cc = (x) => cost ? '<td class="n num">' + (x.cost == null ? '–' : num(x.cost, 2)) + '</td>' : '', ch = cost ? '<th class="n">' + esc(t('cost_aed')) + '</th>' : '';
   return '<div class="kpis"><div class="kpi"><span>⏸️ ' + esc(t('k_lost')) + '</span><b class="num">' + num(d.total_mh, 1) + '</b><small>' + esc(t('manhrs')) + '</small></div>' +
       (cost ? '<div class="kpi"><span>' + esc(t('cost_aed')) + '</span><b class="num">' + num(d.total_cost, 2) + '</b></div>' : '') + '</div>' +
@@ -651,6 +652,8 @@ function qsDelaysHtml(d){
       d.lines.map((x) => '<tr><td class="num">' + esc(fmtDate(x.date)) + '</td><td class="num">' + esc(x.code || '') + '</td><td>' + esc(x.location) + '</td><td>' + esc(x.contractor) + '</td><td>' + esc(x.cause) + (x.note ? '<br><span class="mute">' + esc(x.note) + '</span>' : '') + '</td><td class="n num">' + num(x.workers) + '</td><td class="n num">' + num(x.hours, 1) + '</td><td class="n num">' + num(x.manhours, 1) + '</td>' + cc(x) + '</tr>').join('') + '</tbody></table></div></div>' : '') +
     (d.machines.length ? '<div class="card"><h2>🏗️ ' + esc(t('qs_machines_standing')) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('date')) + '</th><th>' + esc(t('report_no')) + '</th><th>' + esc(t('location')) + '</th><th>' + esc(t('equipment')) + '</th><th class="n">' + esc(t('hours')) + '</th><th>' + esc(t('note')) + '</th></tr></thead><tbody>' +
       d.machines.map((x) => '<tr><td class="num">' + esc(fmtDate(x.date)) + '</td><td class="num">' + esc(x.code || '') + '</td><td>' + esc(x.location) + '</td><td>' + esc(x.equipment) + (+x.units > 1 ? ' ×' + num(x.units) : '') + '</td><td class="n num">' + num(x.hours_standing, 1) + '</td><td>' + esc(x.note || '') + '</td></tr>').join('') + '</tbody></table></div></div>' : '') +
+    ((d.stops || []).length ? '<div class="card"><h2>⛔ ' + esc(t('stopped_days')) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('dates')) + '</th><th>' + esc(t('stop_where')) + '</th><th>' + esc(t('main_reason')) + '</th><th>' + esc(t('note')) + '</th><th>' + esc(t('stop_by')) + '</th></tr></thead><tbody>' +
+      d.stops.map((x) => '<tr><td class="num">' + esc(stopDates(x)) + '</td><td>' + esc(stopWhere(x)) + '</td><td>' + esc(stopIcon(x.reason) + ' ' + t('stop_' + x.reason)) + '</td><td>' + esc(x.note || '') + '</td><td>' + esc(x.by || '') + '</td></tr>').join('') + '</tbody></table></div></div>' : '') +
     '<p class="hint">' + esc(t('qs_delays_hint')) + '</p>';
 }
 function qsSignoffsHtml(list){
@@ -664,6 +667,7 @@ function qsSections(tab, d){
     { title: t('qs_delay_lines'), rows: d.lines.map((x) => Object.assign({ [t('date')]: x.date, [t('report_no')]: x.code || '', [t('location')]: x.location, [t('agency')]: x.contractor, [t('main_reason')]: x.cause, [t('note')]: x.note || '', [t('workers')]: x.workers, [t('hours')]: x.hours, [t('k_manhours')]: x.manhours }, d.costs ? { [t('cost_aed')]: x.cost ?? '' } : {})) },
     { title: t('qs_by_cause'), rows: d.by_cause.map((x) => Object.assign({ [t('main_reason')]: x.cause, [t('k_manhours')]: x.manhours }, d.costs ? { [t('cost_aed')]: x.cost ?? '' } : {})) },
     { title: t('qs_by_contractor'), rows: d.by_contractor.map((x) => Object.assign({ [t('agency')]: x.contractor, [t('k_manhours')]: x.manhours }, d.costs ? { [t('cost_aed')]: x.cost ?? '' } : {})) },
+    { title: t('stopped_days'), rows: (d.stops || []).map((x) => ({ [t('from')]: x.from, [t('to')]: x.to, [t('stop_where')]: stopWhere(x), [t('main_reason')]: t('stop_' + x.reason), [t('note')]: x.note || '', [t('stop_by')]: x.by || '' })) },
     { title: t('qs_machines_standing'), rows: d.machines.map((x) => ({ [t('date')]: x.date, [t('report_no')]: x.code || '', [t('location')]: x.location, [t('equipment')]: x.equipment, [t('hours')]: x.hours_standing, [t('note')]: x.note || '' })) }, sig];
   if(tab === 'qty') return [
     { title: t('qs_by_boq'), rows: d.totals.map((x) => ({ [t('boq_code')]: x.boq || '', [t('activity')]: x.activity, [t('unit')]: x.unit, [t('qs_qty_all')]: x.quantity, [t('qs_qty_ok')]: x.approved })) },
@@ -713,4 +717,80 @@ async function qsBoq(body){
       toast(t('saved')); qsBoq(body);
     }catch(e){ $('#bqErr', body).textContent = errText(e); b.disabled = false; }
   });
+}
+
+/* ------------------------------------------------- stopped days (build 3.5) */
+const STOP_REASONS = ['holiday', 'weather', 'incident', 'authority', 'other'];
+function stopIcon(k){ return { holiday: '🎉', weather: '🌧️', incident: '⚠️', authority: '🏛️', other: '✋' }[k] || '⛔'; }
+function stopDates(x){ return x.from === x.to ? fmtDate(x.from) : fmtDate(x.from) + ' – ' + fmtDate(x.to); }
+function stopWhere(x){ return x.whole_site ? t('whole_site') : (x.locations || []).join(', '); }
+function stopLine(x){ return t('stop_line', { where: stopWhere(x), dates: stopDates(x), why: t('stop_' + x.reason) + (x.note ? ' – ' + x.note : '') }); }
+function stopsCardHtml(list){
+  if(!list || !list.length) return '';
+  return '<div class="card stopcard" id="dStops"><h2>⛔ ' + esc(t('stopped_days')) + helpBtn('h_stops') + '</h2>' +
+    list.map((x) => '<p style="margin:4px 0">' + esc(stopIcon(x.reason)) + ' ' + esc(stopLine(x)) + '</p>').join('') + '<p class="hint">' + esc(t('stops_not_counted')) + '</p></div>';
+}
+// Home: today's and tomorrow's stops for my places.
+async function homeStops(){
+  const today = todayStr();
+  const d = await rpc('stops', { p_site: state.siteId, p_from: today, p_to: addDays(today, 1) }).catch(() => null);
+  const el = $('#hStops'); if(!el || state.view !== 'home' || !d || !d.list.length) return;
+  el.innerHTML = d.list.map((x) => '<div class="banner stopban tap" data-go="stops">' + esc(stopIcon(x.reason)) + ' <b>' + esc(t(x.from <= today ? 'stopped_today' : 'stopped_tomorrow', { where: stopWhere(x) })) + '</b> ' +
+    esc(t('stop_' + x.reason) + (x.note ? ' – ' + x.note : '')) + (x.to > today ? ' <span class="mute">(' + esc(stopDates(x)) + ')</span>' : '') +
+    '<br><small>' + esc(t('stop_no_report')) + '</small></div>').join('');
+}
+async function renderStops(){
+  const today = todayStr();
+  $('#view').innerHTML = '<button class="btn s" data-go="more" style="margin-bottom:10px">← ' + esc(t('back')) + '</button>' +
+    '<h1 style="font-size:20px;margin-bottom:4px">⛔ ' + esc(t('stopped_days')) + helpBtn('h_stops') + '</h1><p class="mute" style="margin:0 0 10px">' + esc(t('stops_sub')) + '</p><div id="spBody">' + skeleton() + '</div>';
+  let d; try{ d = await rpc('stops', { p_site: state.siteId, p_from: addDays(today, -60), p_to: addDays(today, 340) }); }
+  catch(e){ $('#spBody').innerHTML = '<div class="card empty">' + esc(errText(e)) + '</div>'; return; }
+  if(state.view !== 'stops') return;
+  const ahead = d.list.filter((x) => x.to >= today), past = d.list.filter((x) => x.to < today).reverse();
+  const card = (x) => '<div class="card stopcard"><div class="row" style="justify-content:space-between;align-items:flex-start"><div><h2 style="margin:0 0 4px">' + esc(stopIcon(x.reason)) + ' ' + esc(t('stop_' + x.reason)) + ' <small class="num">' + esc(stopDates(x)) + '</small></h2>' +
+    '<p style="margin:0"><b>' + esc(stopWhere(x)) + '</b>' + (x.note ? ' · ' + esc(x.note) : '') + '</p><p class="mute" style="margin:4px 0 0">' + esc(t('stop_added_by', { n: x.by || '', d: fmtDate(x.at) })) + '</p></div>' +
+    (x.can_delete ? '<button class="btn s d" data-del="' + x.id + '">' + esc(t('remove')) + '</button>' : '') + '</div></div>';
+  $('#spBody').innerHTML = (d.can_add ? '<button class="btn p block" id="spAdd" style="margin-bottom:12px">+ ' + esc(t('stop_add')) + '</button>' : '') +
+    '<h2 style="font-size:17px;margin:6px 0">' + esc(t('stops_ahead')) + '</h2>' + (ahead.length ? ahead.map(card).join('') : '<div class="card empty">' + esc(t('stops_none')) + '</div>') +
+    (past.length ? '<h2 style="font-size:17px;margin:14px 0 6px">' + esc(t('stops_past')) + '</h2>' + past.map(card).join('') : '');
+  const add = $('#spAdd'); if(add) add.addEventListener('click', () => stopForm(d));
+  $('#spBody').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-del]'); if(!b) return;
+    if(!(await confirmBox(t('stop_remove_q'), t('remove')))) return;
+    try{ await rpc('delete_stop', { p_site: state.siteId, p_id: b.dataset.del }); toast(t('stop_removed')); renderStops(); }catch(x){ toast(errText(x)); }
+  });
+}
+function stopForm(d){
+  const today = todayStr(), mine = (state.data.locations || []).filter((l) => l.mine || d.whole_site);
+  openModal(modalHead('⛔ ' + esc(t('stop_add'))) +
+    '<div class="row"><div class="grow"><label class="f" for="spFrom">' + esc(t('from')) + '</label><input type="date" id="spFrom" value="' + today + '" min="' + addDays(today, -60) + '"></div>' +
+    '<div class="grow"><label class="f" for="spTo">' + esc(t('to')) + '</label><input type="date" id="spTo" value="' + today + '" min="' + addDays(today, -60) + '"></div></div>' +
+    '<label class="f" style="margin-top:10px">' + esc(t('stop_where')) + '</label><div class="chips" id="spLocs">' +
+      (d.whole_site ? '<button type="button" class="chip" data-all="1" aria-pressed="false">🏗️ ' + esc(t('whole_site')) + '</button>' : '') +
+      mine.map((l) => '<button type="button" class="chip" data-loc="' + l.id + '" aria-pressed="false">' + esc(l.name) + '</button>').join('') + '</div>' +
+    '<label class="f" style="margin-top:10px">' + esc(t('main_reason')) + '</label><div class="chips" id="spWhy">' +
+      STOP_REASONS.map((k) => '<button type="button" class="chip" data-why="' + k + '" aria-pressed="' + (k === 'weather') + '">' + stopIcon(k) + ' ' + esc(t('stop_' + k)) + '</button>').join('') + '</div>' +
+    '<label class="f" for="spNote" style="margin-top:10px">' + esc(t('note')) + '</label><input id="spNote" maxlength="300" placeholder="' + esc(t('stop_note_eg')) + '">' +
+    '<p class="hint">' + esc(t('stops_not_counted')) + '</p><p class="err" id="spErr" role="alert"></p><button class="btn p block" id="spOk">' + esc(t('save')) + '</button>',
+    (box, close) => {
+      $('#spLocs', box).addEventListener('click', (e) => {
+        const b = e.target.closest('.chip'); if(!b) return;
+        const on = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', on);
+        if(b.dataset.all && on) $$('[data-loc]', box).forEach((x) => x.setAttribute('aria-pressed', 'false'));
+        if(b.dataset.loc && on){ const a = $('[data-all]', box); if(a) a.setAttribute('aria-pressed', 'false'); }
+      });
+      $('#spWhy', box).addEventListener('click', (e) => { const b = e.target.closest('[data-why]'); if(!b) return; $$('[data-why]', box).forEach((x) => x.setAttribute('aria-pressed', x === b)); });
+      $('#spFrom', box).addEventListener('change', (e) => { const to = $('#spTo', box); if(!to.value || to.value < e.target.value) to.value = e.target.value; });
+      $('#spOk', box).addEventListener('click', async () => {
+        const err = $('#spErr', box); err.textContent = '';
+        const all = $('[data-all][aria-pressed="true"]', box), locs = $$('[data-loc][aria-pressed="true"]', box).map((b) => b.dataset.loc);
+        if(!all && !locs.length){ err.textContent = t('stop_pick_place'); return; }
+        const ok = $('#spOk', box); ok.disabled = true;
+        try{
+          await rpc('save_stop', { p_site: state.siteId, p: { from: $('#spFrom', box).value, to: $('#spTo', box).value, location_ids: all ? [] : locs,
+            reason: ($('[data-why][aria-pressed="true"]', box) || {}).dataset.why, note: $('#spNote', box).value.trim() } });
+          close(); toast(t('saved')); renderStops();
+        }catch(x){ err.textContent = errText(x); ok.disabled = false; }
+      });
+    }, { sticky: true });
 }
