@@ -45,16 +45,16 @@ function evalSum(src){
   try{ const v = expr(); return i === s.length && isFinite(v) ? v : NaN; }catch(e){ return NaN; }
 }
 const CALCS = [
-  { key: 'sum', icon: '🧮', unit: '', fields: [{ k: 'expr', label: 'calc_expr', ph: '12*3.5+8' }],
+  { key: 'sum', icon: '🧮', unit: '', fields: [{ k: 'expr', label: 'calc_expr', ph: '12*3.5+8', help: 'calc_help_sum' }],
     calc: (v) => v.expr, show: (v, raw) => raw.expr },
-  { key: 'area', icon: '📐', unit: 'm²', fields: [{ k: 'l', label: 'calc_length', u: 'm' }, { k: 'h', label: 'calc_height', u: 'm' },
-      { k: 'n', label: 'calc_times', def: '1' }, { k: 'o', label: 'calc_openings', u: 'm²', def: '0' }],
+  { key: 'area', icon: '📐', unit: 'm²', fields: [{ k: 'l', label: 'calc_length', u: 'm', help: 'calc_h_len' }, { k: 'h', label: 'calc_height_w', u: 'm', help: 'calc_h_height' },
+      { k: 'n', label: 'calc_times_area', def: '1', help: 'calc_h_times_area' }, { k: 'o', label: 'calc_openings', u: 'm²', def: '0', help: 'calc_h_open' }],
     calc: (v) => v.l * v.h * v.n - v.o, show: (v) => v.l + ' × ' + v.h + (v.n !== 1 ? ' × ' + v.n : '') + (v.o ? ' − ' + v.o : '') },
-  { key: 'volume', icon: '🧊', unit: 'm³', fields: [{ k: 'l', label: 'calc_length', u: 'm' }, { k: 'w', label: 'calc_width', u: 'm' },
-      { k: 'd', label: 'calc_depth', u: 'm' }, { k: 'n', label: 'calc_times', def: '1' }],
+  { key: 'volume', icon: '🧊', unit: 'm³', fields: [{ k: 'l', label: 'calc_length', u: 'm', help: 'calc_h_len' }, { k: 'w', label: 'calc_width', u: 'm', help: 'calc_h_width' },
+      { k: 'd', label: 'calc_depth', u: 'm', help: 'calc_h_depth' }, { k: 'n', label: 'calc_times_vol', def: '1', help: 'calc_h_times_vol' }],
     calc: (v) => v.l * v.w * v.d * v.n, show: (v) => v.l + ' × ' + v.w + ' × ' + v.d + (v.n !== 1 ? ' × ' + v.n : '') },
-  { key: 'rebar', icon: '🔩', unit: 'kg', fields: [{ k: 'dia', label: 'calc_dia', u: 'mm', options: [8, 10, 12, 16, 20, 25, 32], def: '12' },
-      { k: 'len', label: 'calc_bar_len', u: 'm' }, { k: 'n', label: 'calc_bars', def: '1' }],
+  { key: 'rebar', icon: '🔩', unit: 'kg', fields: [{ k: 'dia', label: 'calc_dia', u: 'mm', options: [8, 10, 12, 16, 20, 25, 32], def: '12', help: 'calc_h_dia' },
+      { k: 'len', label: 'calc_bar_len', u: 'm', help: 'calc_h_barlen' }, { k: 'n', label: 'calc_bars', def: '1', help: 'calc_h_bars' }],
     // steel weight per metre = diameter² / 162 (kg/m, diameter in mm)
     calc: (v) => v.dia * v.dia / 162 * v.len * v.n, show: (v) => v.dia + '² ÷ 162 × ' + v.len + ' × ' + v.n }
 ];
@@ -64,7 +64,7 @@ function openCalc(unit, current, use){
   const draw = (box) => {
     const c = CALCS.find((x) => x.key === kind);
     $('#cTabs', box).innerHTML = CALCS.map((x) => '<button type="button" data-k="' + x.key + '" aria-pressed="' + (x.key === kind) + '">' + x.icon + ' ' + esc(t('calc_' + x.key)) + '</button>').join('');
-    $('#cBody', box).innerHTML = c.fields.map((f) => '<div class="grow"><label class="f" for="cf_' + f.k + '">' + esc(t(f.label)) + (f.u ? ' (' + esc(f.u) + ')' : '') + '</label>' +
+    $('#cBody', box).innerHTML = c.fields.map((f) => '<div class="grow"><label class="f" for="cf_' + f.k + '">' + esc(t(f.label)) + (f.u ? ' (' + esc(f.u) + ')' : '') + (f.help ? helpBtn(f.help) : '') + '</label>' +
       (f.options ? '<select id="cf_' + f.k + '" data-k="' + f.k + '">' + f.options.map((o) => '<option' + (String(raw[f.k] ?? f.def) === String(o) ? ' selected' : '') + '>' + o + '</option>').join('') + '</select>'
                  : '<input id="cf_' + f.k + '" data-k="' + f.k + '" inputmode="text" autocomplete="off" placeholder="' + esc(f.ph || f.def || '') + '" value="' + esc(raw[f.k] ?? (kind === 'sum' && current ? current : f.def ?? '')) + '">') + '</div>').join('') +
       '<p class="hint" style="flex-basis:100%">' + esc(t('calc_help_' + kind)) + '</p>';

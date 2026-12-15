@@ -7,7 +7,8 @@
   [headers.values]
     X-Content-Type-Options = "nosniff"
     Referrer-Policy = "same-origin"
-    X-Frame-Options = "DENY"
+    # Only this app and Netlify's own preview pane may show the app inside a frame.
+    Content-Security-Policy = "frame-ancestors 'self' https://app.netlify.com https://*.netlify.com"
 
 [[headers]]
   for = "/sw.js"

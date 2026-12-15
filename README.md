@@ -1,6 +1,6 @@
 # AHCD Productivity Tracker
 
-Build 3.2. A phone app for daily labour and productivity reports on construction sites. It runs on
+Build 3.3. A phone app for daily labour and productivity reports on construction sites. It runs on
 **Netlify** (the app) and **Supabase** (the database, sign-in and photos), the same way as the Site
 Observation Tracker, and installs on a phone from the browser. It has no build step and no other server.
 
@@ -8,7 +8,7 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
 
 - **Sites, then locations.** People see only the sites they are on, and inside a site only their assigned
   locations (towers, podium…). Floors and zones are typed on each report.
-- **Five roles:** charge hand, foreman, engineer, manager, executive manager. What each role can do is a
+- **Seven roles:** charge hand, foreman, engineer, manager, project manager, executive, quantity surveyor. What each role can do is a
   tick per site (Admin › What each role can do), and a person can get their own ticks.
 - **Admin is a separate tick** per site. Executives view and export but change nothing unless also admin.
   The main admin can also create sites.
@@ -80,6 +80,27 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
     and Consultant each on its own line. The daily summary prints on one A4 page.
   - Netlify's "Powered by Netlify" badge: turn it off under Project configuration › General › Powered by Netlify
     badge (if the plan allows); it is kept out of prints.
+- **Build 3.3:**
+  - **Report flow:** the charge hand or foreman signs and sends; the engineer verifies (no signature) and approves
+    (signed); the engineer sends a signed **area report** (one section per foreman) to the manager; the manager
+    verifies and approves it and sends a **manager report** to the project manager, who can send it back with a
+    comment. Executives can flag any report. The manager can approve when the engineer is away.
+  - **New roles:** project manager and **quantity surveyor**. "Reports to" on each person, **My people** for
+    managers (ticks, deadlines, away), comments and questions on reports.
+  - **Targets:** daily or weekly targets per activity and location, with carry-over; target against actual on
+    Home, the report form, the dashboard and the summaries. Foremen see the target, not the norm.
+  - **Plan and targets** on one screen. People set them only for their own locations; the whole site is for admins
+    and people with the all-locations tick.
+  - **Contractors** (was Agency), each Direct or Sub, with a split view; **labour rates** and labour cost per unit.
+  - **Summary** with Day, Week and Month; one **Share** button (Excel, PDF, CSV, WhatsApp, print).
+  - **QS screen** (QS, project manager and executive by default, "QS screen" tick): BOQ code per activity, the
+    monthly quantities sheet by BOQ item, location and contractor (all and approved), the contractor man-hours
+    statement by trade (normal and overtime, cost with the costs tick), signed by the QS and shared as Excel or PDF.
+    The QS can also set labour rates, comment and flag, but never sends or approves crew reports.
+  - **Bell:** opening it clears the number, and only the newest 5 are kept.
+  - **Help page** for every role, Home tip of the day (close it with ×), calculator help, sunlight button on phones.
+  - **Admin:** re-add or reinstate the same ID, remove locations, "Floors and areas", deadlines, empty the bin,
+    and (main admin) a clean-up of test data with a dry run first.
 
 ### How norms work
 
@@ -104,7 +125,7 @@ using the norm in force on the report date. It is never an average of percentage
 
 | Path | What it is |
 | --- | --- |
-| `index.html`, `app.js`, `tools.js`, `lang.js`, `config.js`, `supabase.js`, `sw.js`, `manifest.json`, icons, `vendor/` | The app. Upload these to Netlify. |
+| `index.html`, `app.js`, `tools.js`, `flow.js`, `lang.js`, `config.js`, `supabase.js`, `sw.js`, `manifest.json`, icons, `vendor/` | The app. Upload these to Netlify. |
 | `vendor/qrcode.js` | QR code maker (MIT licence, Kazuhiko Arase). |
 | `config.js` | Your Supabase project URL and publishable key. The only file you edit. |
 | `lang.js` | Screen words in four languages (Hindi, Urdu, Arabic machine-translated: please have them checked). |
@@ -122,7 +143,7 @@ Only two things to do: run one SQL file in Supabase, and drag one folder into Ne
    Run the same file again to upgrade an older build: it keeps all data.
 3. **You as main admin:** in the SQL Editor run this one line with your own email, name, role and first password:
    `select public.setup_main_admin('you@example.com', 'Your Name', 'manager', 'YourPassword1');`
-   (roles: `chargehand`, `super_foreman` (shown as Foreman), `engineer`, `manager`, `executive`).
+   (roles: `chargehand`, `super_foreman` (shown as Foreman), `engineer`, `manager`, `project_manager`, `executive`, `quantity_surveyor`).
 4. **App settings:** `config.js` holds the Project URL and the **publishable** key (already filled in for the WF project).
    Never the secret / service_role key.
 5. **Netlify:** Add new site › Deploy manually › drag in the app folder (or connect this repo, no build command, publish folder `.`).
@@ -138,16 +159,17 @@ that only site admins can use, so no secret key exists anywhere in the app.
 More › Admin › People › **Add a person**: employee ID (for example `WF1234`) or email, name, role, locations
 and the admin tick. Type a first password, or leave it empty and the app shows a **QR code** to send instead. People with an ID sign in with the ID; behind the scenes it is
 `wf1234@wf.local`. Tap a person to change their role, locations, own ticks or password, or to switch them off.
-Someone already on another site is added with **Add someone from another site**.
+Typing the ID of someone already on another site adds them here and keeps their name, role and password;
+an ID that was switched off is brought back.
 
 ## Checks
 
-- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (168 checks).
-- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (132 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
+- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (252 checks).
+- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (142 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
 
 ## Status
 
-Build 3.2 is ready to try. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
+Build 3.3 is ready to try. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
 re-run). It has been checked on a local copy of the database and in phone-sized and computer-sized browsers,
 not yet on a live Supabase project or on real phones. The productivity norms start empty, and Hindi, Urdu and
 Arabic need checking by site staff.

@@ -1,7 +1,7 @@
 // Service worker: lets the app open with no signal once it has been opened with signal.
 // Change CACHE_NAME whenever any app file changes, so phones pick up the new build.
-const CACHE_NAME = 'ahcd-productivity-b3-2';
-const SHELL = ['./', './index.html', './app.js', './lang.js', './tools.js', './config.js', './supabase.js', './manifest.json', './icon-192.png', './icon-512.png', './logo.png'];
+const CACHE_NAME = 'ahcd-productivity-b3-3';
+const SHELL = ['./', './index.html', './app.js', './lang.js', './tools.js', './flow.js', './config.js', './supabase.js', './manifest.json', './icon-192.png', './icon-512.png', './logo.png'];
 const RUNTIME = ['https://cdn.sheetjs.com/'];   // Excel tool: kept after its first use
 
 self.addEventListener('install', (e) => {

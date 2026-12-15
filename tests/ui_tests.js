@@ -33,6 +33,7 @@ const MIME = { '.html': 'text/html', '.js': 'application/javascript', '.json': '
   await add('m300', 'Mgr Sara', 'manager', ['TA', 'TB', 'TC', 'TD', 'TE', 'POD']);
   await add('x400', 'Exec Omar', 'executive', []);
   await add('f500', 'Foreman Tower B', 'super_foreman', ['TB']);
+  await add('q600', 'QS Huda', 'quantity_surveyor', []);
 
   const browser = await chromium.launch();
   const errors = [];
@@ -64,10 +65,12 @@ async function newPage(){
     await page.waitForSelector('#app:not([hidden])', { timeout: 8000 });
   }
   async function signOutUI(page){ await page.evaluate(() => scrollTo(0, 0)); await page.waitForTimeout(80); await page.click('nav:visible [data-v=more]'); await page.click('#mOut'); await page.waitForSelector('#authLogin'); }
-  async function sign(page){
-    const pad = await page.$('#sPad'); const b = await pad.boundingBox();
-    await page.mouse.move(b.x + 20, b.y + 100); await page.mouse.down();
-    for(let i = 1; i <= 12; i++) await page.mouse.move(b.x + 20 + i * 18, b.y + 100 + (i % 2 ? -30 : 30));
+  async function sign(page, sel = '#sPad'){
+    const pad = await page.$(sel); if(!pad) return;   // build 3.3: verify and return need no signature
+    await pad.scrollIntoViewIfNeeded(); const b = await pad.boundingBox();
+    const my = b.y + b.height / 2, amp = Math.min(30, b.height / 3);
+    await page.mouse.move(b.x + 20, my); await page.mouse.down();
+    for(let i = 1; i <= 12; i++) await page.mouse.move(b.x + 20 + i * 18, my + (i % 2 ? -amp : amp));
     await page.mouse.up();
   }
   const text = (page, sel) => page.$eval(sel, (e) => e.textContent);
@@ -87,6 +90,7 @@ async function newPage(){
   };
   // Send the report form, answering the "man-hours not on anything" and "already reported" questions.
   async function submitEntry(page, expectRegister = true){
+    await sign(page, '#ePad');   // build 3.3: the sender signs every report
     await page.click('#eSubmit');
     for(let i = 0; i < 3; i++){
       const hit = await Promise.race([page.waitForSelector('#cOk', { timeout: 2500 }).then(() => 'ok').catch(() => null),
@@ -164,7 +168,7 @@ async function newPage(){
     await shot(page, '04-people'); await fits(page, 'people');
     await page.click('#aTabs [data-tab=ticks]'); await page.waitForSelector('.perm-grid');
     const nperm = (await A('select count(*)::int n from public.permission_keys'))[0].n;
-    ok('the ticks grid shows every permission for 5 roles', (await page.$$('.perm-grid input[type=checkbox]')).length === nperm * 5);
+    ok('the ticks grid shows every permission for 7 roles', (await page.$$('.perm-grid input[type=checkbox]')).length === nperm * 7);
     ok('foremen and charge hands have no dashboard by default', (await A("select count(*)::int n from public.role_permissions rp join public.sites s on s.id = rp.site_id where s.code = 'WF' and rp.perm = 'loc_dashboard' and rp.role in ('chargehand','super_foreman') and rp.allowed"))[0].n === 0);
     await page.click('#aTabs [data-tab=lists]'); await page.waitForSelector('[data-kind=agencies]');
     await page.click('[data-kind=agencies] [data-new]'); await page.fill('#liName', 'Al Noor Contracting'); await page.click('#liSave');
@@ -257,7 +261,7 @@ async function newPage(){
     ok('the calculator puts the answer in the quantity box', await page.$eval('#eWork [data-k=quantity]', (i) => i.value) === '140');
     await page.fill('#eWork [data-k=workers]', '16'); await page.fill('#eWork [data-k=hours]', '8');
     ok('the bar adds up workers', (await text(page, '#eSum')).includes('23'), await text(page, '#eSum'));
-    ok('an activity with no norm says Norm pending', (await text(page, '#eWork')).includes('Norm pending'));
+    ok('a foreman sees no norm figures on the form', !(await text(page, '#eWork')).includes('Norm pending'));
     // idle time with picture tiles
     const other = await id("select id from public.idle_reasons where key = 'other'");
     await page.click('#eAddIdle'); await page.waitForSelector('.tiles .tile');
@@ -266,7 +270,7 @@ async function newPage(){
     await page.click('.tile[data-id="' + other + '"]');
     await page.fill('.idle-line [data-k=workers]', '3'); await page.fill('.idle-line [data-k=hours]', '2');
     ok('the idle line shows the lost man-hours', (await text(page, '.idle-line')).includes('6'));
-    await page.click('#eSubmit');
+    await sign(page, '#ePad'); await page.click('#eSubmit');
     ok('Other with nothing typed is stopped', (await text(page, '#eErr')).includes('type the reason'), await text(page, '#eErr'));
     await page.fill('.idle-line [data-k=note]', 'Waiting for the hoist');
     // a tower crane
@@ -302,7 +306,7 @@ async function newPage(){
     await page.click('#eCopy'); await page.waitForFunction(() => document.querySelector('#eFloorSel').value === 'L14');
     ok('Copy yesterday fills floor, labour, crane, and leaves quantities empty', await page.$eval('#eWork [data-k=quantity]', (i) => i.value) === '' && (await text(page, '#eSum')).includes('23') && !!(await page.$('.eq-line')));
     await page.fill('#eWork [data-k=quantity]', '150');
-    await page.click('#eSubmit');
+    await sign(page, '#ePad'); await page.click('#eSubmit');
     await page.waitForFunction(() => document.querySelector('.modal') && document.querySelector('.modal').textContent.length > 10);
     let sawDup = false;
     for(let i = 0; i < 3 && await page.$('#cOk'); i++){ if((await text(page, '.modal')).includes('Already reported')) sawDup = true; await page.click('#cOk'); await page.waitForTimeout(300); }
@@ -314,7 +318,7 @@ async function newPage(){
     await page.click('nav:visible [data-v=new]'); await page.waitForSelector('#eCopy');
     await page.selectOption('#eFloorSel', 'L15');
     await (await (await page.$$('#eTrades [data-trade]'))[0].$('input')).fill('5');
-    await page.click('#eSubmit');
+    await sign(page, '#ePad'); await page.click('#eSubmit');
     for(let i = 0; i < 3; i++){ const c = await page.waitForSelector('#cOk', { timeout: 1500 }).catch(() => null); if(!c) break; await page.click('#cOk'); }
     await page.waitForSelector('#queued');
     ok('with no signal the report waits on the phone', (await text(page, '#syncPill')).includes('1'));
@@ -377,16 +381,16 @@ async function newPage(){
     await page.waitForFunction(() => document.querySelectorAll('#rBody tr[data-id]').length === 3);
     ok('the engineer sees three reports waiting', true);
     await page.click('#rBody tr[data-id]'); await page.waitForSelector('[data-act=verify]');
-    await page.click('[data-act=verify]'); await page.waitForSelector('#sPad');
-    ok('the sign-off button is off until a signature is drawn', await page.$eval('#sOk', (b) => b.disabled));
-    await page.fill('#sCom', 'Checked on site'); await sign(page);
+    await page.click('[data-act=verify]'); await page.waitForSelector('#sOk');
+    ok('verifying needs no signature (build 3.3)', !(await page.$('#sPad')) && !(await page.$eval('#sOk', (b) => b.disabled)));
+    await page.fill('#sCom', 'Checked on site');
     await page.click('#sOk');
     await page.waitForFunction(() => document.querySelector('.modal .signoffs') && document.querySelector('.modal .signoffs').textContent.includes('Checked on site'));
-    ok('the sign-off shows the signature, name, time and comment', !!(await page.$('.modal .signoffs img')));
+    ok('the sign-off shows the sender\'s signature, name, time and comment', !!(await page.$('.modal .signoffs img')));
     await closeModal(page);
     await page.click('#rBody tr[data-id]:nth-child(2)'); await page.waitForSelector('[data-act=return]');
     await page.click('[data-act=return]'); await sign(page);
-    ok('returning needs a comment as well as a signature', await page.$eval('#sOk', (b) => b.disabled));
+    ok('returning needs a comment', await page.$eval('#sOk', (b) => b.disabled));
     await page.fill('#sCom', 'Quantity looks high'); await page.click('#sOk');
     await page.waitForFunction(() => document.querySelector('.modal') && document.querySelector('.modal').textContent.includes('Quantity looks high'));
     await closeModal(page);
@@ -428,12 +432,12 @@ async function newPage(){
     await signOutUI(page);
 
     // ------------------------------------------------------------- executive
-    await signIn(page, 'x400');
+    await signIn(page, 'x400'); await page.waitForSelector('nav:visible [data-v=more]');
     const xnav = await page.$$eval('nav:visible button > span.lbl', (els) => els.map((e) => e.textContent));
-    ok('executive nav: Home, Reports, Dashboard, More', xnav.join('|') === 'Home|Reports|Dashboard|More', xnav.join('|'));
+    ok('executive nav: Home, Reports, Dashboard, QS, More', xnav.join('|') === 'Home|Reports|Dashboard|QS|More', xnav.join('|'));
     await page.click('nav:visible [data-v=dash]'); await page.waitForSelector('#fMode [data-m=exec]');
-    await page.click('#fMode [data-m=exec]'); await page.waitForFunction(() => document.querySelector('#dashBody') && document.querySelector('#dashBody').textContent.includes('computer'));
-    ok('on a phone the big comparison tables say "open on a computer"', (await text(page, '#dashBody')).includes('computer'));
+    await page.click('#fMode [data-m=exec]'); await page.waitForFunction(() => document.querySelector('#dashBody') && document.querySelector('#dashBody').textContent.includes('Tower B'));
+    ok('on a phone the comparison tables show too (target vs actual on every screen)', !!(await page.$('#dashBody table')));
     await shot(page, '19-executive-phone'); await fits(page, 'executive dashboard');
     await page.evaluate(() => { window.__toasts = []; new MutationObserver(() => { const t = document.querySelector('.toast'); if(t) window.__toasts.push(t.textContent); }).observe(document.body, { subtree: true, childList: true, characterData: true }); });
     await page.click('#dDl'); await page.waitForSelector('.dl-list [data-k=csv]');
@@ -448,6 +452,35 @@ async function newPage(){
     await page.click('nav:visible [data-v=home]'); await page.waitForTimeout(500);
     await shot(page, '20-urdu-home'); await fits(page, 'Urdu home');
     await page.click('nav:visible [data-v=more]'); await page.selectOption('#mLang', 'en');
+    await signOutUI(page);
+    await ctx.close();
+
+    // ------------------------------------------------------- quantity surveyor
+    ({ page, ctx } = await newPage());
+    await page.setViewportSize({ width: 360, height: 740 });
+    await signIn(page, 'q600'); await page.waitForSelector('nav:visible [data-v=qs]');
+    const qnav = await page.$$eval('nav:visible button > span.lbl', (els) => els.map((e) => e.textContent));
+    ok('QS nav: no New report, a QS button', qnav.join('|') === 'Home|Reports|Dashboard|QS|More', qnav.join('|'));
+    await page.click('nav:visible [data-v=qs]'); await page.waitForSelector('[data-qt=boq]');
+    await page.click('[data-qt=boq]'); await page.waitForSelector('[data-boq="' + shut + '"] [data-f=code]');
+    await page.fill('[data-boq="' + shut + '"] [data-f=code]', '03.110'); await page.fill('[data-boq="' + shut + '"] [data-f=description]', 'Formwork to slabs');
+    await page.click('#bqSave'); await page.waitForTimeout(600);
+    ok('the QS gives an activity its BOQ code', (await A("select code from public.activity_boq"))[0]?.code === '03.110');
+    await shot(page, '19b-qs-boq'); await fits(page, 'QS BOQ codes');
+    await page.click('[data-qt=qty]'); await page.waitForSelector('#qsSheet');
+    ok('the monthly quantities sheet lists the shuttering under its BOQ code', (await text(page, '#qsSheet')).includes('03.110') && (await text(page, '#qsSheet')).includes('Shuttering'));
+    await shot(page, '19c-qs-quantities'); await fits(page, 'QS quantities');
+    await page.click('[data-qt=mh]'); await page.waitForSelector('#qsSheet');
+    ok('the man-hours statement shows contractors with normal and overtime hours', (await text(page, '#qsSheet')).includes('Al Noor Contracting') && (await text(page, '#qsSheet')).includes('Overtime'));
+    await page.click('#qsSign'); await page.waitForSelector('#qsPad');
+    ok('signing is off until the QS signs', await page.$eval('#qsOk', (b) => b.disabled));
+    await sign(page, '#qsPad'); await page.click('#qsOk');
+    await page.waitForFunction(() => document.querySelector('#qsSheet .signoffs img'));
+    ok('the signed statement shows the QS signature and name', (await text(page, '#qsSheet .signoffs')).includes('QS Huda'));
+    await shot(page, '19d-qs-manhours'); await fits(page, 'QS man-hours');
+    await page.click('#qsDl'); await page.waitForSelector('.dl-list [data-k=pdf]');
+    const [qx] = await Promise.all([page.waitForEvent('download', { timeout: 15000 }), page.click('.dl-list [data-k=pdf]')]);
+    ok('the man-hours statement downloads as a PDF', /\.pdf$/.test(qx.suggestedFilename()), qx.suggestedFilename());
     await signOutUI(page);
     await ctx.close();
 
