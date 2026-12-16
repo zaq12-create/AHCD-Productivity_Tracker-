@@ -244,6 +244,12 @@ an ID that was switched off is brought back.
 
 ## Planned (not built yet)
 
+- **Next build (waiting for a go):** each rate in one clear place.
+  - Labour rates screen (Admin and More): first the **general rate per trade**, used for any contractor paid by
+    the hour that has no own rate. Below it, a list of contractors; tapping one opens its own rates: hourly rates
+    per trade (direct labour, manpower supply) with the general rate shown beside each, or unit rates per activity
+    (subcontractor). The same rates also open from the contractor's form in Lists.
+  - Plant machine rates stay under Plant › Machine rates.
 - **Next build (waiting for a go):** one agreed norm per activity for the whole company.
   - Every activity has a norm, set from the activity in Lists or the Productivity screen.
   - Either side can start it: a construction manager proposes and the project manager approves, or the project
