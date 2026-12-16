@@ -248,8 +248,10 @@ an ID that was switched off is brought back.
   - "The plant team logs machines" is switched on from the start of a site, and set during site setup.
   - The plant manager gets a Plant summary (machine and crew hours, standing time, plant cost over any dates)
     on the Plant screen, without the civil dashboard.
-  - A machine's log can have several work lines in one shift (place, activity served, hours), so a mobile crane
-    that moves between towers or crews during the day is split correctly. A tower crane just keeps one line.
+  - Where the machine worked is a free note on the log, not a location field. Plant cost and hours are shown for
+    the whole site (not by tower), and only a whole-site stopped day turns machines to standing.
+  - A log can split its working hours over more than one activity served (activity + hours), so a mobile crane
+    that serves two crews in a day charges each one. A tower crane on one job keeps one line.
 - **Next build (waiting for a go):** each rate in one clear place.
   - Labour rates screen (Admin and More): first the **general rate per trade**, used for any contractor paid by
     the hour that has no own rate. Below it, a list of contractors; tapping one opens its own rates: hourly rates
