@@ -265,6 +265,13 @@ an ID that was switched off is brought back.
 
 ## Planned (not built yet)
 
+- **Next build, first (waiting for a go):** logic fixes, so the figures can be trusted.
+  - Every paid man-hour on a report is either on a work line or in idle time; the form shows any hours not
+    booked and will not send until they are, so efficiency cannot be inflated by men left off the lines.
+  - Returned reports are left out of the dashboard and summaries, as they already are on the cost screen, and
+    are listed apart as "returned, waiting to be sent again".
+  - When two reports for the same place, day and floor claim the same activity, the second foreman is warned and
+    the checking engineer sees a "same work claimed twice?" flag on both, to confirm or return one.
 - **Next build (waiting for a go):** a tidier Admin.
   - Every Admin section folds open and closed like Site settings: each list in Lists on its own (contractors,
     trades, equipment ...), Sites, Locations and Recently deleted. On Labour rates, the general rates and the
