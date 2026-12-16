@@ -265,6 +265,16 @@ an ID that was switched off is brought back.
 
 ## Planned (not built yet)
 
+- **Next build (waiting for a go):** a tidier Admin.
+  - Every Admin section folds open and closed like Site settings: each list in Lists on its own (contractors,
+    trades, equipment ...), Sites, Locations and Recently deleted. On Labour rates, the general rates and the
+    contractors' own rates each fold too.
+  - The Admin header and the column headings of "What each role can do" stay on screen while scrolling, so you
+    always know which box you are ticking.
+- **Next build (waiting for a go):** a Backup page in Admin.
+  - One tap downloads all the site's data as an Excel file (one sheet per table) or a zip of CSV files, to keep
+    monthly or daily copies. It is a readable copy for safekeeping and checking; putting it back is a manual
+    import, so the full restore stays with Supabase's own backups.
 - **Parked for later:** full payroll cost, plant hire contracts, and a full site-rules setup (holiday list,
   off-day and holiday rates, midday-break dates, week start, currency).
 
