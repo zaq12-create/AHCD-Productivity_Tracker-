@@ -251,8 +251,11 @@ an ID that was switched off is brought back.
     dispute it with a reason and their own figure; they agree a number and that becomes the norm.
   - While a proposal or dispute is open, the old norm stays in force. An activity with no agreed norm yet shows
     "Norm pending" and no efficiency.
-  - One agreed norm per activity across all sites, so efficiency compares like for like. Engineers no longer set
-    norms. Suggested norms from the crews' last 28 days are only a starting point.
+  - Engineers can propose a norm, or flag an existing one for review with a reason and their own figure; that
+    sends it to the construction manager and project manager to review. Engineers cannot approve. Who can
+    propose, flag and approve is set by ticks.
+  - One agreed norm per activity across all sites, so efficiency compares like for like. Suggested norms from the
+    crews' last 28 days are only a starting point.
 - **Next build (waiting for a go):** clearer help on the report form's photos.
   - The 📷 on a work-done line is the photo of that line's work, as proof of the quantity.
   - "Remarks, photos and files" gets examples of what to attach: photos of problems (no material, rain stop,
