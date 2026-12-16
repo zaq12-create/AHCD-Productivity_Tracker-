@@ -244,6 +244,11 @@ an ID that was switched off is brought back.
 
 ## Planned (not built yet)
 
+- **Next build (waiting for a go):** clearer help on the report form's photos.
+  - The 📷 on a work-done line is the photo of that line's work, as proof of the quantity.
+  - "Remarks, photos and files" gets examples of what to attach: photos of problems (no material, rain stop,
+    blocked area), a delivery note, permit, inspection sheet or written site instruction, and an end-of-day shot
+    of the area.
 - **Parked for later:** full payroll cost, plant hire contracts, and a full site-rules setup (holiday list,
   off-day and holiday rates, midday-break dates, week start, currency).
 
