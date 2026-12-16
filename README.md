@@ -235,7 +235,9 @@ an ID that was switched off is brought back.
     trade's rate, as now.
   - **Subcontractors:** no hourly rates and no "missing rate" warning for their workers. Their cost is quantity
     done × their unit rate (per m², m³, kg, m, nos) for that activity, with start dates. Their workers and hours
-    still count for headcount and productivity.
+    still count for headcount and productivity. Efficiency works the same as for everyone (quantity done against
+    the norm for their man-hours). Their delays show as hours lost by cause, plus the work those hours should have
+    produced (hours lost × the norm, e.g. "40 m² lost"), since there is no hourly cost to put on them.
   - **Plant:** machine hours × the machine rate, plus an optional overtime rate for hours past the site's normal
     hours (empty = same rate).
   - **Hired plant that comes with its own operator:** a tick on the machine; its operator and crew are logged for
