@@ -228,6 +228,15 @@ an ID that was switched off is brought back.
 - Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (372 checks).
 - The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (173 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
 
+## Planned (not built yet)
+
+- **Build 3.8, subcontractor unit-rate costing** (waiting for the logic review and a go):
+  - Subcontractors are costed by quantity done × their unit rate (per m², m³, kg, m, nos), not by hours.
+    Unit rates by subcontractor and activity, with start dates, like the other rates.
+  - Their workers and hours still count for headcount, man-hours and productivity, but never for labour cost.
+  - Their delays are logged in hours lost (and shown as hours, not AED, unless a delay charge is agreed).
+  - Hourly rates stay for direct labour, manpower supply and plant crew; machines stay per hour.
+
 ## Status
 
 Build 3.7 is ready to try. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
