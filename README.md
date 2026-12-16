@@ -244,12 +244,15 @@ an ID that was switched off is brought back.
 
 ## Planned (not built yet)
 
-- **Next build (waiting for a go):** one approved norm per activity for the whole company.
-  - Construction managers propose a norm; only the project manager or an executive approves it. Engineers no longer
-    set norms.
-  - One approved norm per activity across all sites, so efficiency compares like for like. A proposal waiting for
-    approval shows as "Norm pending", and efficiency for that activity is not shown until it is approved.
-  - Suggested norms from the crews' own last 28 days become a starting point for the proposal only, never the norm.
+- **Next build (waiting for a go):** one agreed norm per activity for the whole company.
+  - Every activity has a norm, set from the activity in Lists or the Productivity screen.
+  - Either side can start it: a construction manager proposes and the project manager approves, or the project
+    manager or an executive sets it. Either way the other side (construction manager or project manager) can
+    dispute it with a reason and their own figure; they agree a number and that becomes the norm.
+  - While a proposal or dispute is open, the old norm stays in force. An activity with no agreed norm yet shows
+    "Norm pending" and no efficiency.
+  - One agreed norm per activity across all sites, so efficiency compares like for like. Engineers no longer set
+    norms. Suggested norms from the crews' last 28 days are only a starting point.
 - **Next build (waiting for a go):** clearer help on the report form's photos.
   - The 📷 on a work-done line is the photo of that line's work, as proof of the quantity.
   - "Remarks, photos and files" gets examples of what to attach: photos of problems (no material, rain stop,
