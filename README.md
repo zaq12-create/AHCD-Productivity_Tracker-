@@ -244,6 +244,10 @@ an ID that was switched off is brought back.
 
 ## Planned (not built yet)
 
+- **Next build (waiting for a go):** plant team.
+  - "The plant team logs machines" is switched on from the start of a site, and set during site setup.
+  - The plant manager gets a Plant summary (machine and crew hours, standing time, plant cost over any dates)
+    on the Plant screen, without the civil dashboard.
 - **Next build (waiting for a go):** each rate in one clear place.
   - Labour rates screen (Admin and More): first the **general rate per trade**, used for any contractor paid by
     the hour that has no own rate. Below it, a list of contractors; tapping one opens its own rates: hourly rates
