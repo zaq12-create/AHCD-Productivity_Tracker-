@@ -616,7 +616,7 @@ insert into public.permission_keys (key, label, sort_order) values
   ('loc_dashboard',  'Location dashboard (their locations)', 6),
   ('exec_dashboard', 'Executive dashboard (all locations of the site)', 7),
   ('export',         'Export Excel, CSV, PDF and the WhatsApp summary', 8),
-  ('set_norms',      'Set productivity norms for the site', 9),
+  ('set_norms',      'Propose a productivity norm, or ask for one to be reviewed', 9),
   ('all_locations',  'See all locations of the site without being assigned', 10),
   ('area_report',    'Send a combined area report from approved crew reports (signed)', 11),
   ('review_area',    'Verify and approve the area reports of engineers (signed)', 12),
@@ -633,7 +633,8 @@ insert into public.permission_keys (key, label, sort_order) values
   ('plant_log',      'Log machines: hours working and standing, activity served and plant crew', 23),
   ('plant_check',    'Check plant logs (a construction manager only when no plant manager is on site)', 24),
   ('plant_report',   'Send the plant manager''s daily report and manage the machines list', 25),
-  ('plant_view',     'See the plant figures of the whole site', 26)
+  ('plant_view',     'See the plant figures of the whole site', 26),
+  ('approve_norms',  'Approve productivity norms (one norm per activity for every site)', 27)
 on conflict (key) do update set label = excluded.label, sort_order = excluded.sort_order;
 
 -- Starting ticks for a new site (Abdul's table, 14 Dec 2026).
@@ -665,6 +666,7 @@ returns boolean language sql immutable set search_path = '' as $$
     when 'plant_log'      then p_role in ('plant_manager','plant_supervisor')
     when 'plant_check'    then p_role in ('plant_manager','manager')
     when 'plant_report'   then p_role in ('plant_manager','manager')
+    when 'approve_norms'  then p_role in ('project_manager','executive')
     when 'plant_view'     then p_role in ('plant_manager','plant_supervisor','manager','project_manager','executive','quantity_surveyor')
     else false end
 $$;
@@ -876,9 +878,10 @@ language sql stable security definer set search_path = '' as $$
   join public.reports r on r.id = w.report_id
   cross join lateral (select coalesce(w.hours, r.normal_hours + r.ot_hours) as hours) h   -- the line's own hours, else the report's
   left join lateral (
+    -- build 3.9: one agreed norm per activity for every site
     select an.rate from public.activity_norms an
-    where an.site_id = r.site_id and an.activity_id = w.activity_id and an.effective_from <= r.report_date
-    order by an.effective_from desc limit 1) n on true
+    where an.activity_id = w.activity_id and an.effective_from <= r.report_date
+    order by an.effective_from desc, an.set_at desc limit 1) n on true
   where w.report_id = any (p_reports)
 $$;
 revoke execute on function private.work_lines(uuid[]) from public, authenticated;
@@ -930,9 +933,9 @@ begin
                from public.idle_reasons i where i.active and (i.site_id is null or i.site_id = p_site)),
     'activities', (select coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'key', a.key, 'labels', a.labels, 'unit', a.unit,
                       'main_trade_key', a.main_trade_key, 'reference_rate', a.reference_rate,
-                      'rate', (select n.rate from public.activity_norms n where n.site_id = p_site and n.activity_id = a.id and n.effective_from <= v_today order by n.effective_from desc limit 1),
+                      'rate', (select n.rate from public.activity_norms n where n.activity_id = a.id and n.effective_from <= v_today order by n.effective_from desc, n.set_at desc limit 1),
                       'norms', (select coalesce(jsonb_agg(jsonb_build_object('rate', n.rate, 'from', n.effective_from, 'by', n.set_by_name, 'at', n.set_at, 'note', n.note) order by n.effective_from desc), '[]')
-                                from public.activity_norms n where n.site_id = p_site and n.activity_id = a.id)
+                                from public.activity_norms n where n.activity_id = a.id)
                     ) order by a.sort_order, a.key), '[]')
                from public.activities a where a.active and (a.site_id is null or a.site_id = p_site)),
     'agencies', (select coalesce(jsonb_agg(jsonb_build_object('id', g.id, 'name', g.name, 'kind', g.kind) order by g.name), '[]')
@@ -1495,11 +1498,16 @@ begin
 end $$;
 
 -- ------------------------------------------------------------------ norms
+create or replace function private.norm_approver(p_site uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select private.can(p_site, 'approve_norms') or private.is_site_admin(p_site)
+$$;
 create or replace function public.set_norm(p_site uuid, p_activity uuid, p_rate numeric, p_from date, p_note text default '')
 returns void language plpgsql security definer set search_path = '' as $$
 declare v_me public.profiles;
 begin
-  if not private.can(p_site, 'set_norms') then raise exception 'NOT_ALLOWED_NORMS'; end if;
+  -- build 3.9: only the project manager or an executive (or a site admin) puts a norm in force
+  if not private.norm_approver(p_site) then raise exception 'NOT_ALLOWED_NORMS'; end if;
   if p_rate is null or p_rate <= 0 then raise exception 'BAD_RATE'; end if;
   if p_from is null then raise exception 'BAD_DATE'; end if;
   if not exists (select 1 from public.activities where id = p_activity and (site_id is null or site_id = p_site)) then raise exception 'NOT_FOUND'; end if;
@@ -1719,7 +1727,8 @@ begin
   if length(trim(coalesce(p_name, ''))) < 2 then raise exception 'NAME_NEEDED'; end if;
   perform private.free_site_code(p_code);
   if exists (select 1 from public.sites where code = upper(trim(p_code))) then raise exception 'CODE_TAKEN' using hint = 'Another site already has this code.'; end if;
-  insert into public.sites (code, name) values (upper(trim(p_code)), trim(p_name)) returning id into v_id;
+  -- build 3.9: a new site starts with the plant team logging machines (the admin can switch it off in Site settings)
+  insert into public.sites (code, name, plant_team) values (upper(trim(p_code)), trim(p_name), true) returning id into v_id;
   perform private.seed_site_permissions(v_id);
   insert into public.site_members (site_id, user_id, is_admin) values (v_id, (select auth.uid()), true) on conflict do nothing;
   if p_copy_from is null then return v_id; end if;
@@ -1730,7 +1739,7 @@ begin
     update public.sites n set logo = v_src.logo, client = v_src.client, main_contractor = v_src.main_contractor, consultant = v_src.consultant,
       default_language = v_src.default_language, default_hours = v_src.default_hours, cutoff_time = v_src.cutoff_time,
       photos_required = v_src.photos_required, idle_remark_pct = v_src.idle_remark_pct, latitude = v_src.latitude, longitude = v_src.longitude,
-      midday_break = v_src.midday_break, settings_updated_at = now(), settings_updated_by = (select full_name from public.profiles where id = (select auth.uid()))
+      midday_break = v_src.midday_break, plant_team = v_src.plant_team, plant_due_time = v_src.plant_due_time, settings_updated_at = now(), settings_updated_by = (select full_name from public.profiles where id = (select auth.uid()))
     where n.id = v_id;
   end if;
   if coalesce((c ->> 'locations')::boolean, false) then
@@ -2436,7 +2445,9 @@ begin
           left(trim(p ->> 'unit'), 12), nullif(p ->> 'main_trade_key', ''), 500)
   returning id into v_id;
   if coalesce(nullif(p ->> 'rate', '')::numeric, 0) > 0 then
-    perform public.set_norm(p_site, v_id, (p ->> 'rate')::numeric, coalesce(nullif(p ->> 'from', '')::date, (now() at time zone 'Asia/Dubai')::date), coalesce(p ->> 'note', ''));
+    -- build 3.9: an approver's figure is the norm; anyone else's goes for approval
+    perform public.propose_norm(p_site, jsonb_build_object('activity_id', v_id, 'rate', (p ->> 'rate')::numeric, 'reason', coalesce(nullif(trim(p ->> 'note'), ''), 'New activity'),
+      'from', nullif(p ->> 'from', '')));
   end if;
   return v_id;
 end $$;
@@ -3304,6 +3315,7 @@ returns numeric language sql stable security definer set search_path = '' as $$
   order by valid_from desc limit 1
 $$;
 
+alter table public.trades add column if not exists plant boolean not null default false;   -- build 3.7 (needed here by build 3.9)
 -- Cost of a set of reports: each trade's workers x hours x rate (the contractor's own rate, else the trade's).
 create or replace function private.report_costs(p_ids uuid[])
 returns table (report_id uuid, cost numeric, manhours numeric, missing integer)
@@ -3316,13 +3328,29 @@ language sql stable security definer set search_path = '' as $$
          sum(rl.workers * (r.normal_hours + r.ot_hours)),
          (case when g.kind = 'sub' then max(sw.missing) else count(*) filter (where rr.rate is null) end)::integer
   from public.reports r join public.sites s on s.id = r.site_id join public.report_labour rl on rl.report_id = r.id
+  join public.trades tr on tr.id = rl.trade_id
   left join public.agencies g on g.id = r.agency_id
   cross join lateral (select case when g.kind = 'sub' then null else private.rate_on(r.site_id, rl.trade_id, r.agency_id, r.report_date) end rate) rr
   cross join lateral (select sum(w.quantity * x.rate) cost, count(*) filter (where x.rate is null) missing
                       from public.report_work w cross join lateral (select private.sub_rate_on(r.site_id, r.agency_id, w.activity_id, r.report_date) rate) x
                       where w.report_id = r.id and g.kind = 'sub') sw
-  where r.id = any (p_ids) group by r.id, g.kind
+  -- build 3.9: operators, riggers, flagmen and signalmen on a crew report are plant cost, never the crew's labour cost
+  where r.id = any (p_ids) and not tr.plant group by r.id, g.kind
 $$;
+-- build 3.9: the plant crew a foreman listed on his crew report (when the plant team does not log machines):
+-- their hours x rate is plant cost. A subcontractor's own operators are inside its unit rates.
+create or replace function private.report_plant_crew(p_ids uuid[])
+returns table (report_id uuid, cost numeric, manhours numeric, missing integer)
+language sql stable security definer set search_path = '' as $$
+  select r.id, sum(rl.workers * (r.normal_hours + r.ot_hours * s.ot_factor) * rr.rate), sum(rl.workers * (r.normal_hours + r.ot_hours)),
+         count(*) filter (where rr.rate is null)::integer
+  from public.reports r join public.sites s on s.id = r.site_id join public.report_labour rl on rl.report_id = r.id
+  join public.trades tr on tr.id = rl.trade_id and tr.plant
+  left join public.agencies g on g.id = r.agency_id
+  cross join lateral (select private.rate_on(r.site_id, rl.trade_id, r.agency_id, r.report_date) rate) rr
+  where r.id = any (p_ids) and g.kind is distinct from 'sub' and rl.workers > 0 group by r.id
+$$;
+revoke execute on function private.report_plant_crew(uuid[]) from public, anon, authenticated;
 
 -- Labour cost and cost per unit of work, same filters as the dashboard (from, to, locations).
 create or replace function public.cost_summary(p_site uuid, f jsonb)
@@ -3340,14 +3368,21 @@ begin
   where coalesce(jsonb_array_length(f -> 'locations'), 0) = 0 or x in (select (jsonb_array_elements_text(f -> 'locations'))::uuid);
   return (with c as (select * from private.report_costs(v_ids)),
     pl_lines as (select * from private.plant_lines(p_site, (f ->> 'from')::date, (f ->> 'to')::date, v_plocs)
-                 where not coalesce((f ->> 'approved_only')::boolean, false) or status in ('approved', 'stopped')),
+                 where (not coalesce((f ->> 'approved_only')::boolean, false) or status in ('approved', 'stopped'))
+                   and coalesce(jsonb_array_length(f -> 'locations'), 0) = 0),   -- build 3.9: plant is for the whole site
     -- build 3.8: a subcontractor's work line costs its quantity x unit rate; everyone else shares the report's cost by man-hours
     lines as (select w.activity_id, w.quantity,
                      case when g.kind = 'sub' then w.quantity * private.sub_rate_on(r.site_id, r.agency_id, w.activity_id, r.report_date)
                           else w.workers * coalesce(w.hours, r.normal_hours + r.ot_hours) * (c.cost / nullif(c.manhours, 0)) end cost
               from public.report_work w join public.reports r on r.id = w.report_id left join public.agencies g on g.id = r.agency_id
               join c on c.report_id = r.id where w.report_id = any (v_ids)),
-    hc as (select c.* from c join public.reports r on r.id = c.report_id left join public.agencies g on g.id = r.agency_id where g.kind is distinct from 'sub')
+    hc as (select c.* from c join public.reports r on r.id = c.report_id left join public.agencies g on g.id = r.agency_id where g.kind is distinct from 'sub'),
+    -- build 3.9: plant crew on crew reports, charged as plant cost to the report's activities by man-hours
+    pc as (select * from private.report_plant_crew(v_ids)),
+    pcl as (select w.activity_id, w.workers * coalesce(w.hours, r.normal_hours + r.ot_hours) * (pc.cost / nullif(wm.mh, 0)) cost
+            from pc join public.reports r on r.id = pc.report_id join public.report_work w on w.report_id = r.id
+            cross join lateral (select sum(w2.workers * coalesce(w2.hours, r.normal_hours + r.ot_hours)) mh from public.report_work w2 where w2.report_id = r.id) wm),
+    plc as (select coalesce((select sum(machine_cost + idle_cost + crew_cost + crew_idle_cost) from pl_lines), 0) + coalesce((select sum(cost) from pc), 0) total)
     select jsonb_build_object(
       'total', round(coalesce((select sum(cost) from c), 0), 2),
       'manhours', coalesce((select sum(manhours) from c), 0),
@@ -3367,13 +3402,17 @@ begin
             'total_per_unit', case when z.q > 0 then round((coalesce(z.c, 0) + coalesce(z.pc, 0)) / z.q, 2) end) order by coalesce(z.c, 0) + coalesce(z.pc, 0) desc), '[]')
           from (select coalesce(lb.activity_id, pl.activity_id) activity_id, lb.q, lb.c, pl.c pc
                 from (select activity_id, sum(quantity) q, sum(cost) c from lines group by 1) lb
-                full join (select activity_id, sum(machine_cost + crew_cost) c from pl_lines where activity_id is not null group by 1) pl on pl.activity_id = lb.activity_id) z
+                full join (select activity_id, sum(c) c from (select activity_id, machine_cost + crew_cost c from pl_lines where activity_id is not null
+                                                              union all select activity_id, cost from pcl) u group by 1) pl on pl.activity_id = lb.activity_id) z
           join public.activities a on a.id = z.activity_id),
-      'plant', jsonb_build_object('cost', round(coalesce((select sum(machine_cost + idle_cost + crew_cost + crew_idle_cost) from pl_lines), 0), 2),
+      'plant', jsonb_build_object('cost', round((select total from plc), 2),
           'idle_loss', round(coalesce((select sum(idle_cost + crew_idle_cost) from pl_lines), 0), 2),
-          'unbooked', round(coalesce((select sum(machine_cost + crew_cost) from pl_lines where activity_id is null), 0), 2),
-          'missing_rates', (select count(*) from pl_lines where missing_rate)),
-      'site_total', round(coalesce((select sum(cost) from c), 0) + coalesce((select sum(machine_cost + idle_cost + crew_cost + crew_idle_cost) from pl_lines), 0), 2),
+          'unbooked', round(coalesce((select sum(machine_cost + crew_cost) from pl_lines where activity_id is null), 0)
+                            + coalesce((select sum(cost) from pc), 0) - coalesce((select sum(cost) from pcl), 0), 2),
+          'crew_on_reports', round(coalesce((select sum(cost) from pc), 0), 2),
+          'missing_rates', (select count(*) from pl_lines where missing_rate) + coalesce((select sum(missing) from pc), 0)),
+      'site_total', round(coalesce((select sum(cost) from c), 0) + (select total from plc), 2),
+      'plant_site_only', coalesce(jsonb_array_length(f -> 'locations'), 0) > 0,
       'by_contractor', (select coalesce(jsonb_agg(jsonb_build_object('name', coalesce(g.name, '—'), 'kind', g.kind, 'cost', round(z.c, 2), 'manhours', z.mh) order by z.c desc nulls last), '[]')
           from (select r.agency_id, sum(c.cost) c, sum(c.manhours) mh from c join public.reports r on r.id = c.report_id group by 1) z left join public.agencies g on g.id = z.agency_id)));
 end $$;
@@ -3742,8 +3781,8 @@ begin
           left join public.agencies g on g.id = r.agency_id left join public.idle_reasons ir on ir.id = ri.reason_id
           left join c on c.report_id = r.id
           left join lateral (select a.unit, private.label(a.labels, a.key, v_lang) act,
-                coalesce((select n.rate from public.activity_norms n where n.site_id = r.site_id and n.activity_id = w.activity_id and n.effective_from <= r.report_date
-                          order by n.effective_from desc limit 1),
+                coalesce((select n.rate from public.activity_norms n where n.activity_id = w.activity_id and n.effective_from <= r.report_date
+                          order by n.effective_from desc, n.set_at desc limit 1),
                          w.quantity / nullif(w.workers * coalesce(w.hours, r.normal_hours + r.ot_hours), 0)) per_mh
               from public.report_work w join public.activities a on a.id = w.activity_id where w.report_id = r.id
               order by w.workers * coalesce(w.hours, r.normal_hours + r.ot_hours) desc, w.line_no limit 1) wk on true
@@ -3918,6 +3957,23 @@ create index if not exists plant_reports_site on public.plant_reports (site_id, 
 -- build 3.8: plant overtime rate (empty = same as working); a hired machine that comes with its own operator
 alter table public.plant_rates add column if not exists ot_rate numeric(10,2) check (ot_rate >= 0 and ot_rate < 100000);
 alter table public.machines add column if not exists with_operator boolean not null default false;
+-- build 3.9: where a machine worked is a note, not a location; its working hours can be split over activities
+alter table public.plant_logs alter column location_id drop not null;
+alter table public.plant_logs add column if not exists place text not null default '';
+create table if not exists public.plant_log_work (
+  id uuid primary key default gen_random_uuid(),
+  log_id uuid not null references public.plant_logs (id) on delete cascade,
+  activity_id uuid not null references public.activities (id),
+  hours numeric(4,1) not null check (hours > 0 and hours <= 24),
+  line_no integer not null default 0
+);
+create index if not exists plant_log_work_log on public.plant_log_work (log_id);
+alter table public.plant_log_work enable row level security;
+revoke all on public.plant_log_work from anon, authenticated;
+grant all on public.plant_log_work to service_role;
+grant select on public.plant_log_work to authenticated;
+drop policy if exists sel on public.plant_log_work;
+create policy sel on public.plant_log_work for select to authenticated using (exists (select 1 from public.plant_logs l where l.id = log_id and private.is_member(l.site_id)));
 alter table public.machines enable row level security;
 alter table public.plant_logs enable row level security;
 alter table public.plant_log_crew enable row level security;
@@ -3969,23 +4025,24 @@ returns table (log_id uuid, log_date date, location_id uuid, activity_id uuid, m
                status text, work_h numeric, idle_h numeric, cause text, crew_workers integer, crew_mh numeric,
                machine_cost numeric, idle_cost numeric, crew_cost numeric, crew_idle_cost numeric, missing_rate boolean)
 language sql stable security definer set search_path = '' as $$
+  -- build 3.9: plant is counted for the whole site (where a machine worked is only a note), so p_locs is not used;
+  -- only a whole-site stopped day turns machines to standing. A log's working hours can be split over activities:
+  -- one row per activity, its share of the working cost; standing time, crew and standing cost sit on the first row.
   with base as (
     select l.id log_id, l.log_date, l.location_id, l.activity_id, l.machine_id, m.equipment_id, m.agency_id, l.status,
            st.reason stop_reason, l.hours_working hw, l.hours_idle hi,
            (select coalesce(i.key, '') from public.idle_reasons i where i.id = l.idle_reason_id) idle_key, m.with_operator wo
     from public.plant_logs l join public.machines m on m.id = l.machine_id
     left join lateral (select s.reason from public.site_stops s where s.site_id = p_site and l.log_date between s.from_date and s.to_date
-                         and (s.location_ids is null or l.location_id = any (s.location_ids)) order by s.created_at limit 1) st on true
-    where l.site_id = p_site and l.log_date between p_from and p_to and l.status <> 'returned' and l.location_id = any (p_locs)
+                         and s.location_ids is null order by s.created_at limit 1) st on true
+    where l.site_id = p_site and l.log_date between p_from and p_to and l.status <> 'returned'
     union all
-    select null, d::date, coalesce(m.location_id, (select id from public.locations where site_id = p_site and active order by sort_order, code limit 1)),
-           null, m.id, m.equipment_id, m.agency_id, 'stopped', st.reason, 0, s.default_hours, '', m.with_operator
+    select null, d::date, null, null, m.id, m.equipment_id, m.agency_id, 'stopped', st.reason, 0, s.default_hours, '', m.with_operator
     from public.machines m join public.sites s on s.id = m.site_id
     cross join generate_series(p_from, least(p_to, (now() at time zone 'Asia/Dubai')::date), interval '1 day') d
     join lateral (select x.reason from public.site_stops x where x.site_id = p_site and d::date between x.from_date and x.to_date
-                    and (x.location_ids is null or m.location_id = any (x.location_ids)) order by x.created_at limit 1) st on true
+                    and x.location_ids is null order by x.created_at limit 1) st on true
     where m.site_id = p_site and m.active and m.on_hire <= d::date and (m.off_hire is null or m.off_hire >= d::date)
-      and (m.location_id is null or m.location_id = any (p_locs))
       and not exists (select 1 from public.plant_logs l where l.machine_id = m.id and l.log_date = d::date)
   ), b as (
     select base.*, case when stop_reason is not null then 0 else hw end w, case when stop_reason is not null then hw + hi else hi end i,
@@ -3998,16 +4055,28 @@ language sql stable security definer set search_path = '' as $$
            sum(case when b.wo then 0 else c.workers * c.hours * private.rate_on(p_site, c.trade_id, b.agency_id, b.log_date) end) cost,
            bool_or(not b.wo and private.rate_on(p_site, c.trade_id, b.agency_id, b.log_date) is null) miss
     from public.plant_log_crew c join b on b.log_id = c.log_id group by c.log_id
+  ), t as (
+    select b.*, crew.n, crew.mh, crew.miss,
+           -- build 3.8: working hours past the site's normal hours are paid at the overtime rate
+           least(b.w, b.nh) * b.pr[1] + greatest(b.w - b.nh, 0) * b.pr[3] mc, b.i * b.pr[2] ic,
+           coalesce(crew.cost, 0) * case when b.w + b.i > 0 then b.w / (b.w + b.i) else 0 end cc,
+           coalesce(crew.cost, 0) * case when b.w + b.i > 0 then b.i / (b.w + b.i) else 1 end cic
+    from b left join crew on crew.log_id = b.log_id
   )
-  select b.log_id, b.log_date, b.location_id, b.activity_id, b.machine_id, b.equipment_id, b.agency_id, b.status, b.w, b.i,
-         case when b.stop_reason is not null then 'stop:' || b.stop_reason else nullif(b.idle_key, '') end,
-         coalesce(crew.n, 0), coalesce(crew.mh, 0),
-         -- build 3.8: working hours past the site's normal hours are paid at the overtime rate
-         round(least(b.w, b.nh) * b.pr[1] + greatest(b.w - b.nh, 0) * b.pr[3], 2), round(b.i * b.pr[2], 2),
-         round(coalesce(crew.cost, 0) * case when b.w + b.i > 0 then b.w / (b.w + b.i) else 0 end, 2),
-         round(coalesce(crew.cost, 0) * case when b.w + b.i > 0 then b.i / (b.w + b.i) else 1 end, 2),
-         (b.pr is null and b.w + b.i > 0) or coalesce(crew.miss, false)
-  from b left join crew on crew.log_id = b.log_id
+  select t.log_id, t.log_date, t.location_id, k.activity_id, t.machine_id, t.equipment_id, t.agency_id, t.status,
+         case when t.stop_reason is not null then 0 else k.hours end, case when k.rn = 1 then t.i else 0 end,
+         case when t.stop_reason is not null then 'stop:' || t.stop_reason else nullif(t.idle_key, '') end,
+         case when k.rn = 1 then coalesce(t.n, 0) else 0 end, case when k.rn = 1 then coalesce(t.mh, 0) else 0 end,
+         round(t.mc * k.share, 2), case when k.rn = 1 then round(t.ic, 2) else 0 end,
+         round(t.cc * k.share, 2), case when k.rn = 1 then round(t.cic, 2) else 0 end,
+         k.rn = 1 and ((t.pr is null and t.w + t.i > 0) or coalesce(t.miss, false))
+  from t cross join lateral (
+    select x.activity_id, x.hours, x.hours / nullif(t.w, 0) share, row_number() over (order by x.line_no, x.id) rn
+    from public.plant_log_work x where t.log_id is not null and x.log_id = t.log_id and t.stop_reason is null
+    union all
+    select t.activity_id, t.w, 1, 1
+    where t.log_id is null or t.stop_reason is not null or not exists (select 1 from public.plant_log_work x where x.log_id = t.log_id)
+  ) k
 $$;
 
 -- Figures of a set of plant lines (no costs unless asked).
@@ -4047,8 +4116,7 @@ returns jsonb language sql stable security definer set search_path = '' as $$
   select coalesce(jsonb_agg(jsonb_build_object('id', m.id, 'code', m.code, 'type_key', e.key, 'type_labels', e.labels) order by m.code), '[]')
   from public.machines m join public.equipment_types e on e.id = m.equipment_id
   where m.site_id = p_site and m.active and m.on_hire <= p_date and (m.off_hire is null or m.off_hire >= p_date)
-    and (m.location_id is null or m.location_id = any (p_locs))
-    and private.work_day(p_site, m.location_id, p_date)
+    and private.work_day(p_site, null, p_date)   -- build 3.9: the whole site (only a whole-site stop counts)
     and not exists (select 1 from public.plant_logs l where l.machine_id = m.id and l.log_date = p_date)
 $$;
 
@@ -4077,9 +4145,11 @@ begin
                               'rates', private.can_set_rates(p_site), 'costs', private.can(p_site, 'see_costs'), 'cover', private.plant_cover(p_site)),
     'machines', (select coalesce(jsonb_agg(jsonb_build_object('id', m.id, 'code', m.code, 'equipment_id', m.equipment_id, 'type_key', e.key, 'type_labels', e.labels,
         'agency_id', m.agency_id, 'supplier', g.name, 'location_id', m.location_id, 'on_hire', m.on_hire, 'off_hire', m.off_hire,
-        'with_operator', m.with_operator, 'stopped', private.stopped(p_site, m.location_id, p_date),
+        'with_operator', m.with_operator, 'stopped', private.stopped(p_site, null, p_date),
         'logs', (select coalesce(jsonb_agg(jsonb_build_object('id', l.id, 'shift', l.shift, 'location_id', l.location_id, 'activity_id', l.activity_id,
                    'hours_working', l.hours_working, 'hours_idle', l.hours_idle, 'idle_reason_id', l.idle_reason_id, 'note', l.note, 'status', l.status,
+                   'place', l.place, 'work', (select coalesce(jsonb_agg(jsonb_build_object('activity_id', x.activity_id, 'hours', x.hours) order by x.line_no, x.id), '[]')
+                                              from public.plant_log_work x where x.log_id = l.id),
                    'author', l.author_name, 'checked_name', l.checked_name, 'return_note', l.return_note, 'late', l.late,
                    'used_in', (select r.code from public.plant_reports r where l.id = any (r.log_ids) and r.status <> 'returned' limit 1),
                    'crew', (select coalesce(jsonb_agg(jsonb_build_object('trade_id', c.trade_id, 'workers', c.workers, 'hours', c.hours)), '[]')
@@ -4087,13 +4157,13 @@ begin
                  from public.plant_logs l where l.machine_id = m.id and l.log_date = p_date)
       ) order by e.sort_order, m.code), '[]')
       from public.machines m join public.equipment_types e on e.id = m.equipment_id left join public.agencies g on g.id = m.agency_id
-      where m.site_id = p_site and m.active and (m.location_id is null or m.location_id = any (v_locs))
+      where m.site_id = p_site and m.active
         and m.on_hire <= p_date and (m.off_hire is null or m.off_hire >= p_date)),
     'all_machines', (select coalesce(jsonb_agg(jsonb_build_object('id', m.id, 'code', m.code, 'equipment_id', m.equipment_id, 'agency_id', m.agency_id,
         'location_id', m.location_id, 'on_hire', m.on_hire, 'off_hire', m.off_hire, 'active', m.active, 'with_operator', m.with_operator) order by m.code), '[]')
       from public.machines m where m.site_id = p_site),
     'missing', private.plant_missing(p_site, p_date, v_locs),
-    'pending', (select count(*) from public.plant_logs l where l.site_id = p_site and l.status = 'sent' and l.location_id = any (v_locs)),
+    'pending', (select count(*) from public.plant_logs l where l.site_id = p_site and l.status = 'sent'),
     'reports', (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'code', r.code, 'status', r.status, 'author', r.author_name)), '[]')
                 from public.plant_reports r where r.site_id = p_site and r.report_date = p_date),
     'plant_trades', (select coalesce(jsonb_agg(jsonb_build_object('id', t.id, 'key', t.key, 'labels', t.labels) order by t.sort_order, t.key), '[]')
@@ -4119,11 +4189,19 @@ begin
   if v_date is null or v_date > v_today or v_date < v_today - 60 then raise exception 'BAD_DATE'; end if;
   if v_m.on_hire > v_date or (v_m.off_hire is not null and v_m.off_hire < v_date) then raise exception 'NOT_ON_HIRE'; end if;
   if v_shift not in ('day', 'night') then raise exception 'BAD_SHIFT'; end if;
-  v_loc := coalesce(v_loc, v_m.location_id);
-  if v_loc is null or not exists (select 1 from public.locations where id = v_loc and site_id = p_site and active) then raise exception 'LOCATION_NEEDED'; end if;
+  -- build 3.9: where it worked is a note (place); a location is no longer needed
+  if v_loc is not null and not exists (select 1 from public.locations where id = v_loc and site_id = p_site) then raise exception 'NOT_FOUND'; end if;
+  -- build 3.9: working hours can be split over activities: work = [{activity_id, hours}]
+  if jsonb_array_length(coalesce(p -> 'work', '[]')) > 0 then
+    if exists (select 1 from jsonb_array_elements(p -> 'work') x left join public.activities a on a.id = nullif(x ->> 'activity_id', '')::uuid
+               where a.id is null or (a.site_id is not null and a.site_id <> p_site)) then raise exception 'ACTIVITY_NEEDED' using hint = 'Pick the activity for each line.'; end if;
+    if exists (select 1 from jsonb_array_elements(p -> 'work') x where coalesce(nullif(x ->> 'hours', '')::numeric, 0) <= 0) then raise exception 'BAD_HOURS'; end if;
+    select sum((x ->> 'hours')::numeric) into v_w from jsonb_array_elements(p -> 'work') x;
+    v_act := (p -> 'work' -> 0 ->> 'activity_id')::uuid;
+  end if;
   if v_w < 0 or v_i < 0 or v_w + v_i > 24 then raise exception 'BAD_HOURS'; end if;
-  if v_w + v_i = 0 and not private.stopped(p_site, v_loc, v_date) then raise exception 'HOURS_NEEDED'; end if;
-  if v_i > 0 and v_reason is null and not private.stopped(p_site, v_loc, v_date) then raise exception 'IDLE_REASON_NEEDED'; end if;
+  if v_w + v_i = 0 and not private.stopped(p_site, null, v_date) then raise exception 'HOURS_NEEDED'; end if;
+  if v_i > 0 and v_reason is null and not private.stopped(p_site, null, v_date) then raise exception 'IDLE_REASON_NEEDED'; end if;
   if v_w > 0 and v_act is null then raise exception 'ACTIVITY_NEEDED' using hint = 'Pick the activity the machine worked for.'; end if;
   if v_act is not null and not exists (select 1 from public.activities where id = v_act and (site_id is null or site_id = p_site)) then raise exception 'NOT_FOUND'; end if;
   if exists (select 1 from jsonb_array_elements(coalesce(p -> 'crew', '[]')) c left join public.trades t on t.id = (c ->> 'trade_id')::uuid
@@ -4144,20 +4222,26 @@ begin
   select plant_due_time into v_due from public.sites where id = p_site;
   if v_old.id is null then
     insert into public.plant_logs (site_id, machine_id, log_date, shift, location_id, activity_id, hours_working, hours_idle, idle_reason_id, note,
-                                   status, author_id, author_name, checked_by, checked_name, checked_at, late)
+                                   status, author_id, author_name, checked_by, checked_name, checked_at, late, place)
     values (p_site, v_m.id, v_date, v_shift, v_loc, v_act, v_w, v_i, case when v_i > 0 then v_reason end, left(coalesce(p ->> 'note', ''), 500),
             v_status, v_me.id, v_me.full_name, case when v_check then v_me.id end, case when v_check then v_me.full_name end, case when v_check then now() end,
-            (v_due is not null and (now() at time zone 'Asia/Dubai') > v_date + v_due) or (v_due is null and v_date < v_today))
+            (v_due is not null and (now() at time zone 'Asia/Dubai') > v_date + v_due) or (v_due is null and v_date < v_today),
+            left(trim(coalesce(p ->> 'place', '')), 120))
     returning id into v_id;
   else
     v_id := v_old.id;
     update public.plant_logs set log_date = v_date, shift = v_shift, location_id = v_loc, activity_id = v_act, hours_working = v_w, hours_idle = v_i,
       idle_reason_id = case when v_i > 0 then v_reason end, note = left(coalesce(p ->> 'note', ''), 500), status = v_status, return_note = '',
+      place = left(trim(coalesce(p ->> 'place', '')), 120),
       checked_by = case when v_check then v_me.id end, checked_name = case when v_check then v_me.full_name end, checked_at = case when v_check then now() end,
       updated_at = now()
     where id = v_id;
     delete from public.plant_log_crew where log_id = v_id;
+    delete from public.plant_log_work where log_id = v_id;
   end if;
+  insert into public.plant_log_work (log_id, activity_id, hours, line_no)
+  select v_id, (x ->> 'activity_id')::uuid, (x ->> 'hours')::numeric, o::integer
+  from jsonb_array_elements(coalesce(p -> 'work', '[]')) with ordinality w(x, o);
   insert into public.plant_log_crew (log_id, trade_id, workers, hours)
   select v_id, (c ->> 'trade_id')::uuid, sum((c ->> 'workers')::integer), max((c ->> 'hours')::numeric)
   from jsonb_array_elements(coalesce(p -> 'crew', '[]')) c group by 2;
@@ -4261,7 +4345,7 @@ end $$;
 create or replace function public.plant_summary(p_site uuid, f jsonb)
 returns jsonb language plpgsql stable security definer set search_path = '' as $$
 declare v_from date := (f ->> 'from')::date; v_to date := (f ->> 'to')::date; v_locs uuid[]; v_lang text; v_costs boolean;
-  v_today date := (now() at time zone 'Asia/Dubai')::date; v_fig jsonb; v_lab numeric; v_workers numeric;
+  v_today date := (now() at time zone 'Asia/Dubai')::date; v_fig jsonb; v_lab numeric; v_workers numeric; v_pc numeric := 0; v_ids uuid[];
 begin
   if not private.is_member(p_site) then raise exception 'NOT_ON_SITE'; end if;
   if not (private.plant_can(p_site, 'plant_view') or private.plant_can(p_site, 'plant_log') or private.can(p_site, 'loc_dashboard') or private.can(p_site, 'exec_dashboard'))
@@ -4277,16 +4361,21 @@ begin
   select coalesce(sum(r.workers), 0) into v_workers from public.reports r
   where r.site_id = p_site and r.report_date between v_from and v_to and r.status <> 'returned' and r.location_id = any (v_locs);
   if v_costs then
-    select coalesce(sum(c.cost), 0) into v_lab from private.report_costs((select coalesce(array_agg(r.id), '{}') from public.reports r
-      where r.site_id = p_site and r.report_date between v_from and v_to and r.status <> 'returned' and r.location_id = any (v_locs))) c;
+    select coalesce(array_agg(r.id), '{}') into v_ids from public.reports r
+      where r.site_id = p_site and r.report_date between v_from and v_to and r.status <> 'returned' and r.location_id = any (v_locs);
+    select coalesce(sum(c.cost), 0) into v_lab from private.report_costs(v_ids) c;
+    -- build 3.9: operators and riggers on crew reports are plant cost
+    select coalesce(sum(c.cost), 0) into v_pc from private.report_plant_crew(v_ids) c;
   end if;
   return v_fig || jsonb_build_object(
     'has_machines', exists (select 1 from public.machines where site_id = p_site),
+    'plant_site_only', coalesce(jsonb_array_length(f -> 'locations'), 0) > 0,
+    'crew_on_reports', case when v_costs then round(v_pc, 2) end,
     'missing', case when v_to >= v_today and v_from <= v_today then private.plant_missing(p_site, v_today, v_locs) else '[]'::jsonb end,
     'site_total', jsonb_build_object('construction_workers', v_workers, 'plant_workers', v_fig -> 'totals' -> 'crew_workers',
         'workers', v_workers + (v_fig -> 'totals' ->> 'crew_workers')::numeric,
-        'labour_cost', case when v_costs then round(v_lab, 2) end, 'plant_cost', case when v_costs then round((v_fig -> 'totals' ->> 'cost')::numeric, 2) end,
-        'total_cost', case when v_costs then round(v_lab + (v_fig -> 'totals' ->> 'cost')::numeric, 2) end));
+        'labour_cost', case when v_costs then round(v_lab, 2) end, 'plant_cost', case when v_costs then round((v_fig -> 'totals' ->> 'cost')::numeric + v_pc, 2) end,
+        'total_cost', case when v_costs then round(v_lab + (v_fig -> 'totals' ->> 'cost')::numeric + v_pc, 2) end));
 end $$;
 
 -- The plant manager's daily report: checked logs of one day, signed, straight to the project manager.
@@ -4360,13 +4449,15 @@ begin
     'report', to_jsonb(v) - 'signature' || jsonb_build_object('signature', v.signature),
     'figures', private.plant_figures(v.site_id, v.report_date, v.report_date, (select coalesce(array_agg(id), '{}') from public.locations where site_id = v.site_id),
                                      v.log_ids, private.can(v.site_id, 'see_costs'), v_lang),
-    'logs', (select coalesce(jsonb_agg(jsonb_build_object('machine', m.code, 'type_key', e.key, 'type_labels', e.labels, 'location', lo.name,
-        'activity', (select private.label(a.labels, a.key, v_lang) from public.activities a where a.id = l.activity_id),
+    'logs', (select coalesce(jsonb_agg(jsonb_build_object('machine', m.code, 'type_key', e.key, 'type_labels', e.labels, 'location', coalesce(nullif(l.place, ''), lo.name, ''),
+        'activity', coalesce((select string_agg(private.label(a.labels, a.key, v_lang) || ' ' || x.hours || ' h', ', ' order by x.line_no) from public.plant_log_work x
+                               join public.activities a on a.id = x.activity_id where x.log_id = l.id),
+                             (select private.label(a.labels, a.key, v_lang) from public.activities a where a.id = l.activity_id)),
         'hours_working', l.hours_working, 'hours_idle', l.hours_idle,
         'idle_reason', (select private.label(i.labels, i.key, v_lang) from public.idle_reasons i where i.id = l.idle_reason_id),
         'crew', (select coalesce(sum(c.workers), 0) from public.plant_log_crew c where c.log_id = l.id), 'author', l.author_name, 'note', l.note) order by m.code), '[]')
       from public.plant_logs l join public.machines m on m.id = l.machine_id join public.equipment_types e on e.id = m.equipment_id
-      join public.locations lo on lo.id = l.location_id where l.id = any (v.log_ids)),
+      left join public.locations lo on lo.id = l.location_id where l.id = any (v.log_ids)),
     'can', jsonb_build_object('accept', v.status = 'sent' and private.plant_report_reviewer(p_id), 'return', v.status = 'sent' and private.plant_report_reviewer(p_id),
                               'resend', v.status = 'returned' and v.author_id = (select auth.uid())));
 end $$;
@@ -4388,6 +4479,106 @@ end $$;
 revoke execute on function private.plant_cover(uuid), private.plant_can(uuid, text), private.plant_rate_on(uuid, uuid, uuid, date),
   private.plant_lines(uuid, date, date, uuid[]), private.plant_figures(uuid, date, date, uuid[], uuid[], boolean, text),
   private.plant_missing(uuid, date, uuid[]), private.plant_locs(uuid), private.plant_report_reviewer(uuid) from public, anon, authenticated;
+
+-- ------------------------------------------------------ build 3.9: agreeing norms
+-- Anyone with the norms tick (engineers, construction managers ...) proposes a norm or asks for one to be reviewed,
+-- with a reason and a figure. Either side can answer with its own figure. Only the project manager or an executive
+-- approves: the agreed figure becomes the one norm for the activity on every site. The old norm stays in force until then.
+-- A project manager or executive can set a norm straight away; the others can still question it.
+create table if not exists public.norm_proposals (
+  id uuid primary key default gen_random_uuid(),
+  site_id uuid not null references public.sites (id) on delete cascade,
+  activity_id uuid not null references public.activities (id) on delete cascade,
+  kind text not null check (kind in ('new', 'review')),
+  rate numeric(12,3) not null check (rate > 0),
+  status text not null default 'open' check (status in ('open', 'agreed', 'withdrawn')),
+  reason text not null default '',
+  by_id uuid references public.profiles (id), by_name text not null, by_role text,
+  thread jsonb not null default '[]',
+  decided_name text, decided_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create unique index if not exists norm_proposals_one_open on public.norm_proposals (activity_id) where status = 'open';
+alter table public.norm_proposals enable row level security;
+revoke all on public.norm_proposals from anon, authenticated;
+grant all on public.norm_proposals to service_role;
+grant select on public.norm_proposals to authenticated;
+drop policy if exists sel on public.norm_proposals;
+create policy sel on public.norm_proposals for select to authenticated using (private.is_member(site_id));
+
+-- p: {activity_id, rate, reason, from (approvers only)}
+create or replace function public.propose_norm(p_site uuid, p jsonb)
+returns uuid language plpgsql security definer set search_path = '' as $$
+declare v_act uuid := (p ->> 'activity_id')::uuid; v_rate numeric := nullif(p ->> 'rate', '')::numeric; v_me public.profiles;
+  v_id uuid; v_appr boolean := private.norm_approver(p_site); v_has boolean;
+begin
+  if not (private.can(p_site, 'set_norms') or v_appr) then raise exception 'NOT_ALLOWED_NORMS'; end if;
+  if v_rate is null or v_rate <= 0 then raise exception 'BAD_RATE'; end if;
+  if not exists (select 1 from public.activities where id = v_act and (site_id is null or site_id = p_site)) then raise exception 'NOT_FOUND'; end if;
+  if exists (select 1 from public.norm_proposals where activity_id = v_act and status = 'open') then
+    raise exception 'NORM_OPEN' using hint = 'This norm is already being reviewed. Answer there.'; end if;
+  if not v_appr and length(trim(coalesce(p ->> 'reason', ''))) < 3 then raise exception 'REASON_NEEDED'; end if;
+  select * into v_me from public.profiles where id = (select auth.uid());
+  v_has := exists (select 1 from public.activity_norms where activity_id = v_act);
+  insert into public.norm_proposals (site_id, activity_id, kind, rate, status, reason, by_id, by_name, by_role, decided_name, decided_at)
+  values (p_site, v_act, case when v_has then 'review' else 'new' end, v_rate, case when v_appr then 'agreed' else 'open' end,
+          left(trim(coalesce(p ->> 'reason', '')), 300), v_me.id, v_me.full_name, v_me.role,
+          case when v_appr then v_me.full_name end, case when v_appr then now() end)
+  returning id into v_id;
+  if v_appr then
+    perform public.set_norm(p_site, v_act, v_rate, coalesce(nullif(p ->> 'from', '')::date, (now() at time zone 'Asia/Dubai')::date), coalesce(p ->> 'reason', ''));
+  end if;
+  perform private.log(p_site, case when v_appr then 'norm_set' else 'norm_proposed' end, (select key from public.activities where id = v_act) || ' · ' || v_rate);
+  return v_id;
+end $$;
+
+-- p: {action: counter | approve | withdraw, rate (counter; approve may change it), note, from (approve)}
+create or replace function public.respond_norm(p_id uuid, p jsonb)
+returns void language plpgsql security definer set search_path = '' as $$
+declare v public.norm_proposals; v_me public.profiles; v_rate numeric := nullif(p ->> 'rate', '')::numeric; v_act text := p ->> 'action';
+begin
+  select * into v from public.norm_proposals where id = p_id for update;
+  if not found then raise exception 'NOT_FOUND'; end if;
+  if v.status <> 'open' then raise exception 'NORM_CLOSED'; end if;
+  select * into v_me from public.profiles where id = (select auth.uid());
+  if v_act = 'approve' then
+    if not private.norm_approver(v.site_id) then raise exception 'NOT_ALLOWED_NORMS'; end if;
+    v_rate := coalesce(v_rate, v.rate);
+    perform public.set_norm(v.site_id, v.activity_id, v_rate, coalesce(nullif(p ->> 'from', '')::date, (now() at time zone 'Asia/Dubai')::date),
+      left(coalesce(nullif(trim(p ->> 'note'), ''), v.reason), 300));
+    update public.norm_proposals set status = 'agreed', rate = v_rate, decided_name = v_me.full_name, decided_at = now(),
+      thread = thread || jsonb_build_array(jsonb_build_object('by', v_me.full_name, 'role', v_me.role, 'action', 'approve', 'rate', v_rate, 'note', left(coalesce(p ->> 'note', ''), 300), 'at', now()))
+    where id = p_id;
+  elsif v_act = 'counter' then
+    if not (private.can(v.site_id, 'set_norms') or private.norm_approver(v.site_id)) then raise exception 'NOT_ALLOWED_NORMS'; end if;
+    if v_rate is null or v_rate <= 0 then raise exception 'BAD_RATE'; end if;
+    if length(trim(coalesce(p ->> 'note', ''))) < 3 then raise exception 'REASON_NEEDED'; end if;
+    update public.norm_proposals set rate = v_rate,
+      thread = thread || jsonb_build_array(jsonb_build_object('by', v_me.full_name, 'role', v_me.role, 'action', 'counter', 'rate', v_rate, 'note', left(p ->> 'note', 300), 'at', now()))
+    where id = p_id;
+  elsif v_act = 'withdraw' then
+    if not (v.by_id = v_me.id or private.norm_approver(v.site_id)) then raise exception 'NOT_ALLOWED_NORMS'; end if;
+    update public.norm_proposals set status = 'withdrawn', decided_name = v_me.full_name, decided_at = now(),
+      thread = thread || jsonb_build_array(jsonb_build_object('by', v_me.full_name, 'role', v_me.role, 'action', 'withdraw', 'note', left(coalesce(p ->> 'note', ''), 300), 'at', now()))
+    where id = p_id;
+  else raise exception 'BAD_ACTION';
+  end if;
+  perform private.log(v.site_id, 'norm_' || v_act, (select key from public.activities where id = v.activity_id) || coalesce(' · ' || v_rate, ''));
+end $$;
+
+-- Open proposals and the last decisions, for the Norms screen.
+create or replace function public.norm_proposals(p_site uuid)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not (private.can(p_site, 'set_norms') or private.norm_approver(p_site)) then raise exception 'NOT_ALLOWED_NORMS'; end if;
+  return jsonb_build_object('approver', private.norm_approver(p_site), 'me', (select auth.uid()),
+    'items', (select coalesce(jsonb_agg(jsonb_build_object('id', n.id, 'activity_id', n.activity_id, 'kind', n.kind, 'rate', n.rate, 'status', n.status,
+        'reason', n.reason, 'by', n.by_name, 'by_id', n.by_id, 'role', n.by_role, 'thread', n.thread, 'site', s.name, 'decided', n.decided_name,
+        'decided_at', n.decided_at, 'at', n.created_at) order by n.created_at desc), '[]')
+      from public.norm_proposals n join public.sites s on s.id = n.site_id
+      where n.status = 'open' or n.created_at > now() - interval '60 days'));
+end $$;
+revoke execute on function private.norm_approver(uuid) from public, anon, authenticated;
 
 -- ------------------------------------------------------ build 3.8: subcontractor unit rates
 create or replace function public.sub_rates(p_site uuid)
@@ -4429,7 +4620,7 @@ revoke execute on function private.sub_rate_on(uuid, uuid, uuid, date) from publ
 -- Grants: the app calls only these functions.
 revoke execute on all functions in schema public from public, anon;
 do $$ declare f text; begin
-  foreach f in array array['sub_rates(uuid)','save_sub_rate(uuid,jsonb)','plant_board(uuid,date)','save_plant_log(uuid,jsonb)','check_plant_log(uuid,text,text)','plant_to_check(uuid)',
+  foreach f in array array['propose_norm(uuid,jsonb)','respond_norm(uuid,jsonb)','norm_proposals(uuid)','sub_rates(uuid)','save_sub_rate(uuid,jsonb)','plant_board(uuid,date)','save_plant_log(uuid,jsonb)','check_plant_log(uuid,text,text)','plant_to_check(uuid)',
     'save_machine(uuid,jsonb)','plant_rates(uuid)','save_plant_rate(uuid,jsonb)','plant_summary(uuid,jsonb)','send_plant_report(uuid,jsonb)',
     'list_plant_reports(uuid,date,date)','get_plant_report(uuid)','review_plant_report(uuid,text,text)','stops(uuid,date,date)','save_stop(uuid,jsonb)','delete_stop(uuid,uuid)','app_bootstrap()','site_data(uuid)','set_my_language(text)','save_report(jsonb)',
     'same_place_reports(uuid,date,text,text,uuid)','review_report(uuid,text,text,text)','list_reports(uuid,jsonb,integer,integer)',

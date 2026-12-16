@@ -224,7 +224,7 @@ async function newPage(){
     await page.click('#nAdd'); await page.waitForSelector('#aaEn');
     await page.fill('#aaEn', 'Kerb stones'); await page.selectOption('#aaUnit', 'm'); await page.fill('#aaRate', '3.5'); await page.click('#aaSave');
     await page.waitForFunction(() => document.querySelector('#nBody').textContent.includes('Kerb stones'));
-    ok('admin adds a new activity with its norm', true);
+    ok('admin adds a new activity with its norm (an executive\'s norm is in force at once)', (await A("select count(*)::int n from public.activity_norms n join public.activities a on a.id = n.activity_id where a.key = 'kerb_stones' and n.rate = 3.5"))[0].n === 1);
     await page.fill('#nFind', 'kerb'); await page.waitForTimeout(200);
     ok('the norms search finds it', (await page.$$('#nBody [data-a]')).length >= 1);
     await shot(page, '06-norms'); await fits(page, 'norms');
@@ -427,11 +427,24 @@ async function newPage(){
     await page.fill('#sCom', 'Quantity looks high'); await page.click('#sOk');
     await page.waitForFunction(() => document.querySelector('.modal') && document.querySelector('.modal').textContent.includes('Quantity looks high'));
     await closeModal(page);
-    await page.click('nav:visible [data-v=more]'); await page.click('[data-go=norms]'); await page.waitForSelector('[data-a] [data-save]');
-    const nb = await page.$('[data-a="' + shut + '"]');
-    await (await nb.$('[data-k=rate]')).fill('1.25'); await (await nb.$('[data-k=from]')).fill('2026-01-01'); await (await nb.$('[data-save]')).click();
-    await page.waitForFunction(() => document.body.textContent.includes('Approved norm'));
-    ok('the engineer sets the shuttering norm', true);
+    // build 3.9: the engineer proposes the shuttering norm; an executive approves it
+    await page.click('nav:visible [data-v=more]'); await page.click('[data-go=norms]'); await page.waitForSelector('[data-a] [data-act=propose]');
+    let nb = await page.$('[data-a="' + shut + '"]');
+    ok('the engineer cannot set a norm himself, only propose', !(await nb.$('[data-k=from]')) && (await nb.textContent()).includes('Send for approval'));
+    await (await nb.$('[data-k=rate]')).fill('1.25'); await (await nb.$('[data-k=note]')).fill('Measured on Tower A for a week'); await (await nb.$('[data-act=propose]')).click();
+    await page.waitForFunction((id) => (document.querySelector('[data-a="' + id + '"]') || { textContent: '' }).textContent.includes('waiting for approval'), shut);
+    ok('the engineer proposes the shuttering norm; it waits for approval', (await A("select count(*)::int n from public.norm_proposals where status = 'open' and rate = 1.25"))[0].n === 1);
+    await shot(page, '46-norm-proposed');
+    await signOutUI(page);
+    await signIn(page, 'abdul@example.com');
+    await page.click('nav:visible [data-v=more]'); await page.click('[data-go=norms]'); await page.waitForSelector('[data-a] [data-act=approve]');
+    ok('the executive sees the norm waiting for him', (await text(page, '#nBody')).includes('waiting for your decision'));
+    nb = await page.$('[data-a="' + shut + '"]');
+    await (await nb.$('[data-k=from]')).fill('2026-01-01'); await (await nb.$('[data-act=approve]')).click();
+    await page.waitForFunction((id) => { const c = document.querySelector('[data-a="' + id + '"]'); return c && !c.querySelector('[data-act=approve]') && c.textContent.includes('Approved norm'); }, shut);
+    ok('the executive approves it; it becomes the shuttering norm', (await A("select count(*)::int n from public.norm_proposals where status = 'agreed' and rate = 1.25"))[0].n === 1);
+    await signOutUI(page);
+    await signIn(page, 'e200');
     await page.click('nav:visible [data-v=dash]'); await page.waitForSelector('.kpi.hero b');
     ok('the dashboard shows efficiency', /\d+%/.test(await text(page, '.kpi.hero b')), await text(page, '.kpi.hero b'));
     ok('the dashboard shows lost man-hours and machine hours', (await text(page, '#view')).includes('Lost man-hours') && (await text(page, '#view')).includes('Machine hours'));
@@ -480,20 +493,22 @@ async function newPage(){
     await page.evaluate(() => document.querySelectorAll('#modals .modal').forEach((m) => m.remove()));
     // rates with a start date, on their own screen
     await page.click('nav:visible [data-v=more]'); await page.waitForSelector('[data-go=rates]');
-    await page.click('[data-go=rates]'); await page.waitForSelector('#rtAg');
-    const agv = await page.$eval('#rtAg', (s) => [...s.querySelectorAll('optgroup option')].map((o) => o.value)[0]);
-    await page.selectOption('#rtAg', agv); await page.waitForFunction((v) => document.querySelector('#rtAg') && document.querySelector('#rtAg').value === v, agv);
-    await page.waitForSelector('#rates [data-rt]');
-    await page.fill('#rates [data-rt]', '13.5'); await page.click('#rtSave'); await page.waitForTimeout(700);
-    ok('a construction manager sets a contractor\'s rate', (await A("select count(*)::int n from public.labour_rates where agency_id is not null and rate = 13.5"))[0].n === 1);
+    await page.click('[data-go=rates]'); await page.waitForSelector('#rates [data-rag]');
+    ok('Labour rates opens with the general rates first', !!(await page.$('#rates .card:first-child [data-rt]')) && (await text(page, '#rates')).includes('General rates'));
     await shot(page, '38-rates-screen');
+    const agv = (await A("select id from public.agencies where kind <> 'sub' and active order by name limit 1"))[0]?.id;
+    await page.click('[data-rag="' + agv + '"]'); await page.waitForSelector('#crBody [data-rt]');
+    await page.fill('#crBody [data-rt]', '13.5'); await page.click('#crSave'); await page.waitForTimeout(700);
+    ok('a construction manager taps a contractor and sets its own rate', (await A("select count(*)::int n from public.labour_rates where agency_id is not null and rate = 13.5"))[0].n === 1);
+    await page.waitForSelector('#rates [data-rag]');
+    ok('the contractor now says it has its own rate', (await text(page, '#rates')).includes('1 own rate'));
     // build 3.8: a subcontractor gets a price per unit of work for each activity, not hourly rates
     const subv = (await A("select id from public.agencies where name = 'Al Noor Contracting' and kind = 'sub'"))[0]?.id;
-    await page.selectOption('#rtAg', subv); await page.waitForSelector('#rates [data-sr]');
-    ok('a subcontractor shows unit rates per activity, not hourly rates', !(await page.$('#rates [data-rt]')) && (await text(page, '#rates')).includes('paid for the work done'));
-    await page.fill('#rates [data-sr]', '25'); await page.click('#rtSave'); await page.waitForTimeout(700);
+    await page.click('[data-rag="' + subv + '"]'); await page.waitForSelector('#crBody [data-sr]');
+    ok('a subcontractor shows unit rates per activity, not hourly rates', !(await page.$('#crBody [data-rt]')) && (await text(page, '.modal')).includes('paid for the work done'));
+    await page.fill('#crBody [data-sr]', '25'); await shot(page, '44-sub-unit-rates'); await page.click('#crSave'); await page.waitForTimeout(700);
     ok('the construction manager sets a subcontractor unit rate', (await A('select count(*)::int n from public.sub_rates where agency_id = $1 and rate = 25', [subv]))[0].n === 1);
-    await shot(page, '44-sub-unit-rates'); await fits(page, 'sub unit rates');
+    await fits(page, 'rates screen');
     // the dashboard filter freezes at the very top of a phone and shrinks when scrolled
     await page.evaluate(() => scrollTo(0, 0)); await page.waitForTimeout(150);
     await page.click('nav:visible [data-v=dash]'); await page.waitForSelector('#dFilters');
@@ -586,15 +601,22 @@ async function newPage(){
     await signIn(page, 's800'); await page.waitForSelector('nav:visible [data-v=plant]');
     await page.waitForSelector('#hPlantGo'); ok('Home shows the plant card', (await text(page, '#hPlantGo')).includes('0 / 1'));
     await page.click('#hPlantGo'); await page.waitForSelector('[data-log]');
-    await page.click('[data-log]'); await page.waitForSelector('#plW');
-    await page.selectOption('#plLoc', { index: 1 });
-    await page.fill('#plW', '6'); await page.selectOption('#plAct', { index: 1 });
+    await page.click('[data-log]'); await page.waitForSelector('#plPlace');
+    ok('the plant log has no location to pick, only a note of where it worked', !(await page.$('#plLoc')));
+    await page.fill('#plPlace', 'Tower A north side');
+    await page.selectOption('#plWork select[data-wi="0"]', { index: 1 }); await page.fill('#plWork input[data-wi="0"]', '4');
+    await page.click('#plAddWork'); await page.waitForSelector('#plWork select[data-wi="1"]');
+    await page.selectOption('#plWork select[data-wi="1"]', { index: 2 }); await page.fill('#plWork input[data-wi="1"]', '2');
+    ok('working hours add up from the activity lines', (await text(page, '#plWTot')).trim() === '6');
     await page.fill('#plI', '2'); await page.selectOption('#plWhy', { index: 1 });
     await page.selectOption('#plAddCrew', { index: 1 });
     ok('crew are picked from the plant trades only', (await page.$$eval('#plAddCrew option', (o) => o.map((x) => x.textContent))).every((x) => !/Carpenter|Mason/.test(x)));
     await shot(page, '41-plant-log');
     await page.click('#plSave'); await page.waitForSelector('.plcard .hrow');
     ok('the plant supervisor logs the machine; it waits for a check', (await A("select status from public.plant_logs"))[0]?.status === 'sent');
+    ok('the log keeps the place and the hours split over two activities', (await A("select l.place, l.hours_working::float w, (select count(*)::int from public.plant_log_work x where x.log_id = l.id) n from public.plant_logs l"))
+      .every((r) => r.place === 'Tower A north side' && r.w === 6 && r.n === 2));
+    ok('today shows where it worked', (await text(page, '#plBody')).includes('Tower A north side'));
     await shot(page, '42-plant-today');
     await signOutUI(page);
     await signIn(page, 'k700'); await page.click('nav:visible [data-v=plant]'); await page.waitForSelector('#plTabs [data-t=check]');
@@ -607,8 +629,13 @@ async function newPage(){
     ok('he sends the plant manager\'s daily report', (await A("select count(*)::int n from public.plant_reports"))[0].n === 1);
     await page.click('[data-pr]'); await page.waitForSelector('.modal .kpis');
     ok('the plant report shows hours and plant cost (6 × 200 + 2 × 150 = 1,500)', (await text(page, '.modal')).includes('1,500'));
+    ok('the plant report shows where it worked', (await text(page, '.modal')).includes('Tower A north side'));
     await shot(page, '43-plant-report');
     await closeModal(page);
+    // build 3.9: the plant manager's summary over any dates
+    await page.click('#plTabs [data-t=summary]'); await page.waitForSelector('#psBody .kpis');
+    ok('the plant summary shows machine hours and plant cost', (await text(page, '#psBody')).includes('TC-01') && (await text(page, '#psBody')).includes('1,500'));
+    await shot(page, '47-plant-summary');
     // build 3.8: a hired machine that comes with its own operator
     await page.click('#plTabs [data-t=machines]'); await page.waitForSelector('[data-mc]');
     await page.click('[data-mc]'); await page.waitForSelector('#mcAg');

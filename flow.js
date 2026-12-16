@@ -408,6 +408,8 @@ async function loadDashExtras(r, filt, mode){
         '<tr><td><b>' + esc(t('total')) + '</b></td><td></td><td class="n num"><b>' + num(c.total) + '</b></td>' + (hasPlant ? '<td class="n num"><b>' + num(pl.cost) + '</b></td>' : '') + '<td></td></tr>' +
         (hasPlant ? '<tr><td><b>' + esc(t('site_total')) + '</b></td><td></td><td class="n num" colspan="2"><b>' + num(c.site_total) + '</b> ' + esc(t('currency')) + '</td><td></td></tr>' : '') +
         '</tbody></table></div>'; })() : '') +
+      (c.plant && +c.plant.crew_on_reports > 0 ? '<p class="hint">👷 ' + esc(t('pl_crew_on_reports', { n: num(c.plant.crew_on_reports) })) + '</p>' : '') +
+      (c.plant_site_only ? '<p class="hint">ℹ️ ' + esc(t('pl_site_only')) + '</p>' : '') +
       (+c.sub_cost > 0 ? '<p class="hint">🤝 ' + esc(t('cost_sub_note', { n: num(c.sub_cost) })) + '</p>' : '') +
       (c.ot_factor != null ? '<p class="hint">' + esc(t('cost_ot_note', { n: num(c.ot_factor, 2) })) + '</p>' : '') +
       ((c.by_contractor || []).length ? '<h3 style="margin:10px 0 6px;font-size:15px">' + esc(t('agencies')) + '</h3><p>' + c.by_contractor.map((x) => esc(x.name) + (x.kind ? ' <span class="mute">(' + esc(t('kind_' + x.kind)) + ')</span>' : '') + ' <b class="num">' + num(x.cost) + '</b>').join(' · ') + '</p>' + kindTotalsHtml(c.by_contractor, 'cost', 0) : '');
@@ -598,39 +600,62 @@ async function loadSubRates(){ try{ return await rpc('sub_rates', { p_site: stat
 function rateFromHtml(id){
   return '<label class="f" for="' + id + '" style="margin-top:8px">' + esc(t('rate_starts')) + helpBtn('h_rate_starts') + '</label><input type="date" id="' + id + '" style="max-width:200px"><p class="hint" style="margin:2px 0 0">' + esc(t('rate_starts_hint')) + '</p>';
 }
+// build 3.9: each rate in one clear place. First the general rate per trade (for anyone paid by the hour with no
+// own rate), then the contractors: tap one to set its own hourly rates, or a subcontractor's unit rates.
 function ratesCard(el, data){
-  const A = data || adminData, card = document.createElement('div'); card.className = 'card'; card.id = 'rates';
+  const A = data || adminData, card = document.createElement('div'); card.id = 'rates';
   el.appendChild(card);
-  let pickAg = '';
   const draw = async () => {
-    let rates = []; try{ rates = await rpc('labour_rates', { p_site: state.siteId }); }catch(e){ card.innerHTML = '<p class="err">' + esc(errText(e)) + '</p>'; return; }
+    let rates = []; try{ rates = await rpc('labour_rates', { p_site: state.siteId }); }catch(e){ card.innerHTML = '<div class="card"><p class="err">' + esc(errText(e)) + '</p></div>'; return; }
     const subRates = await loadSubRates();
     const ags = (A.agencies || []).filter((a) => a.active !== false);
-    if(pickAg && !ags.some((a) => a.id === pickAg)) pickAg = '';
     const hist = rates.slice().sort((a, b) => a.from < b.from ? 1 : -1);
     const trName = (id) => { const tr = A.trades.find((x) => x.id === id); return tr ? L(tr.labels, tr.key) : ''; };
-    const agName = (id) => { const a = (A.agencies || []).find((x) => x.id === id); return a ? a.name : t('rate_all_contractors'); };
-    const pickSub = !!pickAg && ((ags.find((a) => a.id === pickAg) || {}).kind || 'sub') === 'sub';
-    card.innerHTML = '<h2>💰 ' + esc(t('labour_rates')) + helpBtn('h_rates') + '</h2>' + (pickSub ? '' : '<p class="hint" style="margin-top:0">' + esc(t('rates_help36')) + '</p>') +
-      '<label class="f" for="rtAg">' + esc(t('rate_for')) + helpBtn('h_rate_for') + '</label><select id="rtAg"><option value="">' + esc(t('rate_all_contractors')) + '</option>' +
-        KINDS.map((k) => { const g = ags.filter((a) => (a.kind || 'sub') === k); return g.length ? '<optgroup label="' + esc(KIND_IC[k] + ' ' + t('kind_' + k)) + '">' + g.map((a) => '<option value="' + a.id + '"' + (a.id === pickAg ? ' selected' : '') + '>' + esc(a.name) + '</option>').join('') + '</optgroup>' : ''; }).join('') + '</select>' +
-      (pickSub ? '' : '<p class="hint" style="margin:4px 0 6px">' + esc(t(pickAg ? 'rate_own_hint' : 'rate_general_hint38')) + '</p>') +
-      rateRowsHtml(A, rates, pickAg || null, subRates) + rateFromHtml('rtFrom') +
-      '<p class="err" id="rtErr" role="alert"></p><button class="btn p" id="rtSave">' + esc(t('save_rates')) + '</button>' +
-      '<details class="more" style="margin-top:10px"><summary>' + esc(t('rate_history')) + ' (' + hist.length + ')</summary>' + (hist.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('agency')) + '</th><th>' + esc(t('trade')) + '</th><th class="n">' + esc(t('rate_per_mh')) + '</th><th>' + esc(t('rate_from')) + '</th><th></th></tr></thead><tbody>' +
+    const agName = (id) => { const a = (A.agencies || []).find((x) => x.id === id); return a ? a.name : t('rate_general'); };
+    const today = todayStr();
+    const summary = (a) => {
+      if((a.kind || 'sub') === 'sub'){ const n = new Set(subRates.filter((r) => r.agency_id === a.id && r.from <= today).map((r) => r.activity_id)).size;
+        return n ? t('rates_units_n', { n }) : t('rates_units_none'); }
+      const n = new Set(rates.filter((r) => r.agency_id === a.id && r.from <= today).map((r) => r.trade_id)).size;
+      return n ? t('rates_own_n', { n }) : t('rates_uses_general');
+    };
+    card.innerHTML = '<div class="card"><h2>💰 ' + esc(t('rate_general_h')) + helpBtn('h_rates') + '</h2><p class="hint" style="margin-top:0">' + esc(t('rate_general_help39')) + '</p>' +
+        rateRowsHtml(A, rates, null) + rateFromHtml('rtFrom') +
+        '<p class="err" id="rtErr" role="alert"></p><button class="btn p" id="rtSave">' + esc(t('save_rates')) + '</button></div>' +
+      '<div class="card"><h2>👷 ' + esc(t('rate_contractors_h')) + helpBtn('h_rate_for') + '</h2><p class="hint" style="margin-top:0">' + esc(t('rate_contractors_help')) + '</p>' +
+        (ags.length ? KINDS.map((k) => { const g = ags.filter((a) => (a.kind || 'sub') === k); return g.length ? '<h3 class="rk">' + KIND_IC[k] + ' ' + esc(t('kind_' + k)) + '</h3>' +
+            g.map((a) => '<button type="button" class="rrow" data-rag="' + a.id + '"><span><b>' + esc(a.name) + '</b><br><small class="mute">' + esc(summary(a)) + '</small></span><span aria-hidden="true">›</span></button>').join('') : ''; }).join('')
+          : '<p class="mute">' + esc(t('rate_no_contractors')) + '</p>') + '</div>' +
+      '<details class="more card"><summary>' + esc(t('rate_history')) + ' (' + hist.length + ')</summary>' + (hist.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('agency')) + '</th><th>' + esc(t('trade')) + '</th><th class="n">' + esc(t('rate_per_mh')) + '</th><th>' + esc(t('rate_from')) + '</th><th></th></tr></thead><tbody>' +
         hist.map((r) => '<tr><td>' + esc(agName(r.agency_id)) + '</td><td>' + esc(trName(r.trade_id)) + '</td><td class="n num">' + num(r.rate, 2) + '</td><td class="num">' + esc(r.from <= '2000-01-01' ? t('rate_from_start') : fmtDate(r.from)) + '</td>' +
           '<td><button class="btn s" data-rmrate="' + r.trade_id + '|' + (r.agency_id || '') + '|' + r.from + '">' + esc(t('remove')) + '</button></td></tr>').join('') + '</tbody></table></div>' : '<p class="mute">' + esc(t('rate_none_yet')) + '</p>') + '</details>';
-    $('#rtAg', card).addEventListener('change', (e) => { pickAg = e.target.value; draw(); });
     $('#rtSave', card).addEventListener('click', async () => {
       $('#rtErr', card).textContent = '';
-      try{ const n = await saveRateRows(card, pickAg || null, $('#rtFrom', card).value); toast(n ? t('saved') : t('nothing_changed')); draw(); }
+      try{ const n = await saveRateRows($('#rates .card'), null, $('#rtFrom', card).value); toast(n ? t('saved') : t('nothing_changed')); draw(); }
       catch(e){ $('#rtErr', card).textContent = errText(e); }
     });
-    card.onclick = async (e) => { const b = e.target.closest('[data-rmrate]'); if(!b) return; const [tr, ag, from] = b.dataset.rmrate.split('|');
+    card.onclick = async (e) => {
+      const ra = e.target.closest('[data-rag]');
+      if(ra){ const a = ags.find((x) => x.id === ra.dataset.rag); if(a) contractorRatesForm(A, a, rates, subRates, draw); return; }
+      const b = e.target.closest('[data-rmrate]'); if(!b) return; const [tr, ag, from] = b.dataset.rmrate.split('|');
       if(!await confirmBox(t('rate_remove_q', { r: trName(tr), a: agName(ag || null), d: from <= '2000-01-01' ? t('rate_from_start') : fmtDate(from) }), t('remove'))) return;
-      try{ await rpc('admin_save_rate', { p_site: state.siteId, p: { trade_id: tr, agency_id: ag || null, rate: '', from } }); toast(t('saved')); draw(); }catch(x){ toast(errText(x)); } };
+      try{ await rpc('admin_save_rate', { p_site: state.siteId, p: { trade_id: tr, agency_id: ag || null, rate: '', from } }); toast(t('saved')); draw(); }catch(x){ toast(errText(x)); }
+    };
   };
   draw();
+}
+// one contractor's own rates: hourly per trade (general rate shown as the hint), or a subcontractor's unit rates
+function contractorRatesForm(A, a, rates, subRates, done){
+  openModal(modalHead(KIND_IC[a.kind || 'sub'] + ' ' + esc(a.name)) +
+    '<p class="mute" style="margin-top:0">' + esc(t('kind_' + (a.kind || 'sub'))) + ((a.kind || 'sub') === 'sub' ? '' : ' · ' + esc(t('rate_own_hint'))) + '</p>' +
+    (a.kind === 'plant' ? '<p class="hint">' + esc(t('rate_plant_note')) + '</p>' : '') +
+    '<div id="crBody">' + rateRowsHtml(A, rates, a.id, subRates) + '</div>' + rateFromHtml('crFrom') +
+    '<p class="err" id="crErr" role="alert"></p><button class="btn p block" id="crSave">' + esc(t('save_rates')) + '</button>',
+    (box, close) => $('#crSave', box).addEventListener('click', async () => {
+      $('#crErr', box).textContent = '';
+      try{ const n = await saveRateRows($('#crBody', box), a.id, $('#crFrom', box).value); close(); toast(n ? t('saved') : t('nothing_changed')); done(); }
+      catch(e){ $('#crErr', box).textContent = errText(e); }
+    }));
 }
 // the rates screen in More, for anyone with Set labour rates
 function canSetRates(){ return !!site() && (isAdmin() || can('set_rates') || (canQs() && can('see_costs'))); }
@@ -898,7 +923,7 @@ function stopForm(d){
    manager. A construction manager covers when no plant manager is on site. */
 function plantNav(){ return !!site() && (can('plant_log') || state.me.role === 'plant_manager'); }
 function canPlant(){ return !!site() && (plantNav() || can('plant_view') || can('plant_check') || can('plant_report') || isAdmin()); }
-const plantState = { tab: 'today', date: '' };
+const plantState = { tab: 'today', date: '', from: '', to: '' };
 const PLANT_ST = { sent: '⏳', approved: '✅', returned: '↩️' };
 const plantStatus = (s) => '<span class="badge ' + (s === 'approved' ? 'b-good' : s === 'returned' ? 'b-bad' : 'b-warn') + '">' + (PLANT_ST[s] || '') + ' ' + esc(t('pl_st_' + s)) + '</span>';
 const eqName = (labels, key) => L(labels, key);
@@ -916,6 +941,7 @@ async function renderPlant(){
   const tabs = [['today', '🏗️ ' + t('pl_tab_today')]];
   if(c.check) tabs.push(['check', '✓ ' + t('pl_tab_check') + (+b.pending ? ' (' + b.pending + ')' : '')]);
   tabs.push(['reports', '📄 ' + t('pl_tab_reports')]);
+  if(c.check || c.report || can('plant_view') || isAdmin()) tabs.push(['summary', '📊 ' + t('pl_tab_summary')]);
   if(c.machines) tabs.push(['machines', '🚜 ' + t('pl_tab_machines')]);
   if(c.rates) tabs.push(['rates', '💰 ' + t('pl_tab_rates')]);
   if(!tabs.some(([k]) => k === st.tab)) st.tab = 'today';
@@ -925,21 +951,22 @@ async function renderPlant(){
   if(st.tab === 'today') return plantToday(body, b);
   if(st.tab === 'check') return plantCheck(body, b);
   if(st.tab === 'reports') return plantReports(body, b);
+  if(st.tab === 'summary') return plantSummary(body);
   if(st.tab === 'machines') return plantMachines(body, b);
   if(st.tab === 'rates') return plantRatesCard(body);
 }
 function plantToday(body, b){
   const c = b.can || {};
-  const locName = (id) => ((state.data.locations || []).find((l) => l.id === id) || {}).name || '';
   const actName = (id) => { const a = (state.data.activities || []).find((x) => x.id === id); return a ? L(a.labels, a.key) : ''; };
   body.innerHTML = (b.plant_team ? '' : '<div class="banner">ℹ️ ' + esc(t('pl_team_off')) + '</div>') +
     ((b.missing || []).length ? '<div class="banner" style="border-color:var(--rose)">⚠️ <b>' + esc(t('pl_missing_n', { n: b.missing.length })) + '</b> ' + b.missing.map((m) => esc(m.code)).join(', ') + '</div>' : '') +
     (b.machines.length ? b.machines.map((m) => '<div class="card plcard"><div class="row" style="justify-content:space-between;align-items:flex-start">' +
         '<div><h2 style="margin:0">' + picSpan('equipment', m.type_key) + ' <span class="num">' + esc(m.code) + '</span> <small class="mute">' + esc(eqName(m.type_labels, m.type_key)) + '</small></h2>' +
-        '<p class="mute" style="margin:2px 0 0">' + esc(m.supplier || t('pl_own_plant')) + (m.location_id ? ' · ' + esc(locName(m.location_id)) : '') + (m.stopped ? ' · <span class="badge b-none">⛔ ' + esc(t('stopped_days')) + '</span>' : '') + '</p></div>' +
+        '<p class="mute" style="margin:2px 0 0">' + esc(m.supplier || t('pl_own_plant')) + (m.stopped ? ' · <span class="badge b-none">⛔ ' + esc(t('stopped_days')) + '</span>' : '') + '</p></div>' +
         (c.log || c.check ? '<button class="btn s p" data-log="' + m.id + '">' + esc(m.logs.length ? t('pl_add_shift') : t('pl_log')) + '</button>' : '') + '</div>' +
         (m.logs.length ? m.logs.map((l) => '<div class="hrow tap" data-edit="' + m.id + '|' + l.id + '"><span>' + (l.shift === 'night' ? '🌙' : '☀️') + ' <b class="num">' + num(l.hours_working, 1) + '</b> ' + esc(t('pl_h_working')) +
-            (l.activity_id ? ' (' + esc(actName(l.activity_id)) + ')' : '') + ' · <b class="num">' + num(l.hours_idle, 1) + '</b> ' + esc(t('pl_h_idle')) + ' · 👷 <span class="num">' + num(l.crew.reduce((n, x) => n + x.workers, 0)) + '</span></span> ' +
+            ((l.work || []).length ? ' (' + l.work.map((w) => esc(actName(w.activity_id)) + ((l.work.length > 1) ? ' <span class="num">' + num(w.hours, 1) + '</span>' : '')).join(', ') + ')' : (l.activity_id ? ' (' + esc(actName(l.activity_id)) + ')' : '')) +
+            (l.place ? ' · 📍 ' + esc(l.place) : '') + ' · <b class="num">' + num(l.hours_idle, 1) + '</b> ' + esc(t('pl_h_idle')) + ' · 👷 <span class="num">' + num(l.crew.reduce((n, x) => n + x.workers, 0)) + '</span></span> ' +
             plantStatus(l.status) + (l.used_in ? ' <span class="badge b-none">' + esc(l.used_in) + '</span>' : '') + (l.return_note ? '<br><span class="err">↩️ ' + esc(l.return_note) + '</span>' : '') + '</div>').join('')
           : '<p class="mute" style="margin:6px 0 0">' + esc(m.stopped ? t('pl_stopped_note') : t('pl_no_log')) + '</p>') + '</div>').join('')
       : '<div class="card empty">' + esc(t('pl_no_machines')) + '</div>');
@@ -948,18 +975,23 @@ function plantToday(body, b){
     const ed = e.target.closest('[data-edit]'); if(ed){ const [mid, lid] = ed.dataset.edit.split('|'); const m = b.machines.find((x) => x.id === mid); return plantLogForm(b, m, m.logs.find((x) => x.id === lid)); }
   };
 }
-// One machine's log: shift, place, hours working and the activity served, hours standing and why, and the crew.
+// One machine's log: shift, where it worked (a note), working hours split over the activities served,
+// hours standing and why, and the crew. Build 3.9: plant is for the whole site, so no location to pick.
 function plantLogForm(b, m, log){
   const d = state.data, crew = log ? log.crew.map((x) => Object.assign({}, x)) : [];
+  const work = log ? ((log.work || []).length ? log.work.map((x) => ({ activity_id: x.activity_id, hours: x.hours }))
+                                               : [{ activity_id: log.activity_id || '', hours: +log.hours_working ? log.hours_working : '' }])
+                   : [{ activity_id: '', hours: '' }];
   const shift = log ? log.shift : (m.logs.some((l) => l.shift === 'day') ? 'night' : 'day');
   const opt = (arr, sel, lab, none) => (none ? '<option value="">' + esc(none) + '</option>' : '') + arr.map((x) => '<option value="' + x.id + '"' + (x.id === sel ? ' selected' : '') + '>' + esc(lab(x)) + '</option>').join('');
   const { box, close } = openModal(modalHead(picSpan('equipment', m.type_key) + ' <span class="num">' + esc(m.code) + '</span> · ' + esc(fmtDate(b.date))) +
     (m.stopped ? '<div class="banner">⛔ ' + esc(t('pl_stopped_note')) + '</div>' : '') +
     (log && log.return_note ? '<div class="banner" style="border-color:var(--rose)">↩️ ' + esc(log.return_note) + '</div>' : '') +
     '<div class="row"><div class="grow"><label class="f">' + esc(t('shift')) + '</label><div class="seg" id="plShift" role="group"><button type="button" data-v="day" aria-pressed="' + (shift === 'day') + '">☀️ ' + esc(t('day')) + '</button><button type="button" data-v="night" aria-pressed="' + (shift === 'night') + '">🌙 ' + esc(t('night')) + '</button></div></div>' +
-      '<div class="grow"><label class="f" for="plLoc">' + esc(t('location')) + '</label><select id="plLoc">' + opt(d.locations || [], log ? log.location_id : m.location_id, (x) => x.name, t('choose')) + '</select></div></div>' +
-    '<div class="row" style="margin-top:8px"><div class="grow"><label class="f" for="plW">' + esc(t('pl_hours_working')) + helpBtn('h_pl_working') + '</label><input id="plW" type="number" inputmode="decimal" min="0" max="24" step="0.5" value="' + esc(log ? log.hours_working : '') + '"></div>' +
-      '<div class="grow"><label class="f" for="plAct">' + esc(t('pl_activity')) + helpBtn('h_pl_activity') + '</label><select id="plAct">' + opt(d.activities || [], log && log.activity_id, (x) => L(x.labels, x.key), t('choose')) + '</select></div></div>' +
+      '<div class="grow"><label class="f" for="plPlace">' + esc(t('pl_place')) + helpBtn('h_pl_place') + '</label><input id="plPlace" maxlength="120" value="' + esc(log && log.place || '') + '" placeholder="' + esc(t('pl_place_eg')) + '"></div></div>' +
+    '<h3 style="margin:14px 0 4px;font-size:15px">⚙️ ' + esc(t('pl_work_lines')) + helpBtn('h_pl_activity') + '</h3><div id="plWork"></div>' +
+    '<div class="row" style="margin-top:6px;justify-content:space-between;align-items:center"><button type="button" class="btn s" id="plAddWork">+ ' + esc(t('pl_add_work')) + '</button>' +
+      '<span class="mute">' + esc(t('pl_hours_working')) + helpBtn('h_pl_working') + ' <b class="num" id="plWTot">0</b></span></div>' +
     '<div class="row" style="margin-top:8px"><div class="grow"><label class="f" for="plI">' + esc(t('pl_hours_idle')) + helpBtn('h_pl_idle') + '</label><input id="plI" type="number" inputmode="decimal" min="0" max="24" step="0.5" value="' + esc(log ? log.hours_idle : '') + '"></div>' +
       '<div class="grow"><label class="f" for="plWhy">' + esc(t('idle_cause')) + '</label><select id="plWhy">' + opt(d.idle_reasons || [], log && log.idle_reason_id, (x) => L(x.labels, x.key), t('choose')) + '</select></div></div>' +
     '<h3 style="margin:14px 0 4px;font-size:15px">👷 ' + esc(t('pl_crew')) + helpBtn('h_pl_crew') + '</h3><div id="plCrew"></div>' +
@@ -978,15 +1010,29 @@ function plantLogForm(b, m, log){
     $('#plAddCrew', box).parentNode.hidden = !rest.length;
   };
   drawCrew();
+  const actOpts = (sel) => opt(d.activities || [], sel, (x) => L(x.labels, x.key), t('choose'));
+  const wTot = () => work.reduce((n, x) => n + (+x.hours || 0), 0);
+  const drawWork = () => {
+    $('#plWork', box).innerHTML = work.map((x, i) => '<div class="row plw" style="gap:6px;flex-wrap:nowrap;margin-top:4px;align-items:center"><select class="grow" data-wi="' + i + '" data-k="activity_id" aria-label="' + esc(t('pl_activity')) + '">' + actOpts(x.activity_id) + '</select>' +
+      '<input data-wi="' + i + '" data-k="hours" type="number" inputmode="decimal" min="0" max="24" step="0.5" style="width:80px" value="' + esc(x.hours) + '" aria-label="' + esc(t('pl_hours_working')) + '" placeholder="' + esc(t('hours')) + '">' +
+      (work.length > 1 ? '<button type="button" class="trx" data-rw="' + i + '" aria-label="' + esc(t('remove')) + '">×</button>' : '') + '</div>').join('');
+    $('#plWTot', box).textContent = num(wTot(), 1);
+  };
+  drawWork();
+  $('#plWork', box).addEventListener('input', (e) => { const x = e.target.closest('[data-wi]'); if(!x) return; work[+x.dataset.wi][x.dataset.k] = x.value; $('#plWTot', box).textContent = num(wTot(), 1); });
+  $('#plWork', box).addEventListener('change', (e) => { const x = e.target.closest('[data-wi]'); if(x) work[+x.dataset.wi][x.dataset.k] = x.value; });
+  $('#plWork', box).addEventListener('click', (e) => { const x = e.target.closest('[data-rw]'); if(x){ work.splice(+x.dataset.rw, 1); drawWork(); } });
+  $('#plAddWork', box).addEventListener('click', () => { work.push({ activity_id: '', hours: '' }); drawWork(); });
   let sh = shift;
   $('#plShift', box).addEventListener('click', (e) => { const x = e.target.closest('[data-v]'); if(!x) return; sh = x.dataset.v; $$('#plShift button', box).forEach((y) => y.setAttribute('aria-pressed', y === x)); });
-  $('#plAddCrew', box).addEventListener('change', (e) => { if(!e.target.value) return; const w = +$('#plW', box).value || 0, i = +$('#plI', box).value || 0;
+  $('#plAddCrew', box).addEventListener('change', (e) => { if(!e.target.value) return; const w = wTot(), i = +$('#plI', box).value || 0;
     crew.push({ trade_id: e.target.value, workers: 1, hours: (w + i) || siteSettings().default_hours || 8 }); drawCrew(); });
   $('#plCrew', box).addEventListener('input', (e) => { const x = e.target.closest('[data-ci]'); if(x) crew[+x.dataset.ci][x.dataset.k] = x.value; });
   $('#plCrew', box).addEventListener('click', (e) => { const x = e.target.closest('[data-rc]'); if(x){ crew.splice(+x.dataset.rc, 1); drawCrew(); } });
   $('#plSave', box).addEventListener('click', async () => {
-    const p = { id: log ? log.id : null, machine_id: m.id, log_date: b.date, shift: sh, location_id: $('#plLoc', box).value || null,
-      hours_working: $('#plW', box).value, activity_id: $('#plAct', box).value || null, hours_idle: $('#plI', box).value, idle_reason_id: $('#plWhy', box).value || null,
+    const lines = work.filter((x) => x.activity_id || +x.hours);
+    const p = { id: log ? log.id : null, machine_id: m.id, log_date: b.date, shift: sh, place: $('#plPlace', box).value.trim(),
+      hours_working: wTot(), work: lines.map((x) => ({ activity_id: x.activity_id, hours: +x.hours })), hours_idle: $('#plI', box).value, idle_reason_id: $('#plWhy', box).value || null,
       note: $('#plNote', box).value.trim(), crew: crew.map((x) => ({ trade_id: x.trade_id, workers: +x.workers, hours: +x.hours })) };
     $('#plSave', box).disabled = true; $('#plErr', box).textContent = '';
     try{ const r = await rpc('save_plant_log', { p_site: state.siteId, p }); close(); toast(r.status === 'approved' ? t('pl_saved_checked') : t('pl_saved')); renderPlant(); }
@@ -1054,7 +1100,7 @@ async function openPlantReport(id){
     '<p class="mute">' + esc(t('prepared_by')) + ': <b>' + esc(r.author_name) + '</b> (' + esc(roleName(r.author_role)) + ')</p>' +
     (r.review_note ? '<div class="banner">💬 ' + esc(r.reviewed_name || '') + ': ' + esc(r.review_note) + '</div>' : '') +
     plantKpis(k) +
-    '<div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('pl_machine')) + '</th><th>' + esc(t('location')) + '</th><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('pl_h_working')) + '</th><th class="n">' + esc(t('pl_h_idle')) + '</th><th>' + esc(t('idle_cause')) + '</th><th class="n">👷</th></tr></thead><tbody>' +
+    '<div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('pl_machine')) + '</th><th>' + esc(t('pl_place')) + '</th><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('pl_h_working')) + '</th><th class="n">' + esc(t('pl_h_idle')) + '</th><th>' + esc(t('idle_cause')) + '</th><th class="n">👷</th></tr></thead><tbody>' +
       d.logs.map((l) => '<tr><td><b class="num">' + esc(l.machine) + '</b> <span class="mute">' + esc(eqName(l.type_labels, l.type_key)) + '</span></td><td>' + esc(l.location) + '</td><td>' + esc(l.activity || '–') + '</td><td class="n num">' + num(l.hours_working, 1) + '</td><td class="n num">' + num(l.hours_idle, 1) + '</td><td>' + esc(l.idle_reason || '') + '</td><td class="n num">' + num(l.crew) + '</td></tr>').join('') + '</tbody></table></div>' +
     (r.notes ? '<div class="card"><h2>📝 ' + esc(t('ru_notes')) + '</h2><p style="white-space:pre-wrap;margin:0">' + esc(r.notes) + '</p></div>' : '') +
     '<div class="card signoffs"><h2>' + esc(t('signoffs')) + '</h2><p>' + esc(r.author_name) + '</p>' + (/^data:image\/png;base64,/.test(r.signature || '') ? '<img src="' + r.signature + '" alt="' + esc(t('signature_of', { n: r.author_name })) + '">' : '') + '</div>' +
@@ -1067,6 +1113,30 @@ async function openPlantReport(id){
     if(b.dataset.act === 'return') askNote(t('return'), t('pl_return_why'), async (note) => { await rpc('review_plant_report', { p_id: id, p_action: 'return', p_note: note }); m.close(); toast(t('pl_returned')); if(state.view === 'plant') renderPlant(); });
   });
 }
+// Build 3.9: the plant manager's summary over any dates: machine and crew hours, standing and why, cost.
+async function plantSummary(body){
+  const st = plantState, today = todayStr();
+  if(!st.to) st.to = today; if(!st.from) st.from = today.slice(0, 8) + '01';
+  body.innerHTML = '<div class="card"><div class="row"><div class="grow"><label class="f" for="psFrom">' + esc(t('from')) + '</label><input type="date" id="psFrom" value="' + esc(st.from) + '" max="' + today + '"></div>' +
+    '<div class="grow"><label class="f" for="psTo">' + esc(t('to')) + '</label><input type="date" id="psTo" value="' + esc(st.to) + '" max="' + today + '"></div></div>' +
+    '<p class="hint" style="margin-bottom:0">' + esc(t('h_pl_summary')) + '</p></div><div id="psBody">' + skeleton() + '</div>';
+  const redo = () => { st.from = $('#psFrom').value || st.from; st.to = $('#psTo').value || st.to; plantSummary(body); };
+  $('#psFrom').addEventListener('change', redo); $('#psTo').addEventListener('change', redo);
+  let s; try{ s = await rpc('plant_summary', { p_site: state.siteId, f: { from: st.from, to: st.to } }); }
+  catch(e){ $('#psBody').innerHTML = '<div class="card empty">' + esc(errText(e)) + '</div>'; return; }
+  if(state.view !== 'plant' || st.tab !== 'summary' || !$('#psBody')) return;
+  const k = s.totals || {}, costs = k.cost != null;
+  const tbl = (head, rows) => '<div class="scroll"><table class="sumtbl"><thead><tr>' + head.map((h, i) => '<th' + (i ? ' class="n"' : '') + '>' + esc(h) + '</th>').join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody></table></div>';
+  $('#psBody').innerHTML = '<div class="card">' + plantKpis(k) +
+      (+s.crew_on_reports ? '<p class="hint">👷 ' + esc(t('pl_crew_on_reports', { n: num(s.crew_on_reports) })) + '</p>' : '') + '</div>' +
+    ((s.by_machine || []).length ? '<div class="card"><h2>🚜 ' + esc(t('pl_by_machine')) + '</h2>' + tbl([t('pl_machine'), t('pl_h_working'), t('pl_h_idle'), '👷'].concat(costs ? [t('plant_cost'), t('plant_idle_loss')] : []),
+        s.by_machine.map((m) => '<tr><td><b class="num">' + esc(m.code) + '</b> <span class="mute">' + esc(m.type) + (m.supplier ? ' · ' + esc(m.supplier) : '') + '</span></td><td class="n num">' + num(m.work_h, 1) + '</td><td class="n num">' + num(m.idle_h, 1) + '</td><td class="n num">' + num(m.crew) + '</td>' +
+          (costs ? '<td class="n num">' + num(m.cost) + '</td><td class="n num">' + num(m.idle_loss) + '</td>' : '') + '</tr>')) + '</div>' : '<div class="card empty">' + esc(t('pl_no_logs_range')) + '</div>') +
+    ((s.by_activity || []).length ? '<div class="card"><h2>⚙️ ' + esc(t('pl_by_activity')) + '</h2>' + tbl([t('activity'), t('pl_h_working')].concat(costs ? [t('plant_cost')] : []),
+        s.by_activity.map((a) => '<tr><td>' + esc(a.label) + '</td><td class="n num">' + num(a.work_h, 1) + '</td>' + (costs ? '<td class="n num">' + num(a.cost) + '</td>' : '') + '</tr>')) + '</div>' : '') +
+    ((s.by_cause || []).length ? '<div class="card"><h2>⏸️ ' + esc(t('pl_idle_by_cause')) + '</h2>' + tbl([t('idle_cause'), t('pl_h_idle')].concat(costs ? [t('plant_idle_loss')] : []),
+        s.by_cause.map((x) => '<tr><td>' + esc(x.cause.startsWith('stop:') ? '⛔ ' + t('stop_' + x.cause.slice(5)) : (x.label || t('idle_no_reason'))) + '</td><td class="n num">' + num(x.idle_h, 1) + '</td>' + (costs ? '<td class="n num">' + num(x.idle_loss) + '</td>' : '') + '</tr>')) + '</div>' : '');
+}
 function plantKpis(k){
   return '<div class="kpis"><div class="kpi"><span>' + esc(t('pl_h_working')) + '</span><b class="num">' + num(k.work_h, 1) + '</b><small>' + esc(t('pl_machines_n', { n: num(k.machines) })) + '</small></div>' +
     '<div class="kpi"><span>' + esc(t('pl_h_idle')) + '</span><b class="num">' + num(k.idle_h, 1) + '</b></div>' +
@@ -1076,11 +1146,11 @@ function plantKpis(k){
     (+k.missing_rates ? '<p class="hint">⚠️ ' + esc(t('pl_missing_rates', { n: k.missing_rates })) + '</p>' : '');
 }
 function plantMachines(body, b){
-  const d = state.data, eq = d.equipment || [], ags = d.agencies || [], locs = d.locations || [];
+  const d = state.data, eq = d.equipment || [], ags = d.agencies || [];
   const nm = (arr, id, f) => { const x = arr.find((y) => y.id === id); return x ? f(x) : ''; };
   body.innerHTML = '<button class="btn p block" id="mcNew" style="margin-bottom:10px">+ ' + esc(t('pl_add_machine')) + '</button><p class="hint" style="margin-top:0">' + esc(t('h_pl_machines')) + '</p>' +
-    (b.all_machines.length ? '<div class="sheet cards"><table class="reg"><thead><tr><th>' + esc(t('pl_machine')) + '</th><th>' + esc(t('pl_type')) + '</th><th>' + esc(t('pl_supplier')) + '</th><th>' + esc(t('location')) + '</th><th>' + esc(t('pl_on_hire')) + '</th></tr></thead><tbody>' +
-      b.all_machines.map((m) => '<tr class="tap" data-mc="' + m.id + '" tabindex="0"' + (m.active ? '' : ' style="opacity:.55"') + '><td class="num"><b>' + esc(m.code) + '</b></td><td>' + esc(nm(eq, m.equipment_id, (x) => L(x.labels, x.key))) + '</td><td>' + esc(nm(ags, m.agency_id, (x) => x.name) || t('pl_own_plant')) + (m.with_operator ? '<br><span class="badge">👷 ' + esc(t('pl_op_included')) + '</span>' : '') + '</td><td>' + esc(nm(locs, m.location_id, (x) => x.name) || '–') + '</td>' +
+    (b.all_machines.length ? '<div class="sheet cards"><table class="reg"><thead><tr><th>' + esc(t('pl_machine')) + '</th><th>' + esc(t('pl_type')) + '</th><th>' + esc(t('pl_supplier')) + '</th><th>' + esc(t('pl_on_hire')) + '</th></tr></thead><tbody>' +
+      b.all_machines.map((m) => '<tr class="tap" data-mc="' + m.id + '" tabindex="0"' + (m.active ? '' : ' style="opacity:.55"') + '><td class="num"><b>' + esc(m.code) + '</b></td><td>' + esc(nm(eq, m.equipment_id, (x) => L(x.labels, x.key))) + '</td><td>' + esc(nm(ags, m.agency_id, (x) => x.name) || t('pl_own_plant')) + (m.with_operator ? '<br><span class="badge">👷 ' + esc(t('pl_op_included')) + '</span>' : '') + '</td>' +
         '<td class="num">' + esc(fmtDate(m.on_hire)) + (m.off_hire ? ' – ' + esc(fmtDate(m.off_hire)) : '') + '</td></tr>').join('') + '</tbody></table></div>' : '<div class="card empty">' + esc(t('pl_no_machines')) + '</div>');
   $('#mcNew').addEventListener('click', () => machineForm(null));
   body.onclick = (e) => { const r = e.target.closest('[data-mc]'); if(r) machineForm(b.all_machines.find((m) => m.id === r.dataset.mc)); };
@@ -1092,7 +1162,7 @@ function machineForm(m){
     '<div class="row"><div class="grow"><label class="f" for="mcType">' + esc(t('pl_type')) + '</label><select id="mcType">' + opt(d.equipment || [], m && m.equipment_id, (x) => L(x.labels, x.key)) + '</select></div>' +
       '<div class="grow"><label class="f" for="mcCode">' + esc(t('pl_code')) + helpBtn('h_pl_code') + '</label><input id="mcCode" maxlength="30" value="' + esc(m ? m.code : '') + '" placeholder="TC-01"></div></div>' +
     '<div class="row" style="margin-top:8px"><div class="grow"><label class="f" for="mcAg">' + esc(t('pl_supplier')) + helpBtn('h_pl_supplier') + '</label><select id="mcAg">' + opt(ags, m && m.agency_id, (x) => (KIND_IC[x.kind] || '') + ' ' + x.name, t('pl_own_plant')) + '</select></div>' +
-      '<div class="grow"><label class="f" for="mcLoc">' + esc(t('pl_usual_place')) + '</label><select id="mcLoc">' + opt(d.locations || [], m && m.location_id, (x) => x.name, t('pl_whole_site')) + '</select></div></div>' +
+      '</div>' +
     '<label class="chk" id="mcOpWrap" style="margin-top:8px"' + (m && m.agency_id ? '' : ' hidden') + '><input type="checkbox" id="mcOp"' + (m && m.with_operator ? ' checked' : '') + '> ' + esc(t('pl_with_operator')) + helpBtn('h_pl_with_operator') + '</label>' +
     '<div class="row" style="margin-top:8px"><div class="grow"><label class="f" for="mcOn">' + esc(t('pl_on_hire')) + '</label><input type="date" id="mcOn" value="' + esc(m ? m.on_hire : todayStr()) + '"></div>' +
       '<div class="grow"><label class="f" for="mcOff">' + esc(t('pl_off_hire')) + ' (' + esc(t('optional')) + ')</label><input type="date" id="mcOff" value="' + esc(m && m.off_hire || '') + '"></div></div>' +
@@ -1102,7 +1172,7 @@ function machineForm(m){
       $('#mcAg', box).addEventListener('change', (e) => { $('#mcOpWrap', box).hidden = !e.target.value; });
       $('#mcSave', box).addEventListener('click', async () => {
       try{ await rpc('save_machine', { p_site: state.siteId, p: { id: m ? m.id : null, equipment_id: $('#mcType', box).value, code: $('#mcCode', box).value, agency_id: $('#mcAg', box).value || null,
-          location_id: $('#mcLoc', box).value || null, on_hire: $('#mcOn', box).value, off_hire: $('#mcOff', box).value || null, active: $('#mcActive', box) ? $('#mcActive', box).checked : true,
+          location_id: null, on_hire: $('#mcOn', box).value, off_hire: $('#mcOff', box).value || null, active: $('#mcActive', box) ? $('#mcActive', box).checked : true,
           with_operator: !!$('#mcAg', box).value && $('#mcOp', box).checked } });
         close(); toast(t('saved')); renderPlant(); }
       catch(e){ $('#mcErr', box).textContent = errText(e); }
@@ -1155,7 +1225,7 @@ async function dashPlant(filt){
   if(!$('#dPlant') || !s.has_machines) return;
   const k = s.totals || {}, st = s.site_total || {};
   el.hidden = false;
-  el.innerHTML = '<h2>🏗️ ' + esc(t('plant_screen')) + helpBtn('h_pl_dash') + '</h2>' + plantKpis(k) +
+  el.innerHTML = '<h2>🏗️ ' + esc(t('plant_screen')) + helpBtn('h_pl_dash') + '</h2>' + (s.plant_site_only ? '<p class="hint" style="margin-top:0">ℹ️ ' + esc(t('pl_site_only')) + '</p>' : '') + plantKpis(k) +
     ((s.missing || []).length ? '<p class="err" style="margin:4px 0">⚠️ ' + esc(t('pl_missing_n', { n: s.missing.length })) + ': ' + s.missing.map((m) => esc(m.code)).join(', ') + '</p>' : '') +
     ((s.by_cause || []).length ? '<h3 style="margin:10px 0 6px;font-size:15px">' + esc(t('pl_idle_by_cause')) + '</h3><p>' + s.by_cause.map((x) => esc(x.cause.startsWith('stop:') ? '⛔ ' + t('stop_' + x.cause.slice(5)) : (x.label || t('idle_no_reason'))) + ' <b class="num">' + num(x.idle_h, 1) + ' h</b>' + (x.idle_loss != null ? ' <span class="mute num">(' + num(x.idle_loss) + ' ' + esc(t('currency')) + ')</span>' : '')).join(' · ') + '</p>' : '') +
     '<h3 style="margin:10px 0 6px;font-size:15px">' + esc(t('site_total')) + helpBtn('h_site_total') + '</h3><table class="sumtbl"><tbody>' +

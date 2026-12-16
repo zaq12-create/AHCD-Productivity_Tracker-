@@ -211,6 +211,8 @@ td.n,th.n{text-align:end;white-space:nowrap}
 .seg{display:flex;border:1.5px solid var(--line);border-radius:10px;overflow:hidden}
 .seg button{flex:1;min-height:var(--tap);border:0;background:#fff;font-weight:600}
 .seg button[aria-pressed=true]{background:var(--ink);color:#fff}
+#plTabs{overflow-x:auto;scrollbar-width:none}
+#plTabs button{flex:1 0 auto;white-space:nowrap;padding:0 12px}
 .photos{display:flex;gap:8px;flex-wrap:wrap}
 .photos img{width:84px;height:84px;object-fit:cover;border-radius:8px;border:1px solid var(--line)}
 .ph{position:relative}
@@ -511,6 +513,11 @@ label.row>input[type=checkbox]{flex:none;width:22px;height:22px;margin:0}
 .ru-loc h3,.ru-sec h3{font-size:15px;margin:12px 0 6px}.ru-pick{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-height:44px;border-bottom:1px solid var(--line)}
 .ru-pick.off{opacity:.6}.ru-sec{border-top:1px solid var(--line);margin-top:10px}
 .ru-h{font-size:15px;margin:14px 0 4px}
+/* build 3.9: contractor rows on the Labour rates screen */
+.nrev{border:1px solid var(--amber);border-radius:10px;padding:10px;background:#fff8ec;margin-top:6px}
+h3.rk{font-size:14px;margin:12px 0 4px;color:var(--muted)}
+.rrow{display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;min-height:52px;padding:8px 10px;margin:0 0 6px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:inherit;font:inherit;text-align:start;cursor:pointer}
+.rrow:hover{border-color:var(--red)}.rrow>span:last-child{font-size:22px;color:var(--muted)}
 .plcard h2{font-size:17px}.plcard .hrow{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 0;border-top:1px solid var(--line);margin-top:8px}
 .delta{font-size:12px;font-weight:700;margin-inline-start:4px}.delta.up{color:var(--green)}.delta.down{color:var(--rose)}
 .daybars{display:flex;align-items:flex-end;gap:4px;height:130px;padding-top:6px}.daybars span{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;min-width:0}

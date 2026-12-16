@@ -3,7 +3,7 @@
    Every read and write goes through a database function (see sql/001_setup.sql),
    so the rules live in one place and each screen needs one request. */
 'use strict';
-const APP_BUILD = '3.8';
+const APP_BUILD = '3.9';
 const CFG = window.WF_CONFIG || {};
 const sb = window.supabase.createClient(CFG.url, CFG.anonKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'wf-auth' }
@@ -1152,6 +1152,7 @@ function renderEntry(){
       '<div id="eTrades"></div><div class="addtrade"><select id="eAddTrade" aria-label="' + esc(t('add_trade')) + '"></select></div></div>' +
 
     '<div class="card c-work">' + step(3, '🛠️', t('step_work'), 'h_work') + '<p class="mute" style="margin:-4px 0 10px">' + esc(t('work_help')) + '</p>' +
+      (siteSettings().plant_team ? '' : '<p class="hint" id="ePlantHint" style="margin-top:-6px">🏗️ ' + esc(t('plant_crew_hint')) + '</p>') +
       '<div id="eWork"></div><button type="button" class="btn ghost" id="eAddWork">+ ' + esc(t('add_activity')) + '</button></div>' +
 
     '<div class="card c-idle">' + step(4, '⏸️', t('step_idle_b3'), 'h_idle') + '<p class="mute" style="margin:-4px 0 10px">' + esc(t('idle_help')) + '</p>' +
@@ -1165,6 +1166,7 @@ function renderEntry(){
     '<div class="card c-notes">' + step(6, '📝', t('step_notes'), 'h_photos') +
       '<label class="f" for="eRem">' + esc(t('remarks')) + (st.idle_remark_pct ? ' <span class="mute">(' + esc(t('remarks_rule', { n: st.idle_remark_pct })) + ')</span>' : '') + '</label><textarea id="eRem" maxlength="1000" placeholder="' + esc(t('remarks_eg')) + '">' + esc(e.remarks) + '</textarea>' + micHtml('eRem') +
       '<label class="f" style="margin-top:10px">' + esc(t('photos_files')) + ' <span class="mute">(' + esc(st.photos_required ? t('required') : t('optional')) + ')</span></label>' +
+      '<p class="mute" style="margin:0 0 6px;font-size:13px">' + esc(t('photos_eg')) + '</p>' +
       '<div class="photos" id="ePhotos"></div><div class="files" id="eFiles"></div>' +
       '<div class="row" style="margin-top:8px"><label class="btn s">📷 ' + esc(t('add_photo')) + '<input type="file" accept="image/*" capture="environment" id="ePhotoIn" hidden multiple></label>' +
       '<label class="btn s">📎 ' + esc(t('add_file')) + '<input type="file" accept="' + FILE_TYPES + '" id="eFileIn" hidden multiple></label></div>' +
@@ -1732,43 +1734,63 @@ function sigPad(canvas, onChange){
 let normsSeq = 0;
 async function renderNorms(){
   const my = ++normsSeq;
-  if(!can('set_norms')){ go('more'); return; }
+  if(!canNorms()){ go('more'); return; }
   $('#view').innerHTML = '<button class="btn s noprint" id="nBack" style="margin-bottom:10px">← ' + esc(t('back')) + '</button>' +
     '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px"><h1 style="font-size:20px">' + esc(t('norms')) + helpBtn('h_norms') + '</h1><button class="btn p" id="nAdd">+ ' + esc(t('add_activity_norm')) + '</button></div>' +
-    '<p class="mute" style="margin-top:0">' + esc(t('norms_help')) + '</p>' +
+    '<p class="mute" style="margin-top:0">' + esc(t('norms_help39')) + '</p>' +
     '<input type="search" id="nFind" placeholder="' + esc(t('find_activity')) + '" style="margin-bottom:10px"><div id="nBody"><p class="empty">' + esc(t('loading')) + '</p></div>';
   $('#nBack').addEventListener('click', () => go('more'));
   $('#nAdd').addEventListener('click', addActivityForm);
   $('#nFind').addEventListener('input', (e) => { const q = e.target.value.trim().toLowerCase(); $$('#nBody [data-a]').forEach((c) => { c.hidden = q && !c.dataset.name.includes(q); }); });
-  let sugg = [];
-  try{ await loadSite(); sugg = await rpc('suggested_norms', { p_site: state.siteId, p_days: 28 }); }catch(e){ toast(errText(e)); }
+  let sugg = [], np = { items: [], approver: false };
+  try{ await loadSite(); [sugg, np] = await Promise.all([rpc('suggested_norms', { p_site: state.siteId, p_days: 28 }), rpc('norm_proposals', { p_site: state.siteId })]); }catch(e){ toast(errText(e)); }
   if(state.view !== 'norms' || my !== normsSeq) return;
   const sMap = Object.fromEntries((sugg || []).map((s) => [s.activity_id, s]));
-  const acts = state.data.activities.slice().sort((x, y) => (x.rate ? 1 : 0) - (y.rate ? 1 : 0));   // waiting for a norm first
-  $('#nBody').innerHTML = acts.map((a) => {
-    const cur = (a.norms || [])[0], s = sMap[a.id];
-    return '<div class="card" data-a="' + a.id + '" data-name="' + esc(L(a.labels, a.key).toLowerCase()) + '"><h2>' + picSpan('activity', a.key) + esc(L(a.labels, a.key)) + ' <small>' + esc(t('per_manhour', { u: a.unit })) + '</small></h2>' +
+  const open = Object.fromEntries((np.items || []).filter((x) => x.status === 'open').map((x) => [x.activity_id, x]));
+  const appr = !!np.approver;
+  // under review first, then waiting for a norm, then the rest
+  const rank = (a) => open[a.id] ? 0 : a.rate ? 2 : 1;
+  const acts = state.data.activities.slice().sort((x, y) => rank(x) - rank(y));
+  const who = (x) => esc(x.by) + (x.role ? ' <span class="mute">(' + esc(roleName(x.role)) + ')</span>' : '');
+  $('#nBody').innerHTML = (appr && Object.keys(open).length ? '<div class="banner warn">⏳ ' + esc(t('norms_waiting_you', { n: Object.keys(open).length })) + '</div>' : '') + acts.map((a) => {
+    const cur = (a.norms || [])[0], s = sMap[a.id], o = open[a.id];
+    return '<div class="card" data-a="' + a.id + '" data-name="' + esc(L(a.labels, a.key).toLowerCase()) + '"' + (o ? ' data-p="' + o.id + '"' : '') + '><h2>' + picSpan('activity', a.key) + esc(L(a.labels, a.key)) + ' <small>' + esc(t('per_manhour', { u: a.unit })) + '</small></h2>' +
       '<p style="margin:0 0 6px">' + (a.rate ? esc(t('approved_norm')) + ': <b class="num">' + num(a.rate, 3) + '</b>' + (cur ? ' <span class="mute">' + esc(t('from')) + ' ' + esc(fmtDate(cur.from)) + ' · ' + esc(cur.by || '') + '</span>' : '')
-                                         : '<span class="badge b-warn">' + esc(t('norm_pending')) + '</span>') + '</p>' +
+                                         : '<span class="badge b-warn">' + esc(t('norm_pending')) + '</span> <span class="mute">' + esc(t('norm_pending_eff')) + '</span>') + '</p>' +
       '<p class="mute" style="margin:0 0 8px">' + (a.reference_rate ? esc(t('reference_figure')) + ': <span class="num">' + num(a.reference_rate, 3) + '</span>' : '') +
         (s ? ' · ' + esc(t('suggested')) + ': <b class="num">' + num(s.median, 3) + '</b> ' + esc(t('from_n_lines', { n: s.lines })) : '') + '</p>' +
-      '<div class="row"><div class="grow"><label class="f">' + esc(t('new_norm')) + '</label><input type="number" inputmode="decimal" min="0" step="any" data-k="rate" value="' + (s ? esc(s.median) : '') + '" placeholder="' + esc(a.rate || a.reference_rate || '') + '"></div>' +
-        '<div class="grow"><label class="f">' + esc(t('applies_from')) + '</label><input type="date" data-k="from" value="' + todayStr() + '"></div>' +
-        '<div class="grow" style="flex-basis:220px"><label class="f">' + esc(t('note')) + '</label><input data-k="note" maxlength="300" placeholder="' + esc(t('norm_note_eg')) + '"></div>' +
-        '<button class="btn p" data-save>' + esc(t('save')) + '</button></div>' +
+      (o ? '<div class="nrev"><p style="margin:0 0 4px"><span class="badge b-warn">⏳ ' + esc(t(o.kind === 'new' ? 'norm_proposed' : 'norm_under_review')) + '</span> <b class="num">' + num(o.rate, 3) + '</b></p>' +
+          '<p style="margin:0 0 4px">' + who(o) + ': ' + esc(o.reason) + ' <span class="mute num">' + esc(fmtTime(o.at)) + '</span></p>' +
+          (o.thread || []).map((x) => '<p style="margin:0 0 4px">' + who(x) + ': <b class="num">' + (x.rate != null ? num(x.rate, 3) : '') + '</b> ' + esc(x.note || '') + ' <span class="mute num">' + esc(fmtTime(x.at)) + '</span></p>').join('') +
+          '<p class="hint">' + esc(t('norm_old_stays')) + '</p>' +
+          '<div class="row"><div class="grow"><label class="f">' + esc(t('your_figure')) + '</label><input type="number" inputmode="decimal" min="0" step="any" data-k="rate" value="' + esc(o.rate) + '"></div>' +
+            (appr ? '<div class="grow"><label class="f">' + esc(t('applies_from')) + '</label><input type="date" data-k="from" value="' + todayStr() + '"></div>' : '') +
+            '<div class="grow" style="flex-basis:220px"><label class="f">' + esc(t('reason')) + '</label><input data-k="note" maxlength="300" placeholder="' + esc(t('norm_reason_eg')) + '"></div></div>' +
+          '<div class="row" style="margin-top:8px">' + (appr ? '<button class="btn p" data-act="approve">✓ ' + esc(t('norm_approve')) + '</button>' : '') +
+            '<button class="btn" data-act="counter">↔ ' + esc(t('norm_counter')) + '</button>' +
+            (appr || o.by_id === np.me ? '<button class="btn s" data-act="withdraw">' + esc(t('norm_withdraw')) + '</button>' : '') + '</div></div>'
+        : '<div class="row"><div class="grow"><label class="f">' + esc(t(appr ? 'new_norm' : a.rate ? 'norm_ask_review' : 'norm_propose')) + '</label><input type="number" inputmode="decimal" min="0" step="any" data-k="rate" value="' + (s ? esc(s.median) : '') + '" placeholder="' + esc(a.rate || a.reference_rate || '') + '"></div>' +
+            (appr ? '<div class="grow"><label class="f">' + esc(t('applies_from')) + '</label><input type="date" data-k="from" value="' + todayStr() + '"></div>' : '') +
+            '<div class="grow" style="flex-basis:220px"><label class="f">' + esc(t('reason')) + '</label><input data-k="note" maxlength="300" placeholder="' + esc(t('norm_reason_eg')) + '"></div>' +
+            '<button class="btn p" data-act="propose">' + esc(t(appr ? 'norm_set' : a.rate ? 'norm_send_review' : 'norm_send_proposal')) + '</button></div>') +
       ((a.norms || []).length ? '<details class="more"><summary>' + esc(t('history')) + ' (' + a.norms.length + ')</summary><table><tbody>' +
         a.norms.map((n) => '<tr><td class="num">' + esc(fmtDate(n.from)) + '</td><td class="n num">' + num(n.rate, 3) + '</td><td>' + esc(n.by || '') + '</td><td>' + esc(n.note || '') + '</td></tr>').join('') + '</tbody></table></details>' : '') +
       '</div>';
   }).join('');
   $('#nBody').addEventListener('click', async (e) => {
-    const b = e.target.closest('[data-save]'); if(!b) return;
-    const box = b.closest('[data-a]'), val = (k) => $('[data-k=' + k + ']', box).value;
-    if(!(+val('rate') > 0)){ toast(t('e_BAD_RATE')); return; }
+    const b = e.target.closest('[data-act]'); if(!b) return;
+    const box = b.closest('[data-a]'), val = (k) => { const i = $('[data-k=' + k + ']', box); return i ? i.value.trim() : ''; }, act = b.dataset.act;
+    if(act !== 'withdraw' && !(+val('rate') > 0)){ toast(t('e_BAD_RATE')); return; }
     b.disabled = true;
-    try{ await rpc('set_norm', { p_site: state.siteId, p_activity: box.dataset.a, p_rate: +val('rate'), p_from: val('from'), p_note: val('note') }); toast(t('saved')); renderNorms(); }
-    catch(x){ toast(errText(x)); b.disabled = false; }
+    try{
+      if(act === 'propose') await rpc('propose_norm', { p_site: state.siteId, p: { activity_id: box.dataset.a, rate: +val('rate'), reason: val('note'), from: val('from') || null } });
+      else await rpc('respond_norm', { p_id: box.dataset.p, p: { action: act, rate: act === 'withdraw' ? null : +val('rate'), note: val('note'), from: val('from') || null } });
+      toast(t('saved')); renderNorms();
+    }catch(x){ toast(errText(x)); b.disabled = false; }
   });
 }
+// build 3.9: the norms screen is for whoever proposes or approves norms
+function canNorms(){ return !!site() && (can('set_norms') || can('approve_norms') || isAdmin()); }
 
 // A new activity for this site, with its first norm, in one step (engineers and managers, not only admins).
 function addActivityForm(){
@@ -1870,8 +1892,8 @@ async function qrSignInFromLink(){
 function moreHtml(){
   const me = state.me, s = site();
   return '<div class="card"><h2>' + esc(me.full_name) + '</h2><p class="mute" style="margin:0">' + esc(roleName(me.role)) + (s && s.is_admin ? ' · ' + esc(t('site_admin')) : '') + (me.is_main_admin ? ' · ' + esc(t('main_admin')) : '') + '<br>' + esc(t('login_label')) + ': <span class="num">' + esc(me.login_id) + '</span></p></div>' +
-    ((s && can('set_norms')) || (s && isAdmin()) || state.sites.length > 1 ? '<div class="card"><div class="row">' : '<div hidden><div>') +
-      (s && can('set_norms') ? '<button class="btn grow" data-go="norms">' + esc(t('norms')) + '</button>' : '') +
+    ((s && canNorms()) || (s && isAdmin()) || state.sites.length > 1 ? '<div class="card"><div class="row">' : '<div hidden><div>') +
+      (s && canNorms() ? '<button class="btn grow" data-go="norms">' + esc(t('norms')) + '</button>' : '') +
       (s && isAdmin() ? '<button class="btn grow" data-go="admin">' + esc(t('admin')) + '</button>' : '') +
       (state.sites.length > 1 ? '<button class="btn grow" id="mSite">' + esc(t('choose_site')) + '</button>' : '') + '</div></div>' +
     '<div class="card"><div class="row">' + '<button class="btn grow" data-go="help">❔ ' + esc(t('help_page')) + '</button>' +

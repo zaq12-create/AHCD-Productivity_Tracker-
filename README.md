@@ -1,6 +1,6 @@
 # AHCD Productivity Tracker
 
-Build 3.8. A phone app for daily labour and productivity reports on construction sites. It runs on
+Build 3.9. A phone app for daily labour and productivity reports on construction sites. It runs on
 **Netlify** (the app) and **Supabase** (the database, sign-in and photos), the same way as the Site
 Observation Tracker, and installs on a phone from the browser. It has no build step and no other server.
 
@@ -80,6 +80,27 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
     and Consultant each on its own line. The daily summary prints on one A4 page.
   - Netlify's "Powered by Netlify" badge: turn it off under Project configuration › General › Powered by Netlify
     badge (if the plan allows); it is kept out of prints.
+- **Build 3.9 (rates in one place, agreed norms, plant for the whole site):**
+  - **Labour rates** (Admin and More): the general rate per trade on top, used for anyone paid by the hour who
+    has no own rate. Below it, the contractors grouped by kind; tapping one opens its own rates (hourly rates per
+    trade, or unit rates per activity for a subcontractor). Plant machine rates stay under Plant › Machine rates.
+  - **One agreed norm per activity for the whole company.** Engineers and construction managers propose a norm,
+    or flag one for review, with a reason and their figure. The other side can counter with a figure and a
+    reason. Only the project manager or an executive (or the site admin) approves; their own figure is in force at
+    once. While a proposal is open the old norm stays in force; an activity with no norm shows "Norm pending" and
+    no efficiency. Who can propose and approve is set by ticks ("Propose a productivity norm" and the new
+    "Approve productivity norms").
+  - **Plant is for the whole site.** The plant log has a "Where it worked" note instead of a location, and the
+    working hours can be split over several activities (activity + hours), each charged to its activity. Only a
+    whole-site stop turns machines to standing. With a location picked on the dashboard, plant cost is left out
+    and a note says why.
+  - **Plant summary** tab for the plant manager: machine and crew hours, standing time by cause, and plant cost
+    by machine and by activity, over any dates.
+  - New sites start with the plant team on. Existing sites keep their setting (Admin › Site settings › Plant team).
+  - When the plant team is off, operators, riggers, flagmen and signalmen on a foreman's report are costed as
+    plant, not as crew labour, and the work-done step reminds the foreman not to count them in a work line.
+  - Help on the report's photos: the 📷 on a work-done line is the proof of its quantity, and "Remarks, photos
+    and files" lists what to attach.
 - **Build 3.8 (cost that matches how each group is paid):**
   - **Paid by the hour** (direct labour, manpower supply, our own operators and riggers): workers × hours × the
     trade's rate, as before.
@@ -239,50 +260,17 @@ an ID that was switched off is brought back.
 
 ## Checks
 
-- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (390 checks).
-- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (179 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
+- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (418 checks).
+- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (190 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
 
 ## Planned (not built yet)
 
-- **Next build (waiting for a go):** plant team.
-  - "The plant team logs machines" is switched on from the start of a site, and set during site setup.
-  - The plant manager gets a Plant summary (machine and crew hours, standing time, plant cost over any dates)
-    on the Plant screen, without the civil dashboard.
-  - Where the machine worked is a free note on the log, not a location field. Plant cost and hours are shown for
-    the whole site (not by tower), and only a whole-site stopped day turns machines to standing.
-  - A log can split its working hours over more than one activity served (activity + hours), so a mobile crane
-    that serves two crews in a day charges each one. A tower crane on one job keeps one line.
-  - When the plant team is off and a foreman lists operators or riggers on his crew report, their cost goes to
-    plant cost, not to the crew's labour cost, and the form reminds him not to count them in a work line's workers.
-- **Next build (waiting for a go):** each rate in one clear place.
-  - Labour rates screen (Admin and More): first the **general rate per trade**, used for any contractor paid by
-    the hour that has no own rate. Below it, a list of contractors; tapping one opens its own rates: hourly rates
-    per trade (direct labour, manpower supply) with the general rate shown beside each, or unit rates per activity
-    (subcontractor). The same rates also open from the contractor's form in Lists.
-  - Plant machine rates stay under Plant › Machine rates.
-- **Next build (waiting for a go):** one agreed norm per activity for the whole company.
-  - Every activity has a norm, set from the activity in Lists or the Productivity screen.
-  - Either side can start it: a construction manager proposes and the project manager approves, or the project
-    manager or an executive sets it. Either way the other side (construction manager or project manager) can
-    dispute it with a reason and their own figure; they agree a number and that becomes the norm.
-  - While a proposal or dispute is open, the old norm stays in force. An activity with no agreed norm yet shows
-    "Norm pending" and no efficiency.
-  - Engineers can propose a norm, or flag an existing one for review with a reason and their own figure; that
-    sends it to the construction manager and project manager to review. Engineers cannot approve. Who can
-    propose, flag and approve is set by ticks.
-  - One agreed norm per activity across all sites, so efficiency compares like for like. Suggested norms from the
-    crews' last 28 days are only a starting point.
-- **Next build (waiting for a go):** clearer help on the report form's photos.
-  - The 📷 on a work-done line is the photo of that line's work, as proof of the quantity.
-  - "Remarks, photos and files" gets examples of what to attach: photos of problems (no material, rain stop,
-    blocked area), a delivery note, permit, inspection sheet or written site instruction, and an end-of-day shot
-    of the area.
 - **Parked for later:** full payroll cost, plant hire contracts, and a full site-rules setup (holiday list,
   off-day and holiday rates, midday-break dates, week start, currency).
 
 ## Status
 
-Build 3.8 is ready to try. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
+Build 3.9 is ready to try. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
 re-run). It has been checked on a local copy of the database and in phone-sized and computer-sized browsers,
-not yet on a live Supabase project or on real phones. The productivity norms start empty, and Hindi, Urdu and
+not yet on a live Supabase project or on real phones. The productivity norms start empty and are agreed per activity, and Hindi, Urdu and
 Arabic need checking by site staff.

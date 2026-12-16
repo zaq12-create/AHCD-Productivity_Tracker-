@@ -155,7 +155,25 @@ select t.login(t.id('eng'));
 select t.fails('another manager tick was not given to the engineer', $q$ select public.dashboard(t.id('wf'), 'exec', jsonb_build_object('from', current_date, 'to', current_date)) $q$, 'NOT_ALLOWED_EXEC');
 -- ---- norms
 select t.ok('before a norm is set, efficiency is blank', public.get_report(t.id('r1')) -> 'eff' = 'null'::jsonb);
-do $$ begin perform public.set_norm(t.id('wf'), t.id('act_shut'), 1.25, current_date - 30, 'Approved by PM'); perform t.ok('engineer sets a norm', true); end $$;
+-- build 3.9: an engineer proposes; only the project manager or an executive approves
+do $$ begin
+  insert into t.ids values ('np1', public.propose_norm(t.id('wf'), jsonb_build_object('activity_id', t.id('act_shut'), 'rate', 1.25, 'reason', 'Tower A trial week')));
+  perform t.ok('an engineer proposes a norm; it is not in force until approved', public.get_report(t.id('r1')) -> 'eff' = 'null'::jsonb
+    and (select status from public.norm_proposals where id = t.id('np1')) = 'open');
+end $$;
+select t.fails('an engineer cannot put a norm in force', $q$ select public.set_norm(t.id('wf'), t.id('act_shut'), 2, current_date, '') $q$, 'NOT_ALLOWED_NORMS');
+select t.fails('an engineer cannot approve a norm', $q$ select public.respond_norm(t.id('np1'), '{"action":"approve"}') $q$, 'NOT_ALLOWED_NORMS');
+select t.fails('a second proposal for the same activity waits for the first', $q$ select public.propose_norm(t.id('wf'), jsonb_build_object('activity_id', t.id('act_shut'), 'rate', 2, 'reason', 'again')) $q$, 'NORM_OPEN');
+select t.logout();
+select t.login(t.id('mgr'));
+do $$ begin perform public.respond_norm(t.id('np1'), '{"action":"counter","rate":1.2,"note":"Shuttering at height is slower"}');
+  perform t.ok('the construction manager answers with his own figure and reason', (select rate from public.norm_proposals where id = t.id('np1')) = 1.2
+    and jsonb_array_length((select thread from public.norm_proposals where id = t.id('np1'))) = 1); end $$;
+select t.fails('a counter needs a reason', $q$ select public.respond_norm(t.id('np1'), '{"action":"counter","rate":1.3}') $q$, 'REASON_NEEDED');
+select t.logout();
+select t.login(t.id('admin'));
+do $$ begin perform public.respond_norm(t.id('np1'), jsonb_build_object('action', 'approve', 'rate', 1.25, 'from', current_date - 30, 'note', 'Agreed with the CM'));
+  perform t.ok('the executive approves the agreed figure', (select status from public.norm_proposals where id = t.id('np1')) = 'agreed'); end $$;
 -- 100 m2 / 1.25 = 80 earned hours; 8 workers x 10 h = 80 spent hours -> 100 %
 select t.ok('efficiency uses earned / spent hours', (public.get_report(t.id('r1')) ->> 'eff')::numeric = 1);
 select t.logout();
@@ -438,8 +456,9 @@ reset role;
 select t.login(t.id('eng'));
 do $$ declare v uuid; begin
   v := public.add_activity(t.id('wf'), '{"labels":{"en":"Kerb stones"},"unit":"m","rate":3.5}');
-  perform t.ok('engineer adds an activity with its norm in one step', (select rate from public.activity_norms where activity_id = v) = 3.5
-    and public.site_data(t.id('wf')) -> 'activities' @> '[{"key":"kerb_stones","rate":3.5}]');
+  perform t.ok('engineer adds an activity; his norm goes for approval', not exists (select 1 from public.activity_norms where activity_id = v)
+    and (select rate from public.norm_proposals where activity_id = v and status = 'open') = 3.5
+    and public.site_data(t.id('wf')) -> 'activities' @> '[{"key":"kerb_stones"}]');
 end $$;
 select t.fails('the same activity twice is refused', $q$ select public.add_activity(t.id('wf'), '{"labels":{"en":"Kerb Stones"},"unit":"m"}') $q$, 'ACTIVITY_EXISTS');
 select t.logout();
@@ -1217,10 +1236,18 @@ do $$ begin perform public.check_plant_log(t.id('log2'), 'return', 'Night shift 
 do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; s jsonb; begin
   perform public.save_stop(t.id('wf'), jsonb_build_object('from', d, 'reason', 'weather', 'location_ids', jsonb_build_array(t.id('loc_tb'))));
   s := public.plant_summary(t.id('wf'), jsonb_build_object('from', d, 'to', d));
-  perform t.ok('on a stopped day a machine on hire counts as standing, with the stop as the cause',
+  perform t.ok('a stop for one tower does not stop the plant (machines are counted for the whole site)',
+    not exists (select 1 from jsonb_array_elements(s -> 'by_cause') x where x ->> 'cause' like 'stop:%'));
+  perform t.ok('a returned log is not counted', (s -> 'totals' ->> 'work_h')::numeric = 6);
+end $$;
+select t.logout();
+insert into public.site_stops (site_id, from_date, to_date, reason) values (t.id('wf'), (now() at time zone 'Asia/Dubai')::date, (now() at time zone 'Asia/Dubai')::date, 'weather');
+select t.login(t.id('plm'));
+do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; s jsonb; begin
+  s := public.plant_summary(t.id('wf'), jsonb_build_object('from', d, 'to', d));
+  perform t.ok('on a whole-site stopped day a machine on hire counts as standing, with the stop as the cause',
     exists (select 1 from jsonb_array_elements(s -> 'by_cause') x where x ->> 'cause' = 'stop:weather' and (x ->> 'idle_h')::numeric > 0));
   perform t.ok('and is not flagged as a missing log', not (s -> 'missing') @> jsonb_build_array(jsonb_build_object('code', 'MC-02')));
-  perform t.ok('a returned log is not counted', (s -> 'totals' ->> 'work_h')::numeric = 6);
 end $$;
 select t.logout();
 update public.site_members set away = false where site_id = t.id('wf') and user_id = t.id('plm');
@@ -1325,3 +1352,85 @@ do $$ declare d date := (select d from b38); c jsonb; ref jsonb; ok boolean := t
   end loop;
   perform t.ok('subcontractor cost, labour cost and site total match for the construction manager, PM, executive and QS', ok and (ref ->> 'sub')::numeric > 0);
 end $$;
+
+-- ---------------------------------------------------------------- build 3.9: one agreed norm per activity
+select t.login(t.id('admin'));
+do $$ declare old numeric; begin
+  perform public.propose_norm(t.id('wf'), jsonb_build_object('activity_id', t.id('act_shut'), 'rate', 1.4, 'reason', 'PM review', 'from', current_date - 1));
+  perform t.ok('an executive sets a norm straight away', (public.site_data(t.id('wf')) -> 'activities' -> 0) is not null
+    and exists (select 1 from jsonb_array_elements(public.site_data(t.id('wf')) -> 'activities') a where (a ->> 'id')::uuid = t.id('act_shut') and (a ->> 'rate')::numeric = 1.4));
+  perform t.ok('and every site uses it', exists (select 1 from jsonb_array_elements(public.site_data(t.id('wf2')) -> 'activities') a where (a ->> 'id')::uuid = t.id('act_shut') and (a ->> 'rate')::numeric = 1.4));
+end $$;
+select t.logout();
+select t.login(t.id('mgr'));
+do $$ declare p uuid; begin
+  p := public.propose_norm(t.id('wf'), jsonb_build_object('activity_id', t.id('act_shut'), 'rate', 1.1, 'reason', 'Crews cannot reach 1.4 on the podium'));
+  insert into t.ids values ('np2', p);
+  perform t.ok('the construction manager questions it; it goes for review', (select kind from public.norm_proposals where id = p) = 'review');
+  perform t.ok('the old norm stays in force while it is reviewed', exists (select 1 from jsonb_array_elements(public.site_data(t.id('wf')) -> 'activities') a where (a ->> 'id')::uuid = t.id('act_shut') and (a ->> 'rate')::numeric = 1.4));
+  perform t.ok('the norms screen lists it for the construction manager', exists (select 1 from jsonb_array_elements(public.norm_proposals(t.id('wf')) -> 'items') x where (x ->> 'id')::uuid = p and x ->> 'status' = 'open'));
+end $$;
+select t.fails('while a review is open, a new proposal waits', $q$ select public.propose_norm(t.id('wf'), jsonb_build_object('activity_id', t.id('act_shut'), 'rate', 1.1, 'reason', 'again')) $q$, 'NORM_OPEN');
+select t.logout();
+select t.login(t.id('f1'));
+select t.fails('a foreman cannot propose norms', $q$ select public.propose_norm(t.id('wf'), jsonb_build_object('activity_id', t.id('act_shut'), 'rate', 1, 'reason', 'xxx')) $q$, 'NOT_ALLOWED_NORMS');
+select t.fails('nobody writes proposals directly', $q$ insert into public.norm_proposals (site_id, activity_id, kind, rate, by_name) values (t.id('wf'), t.id('act_shut'), 'new', 1, 'x') $q$, 'permission denied');
+select t.logout();
+select t.login(t.id('mgr'));
+do $$ begin perform public.respond_norm(t.id('np2'), '{"action":"withdraw","note":"Checked again, 1.4 is fine"}');
+  perform t.ok('the one who raised it can withdraw it', (select status from public.norm_proposals where id = t.id('np2')) = 'withdrawn'); end $$;
+select t.fails('a proposal needs a reason', $q$ select public.propose_norm(t.id('wf'), jsonb_build_object('activity_id', t.id('act_shut'), 'rate', 1.1)) $q$, 'REASON_NEEDED');
+select t.logout();
+
+-- ---------------------------------------------------------------- build 3.9: plant without locations, hours split by activity
+insert into t.ids select 'act2', id from public.activities where site_id is null and id <> t.id('act_shut') order by sort_order limit 1;
+select t.login(t.id('pls'));
+do $$ declare d date := (now() at time zone 'Asia/Dubai')::date - 3; r jsonb; b jsonb; m jsonb; begin
+  r := public.save_plant_log(t.id('wf'), jsonb_build_object('machine_id', t.id('m_mc'), 'log_date', d, 'place', 'Tower B east side, then podium',
+    'work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'hours', 3), jsonb_build_object('activity_id', t.id('act2'), 'hours', 2))));
+  insert into t.ids values ('log_split', (r ->> 'id')::uuid);
+  perform t.ok('a log needs no location; where it worked is a note', (select location_id is null and place like 'Tower B%' from public.plant_logs where id = t.id('log_split')));
+  perform t.ok('working hours split over two activities add up', (select hours_working from public.plant_logs where id = t.id('log_split')) = 5);
+  b := public.plant_board(t.id('wf'), d);
+  select x into m from jsonb_array_elements(b -> 'machines') x where x ->> 'code' = 'MC-02';
+  perform t.ok('the plant screen shows the place note and both activity lines', jsonb_array_length(m -> 'logs' -> 0 -> 'work') = 2 and m -> 'logs' -> 0 ->> 'place' like 'Tower B%');
+end $$;
+select t.fails('each activity line needs hours', $q$ select public.save_plant_log(t.id('wf'), jsonb_build_object('machine_id', t.id('m_mc'), 'log_date', (now() at time zone 'Asia/Dubai')::date - 4,
+  'work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'hours', 0)))) $q$, 'BAD_HOURS');
+select t.logout();
+select t.login(t.id('exe'));
+do $$ declare d date := (now() at time zone 'Asia/Dubai')::date - 3; c jsonb; a1 numeric; a2 numeric; begin
+  c := public.cost_summary(t.id('wf'), jsonb_build_object('from', d, 'to', d));
+  select (x ->> 'plant_cost')::numeric into a1 from jsonb_array_elements(c -> 'by_activity') x where x ->> 'label' = (select labels ->> 'en' from public.activities where id = t.id('act_shut'));
+  select (x ->> 'plant_cost')::numeric into a2 from jsonb_array_elements(c -> 'by_activity') x where x ->> 'label' = (select labels ->> 'en' from public.activities where id = t.id('act2'));
+  perform t.ok('the machine cost is shared by hours: 3 h × 120 to shuttering, 2 h × 120 to the other activity', a1 = 360 and a2 = 240);
+  perform t.ok('plant cost stays out of the crews'' labour cost', (c -> 'plant' ->> 'cost')::numeric = 600 and (c ->> 'site_total')::numeric = (c ->> 'total')::numeric + 600);
+  c := public.cost_summary(t.id('wf'), jsonb_build_object('from', d, 'to', d, 'locations', jsonb_build_array(t.id('loc_ta'))));
+  perform t.ok('filtered by a tower, plant (counted for the whole site) is left out and the screen says so', (c -> 'plant' ->> 'cost')::numeric = 0 and (c ->> 'plant_site_only')::boolean);
+end $$;
+select t.logout();
+select t.login(t.id('admin'));
+do $$ declare v uuid; begin
+  v := public.admin_create_site('wf3', 'Plant Start Test', null, '{}');
+  perform t.ok('a new site starts with the plant team logging machines', (select plant_team from public.sites where id = v));
+end $$;
+select t.logout();
+-- operators and riggers a foreman lists on his crew report are plant cost, not the crew's labour cost
+insert into t.ids select 'fp_r', r.id from public.reports r left join public.agencies g on g.id = r.agency_id
+  where r.site_id = t.id('wf') and r.status <> 'returned' and g.kind is distinct from 'sub' and exists (select 1 from public.report_work w where w.report_id = r.id)
+  order by r.report_date desc limit 1;
+create temp table b39 as select (select cost from private.report_costs(array[t.id('fp_r')])) before_cost, (select report_date from public.reports where id = t.id('fp_r')) d;
+grant select on b39 to authenticated;
+insert into public.labour_rates (site_id, trade_id, agency_id, rate, valid_from) values (t.id('wf'), t.id('trade_rig'), null, 20, '2000-01-01') on conflict do nothing;
+insert into public.report_labour (report_id, trade_id, workers) values (t.id('fp_r'), t.id('trade_rig'), 2);
+do $$ begin
+  perform t.ok('a rigger on a crew report does not change the crew''s labour cost', (select cost from private.report_costs(array[t.id('fp_r')])) is not distinct from (select before_cost from b39));
+  perform t.ok('his cost is counted as plant crew on reports', (select cost from private.report_plant_crew(array[t.id('fp_r')])) > 0);
+end $$;
+select t.login(t.id('exe'));
+do $$ declare d date := (select d from b39); c jsonb; begin
+  c := public.cost_summary(t.id('wf'), jsonb_build_object('from', d, 'to', d));
+  perform t.ok('the dashboard shows it as plant cost and in the site total', (c -> 'plant' ->> 'crew_on_reports')::numeric > 0
+    and abs((c ->> 'site_total')::numeric - (c ->> 'total')::numeric - (c -> 'plant' ->> 'cost')::numeric) < 0.05);
+end $$;
+select t.logout();
