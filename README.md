@@ -237,6 +237,17 @@ an ID that was switched off is brought back.
   - Their delays are logged in hours lost (and shown as hours, not AED, unless a delay charge is agreed).
   - Hourly rates stay for direct labour, manpower supply and plant crew; machines stay per hour.
 
+- **Site rules set by the company, nothing fixed by law** (waiting for a go): before a site is used, the admin goes
+  through a short setup and confirms every rule; reports can't be sent until it is done. Every cost and count follows
+  those settings:
+  - Weekly off days (any number, any days) and public holidays (a dated list).
+  - Normal hours a day, and how hours on a working day are split into normal and overtime.
+  - Overtime rate, plus separate rates for work on an off day and on a holiday (each can be "normal rate").
+  - Summer midday break: on or off, its dates and its times (now fixed at 15 Jun to 15 Sep, 12:30 to 15:00).
+  - First day of the week for weekly totals (now fixed to Monday), the currency (now AED), and the most overtime
+    a foreman can enter (now 12 h).
+  - The current defaults (Friday off, 8 h, overtime × 1.25) stay only as suggestions in the setup.
+
 ## Status
 
 Build 3.7 is ready to try. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
