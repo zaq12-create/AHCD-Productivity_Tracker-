@@ -273,8 +273,18 @@ an ID that was switched off is brought back.
     always know which box you are ticking.
 - **Next build (waiting for a go):** a Backup page in Admin.
   - One tap downloads all the site's data as an Excel file (one sheet per table) or a zip of CSV files, to keep
-    monthly or daily copies. It is a readable copy for safekeeping and checking; putting it back is a manual
-    import, so the full restore stays with Supabase's own backups.
+    monthly or daily copies, and to hand to analysts. It is a readable copy for safekeeping and analysis;
+    putting it back is a manual import, so the full restore stays with Supabase's own backups.
+- **Next build (waiting for a go):** reports that make sense on their own.
+  - Summaries: "Contractors" becomes a table of contractor × trade (workers and man-hours, with totals), and the
+    work done by each contractor, so several contractors across towers are split clearly. Numbers say what they
+    count ("11 workers · 121 man-hours").
+  - Summaries are views, not signed documents: the blank Prepared / Checked / Approved lines are replaced by
+    "Made by (name) on (date and time), from N approved reports". Signed summaries stay the construction
+    manager's area report and the project manager's report, which are signed in the app.
+  - Foremen with crews of more than one contractor send one report per contractor (as today), with a quick
+    "Another contractor, same place" button that copies the location, date, shift and hours. The contractor is
+    shown clearly at the top of each report.
 - **Parked for later:** full payroll cost, plant hire contracts, and a full site-rules setup (holiday list,
   off-day and holiday rates, midday-break dates, week start, currency).
 
