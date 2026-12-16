@@ -252,6 +252,8 @@ an ID that was switched off is brought back.
     the whole site (not by tower), and only a whole-site stopped day turns machines to standing.
   - A log can split its working hours over more than one activity served (activity + hours), so a mobile crane
     that serves two crews in a day charges each one. A tower crane on one job keeps one line.
+  - When the plant team is off and a foreman lists operators or riggers on his crew report, their cost goes to
+    plant cost, not to the crew's labour cost, and the form reminds him not to count them in a work line's workers.
 - **Next build (waiting for a go):** each rate in one clear place.
   - Labour rates screen (Admin and More): first the **general rate per trade**, used for any contractor paid by
     the hour that has no own rate. Below it, a list of contractors; tapping one opens its own rates: hourly rates
