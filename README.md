@@ -1,6 +1,6 @@
 # AHCD Productivity Tracker
 
-Build 3.7. A phone app for daily labour and productivity reports on construction sites. It runs on
+Build 3.8. A phone app for daily labour and productivity reports on construction sites. It runs on
 **Netlify** (the app) and **Supabase** (the database, sign-in and photos), the same way as the Site
 Observation Tracker, and installs on a phone from the browser. It has no build step and no other server.
 
@@ -80,6 +80,20 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
     and Consultant each on its own line. The daily summary prints on one A4 page.
   - Netlify's "Powered by Netlify" badge: turn it off under Project configuration › General › Powered by Netlify
     badge (if the plan allows); it is kept out of prints.
+- **Build 3.8 (cost that matches how each group is paid):**
+  - **Paid by the hour** (direct labour, manpower supply, our own operators and riggers): workers × hours × the
+    trade's rate, as before.
+  - **Subcontractors** are paid for the work done: Labour rates › pick the subcontractor › a price per unit for
+    each activity (per m², m³, kg ...), with start dates. Their cost = quantity done × unit rate. Their workers and
+    hours still count for headcount and productivity but are never costed by the hour, and are kept out of the
+    cost per man-hour. Old hourly rates on a subcontractor are ignored (the screen says so).
+  - **Subcontractor delays** show hours lost and **work lost** (idle man-hours × the norm for the crew's main
+    activity that day, else the crew's own output that day), with no AED. Work lost shows for every contractor on
+    the QS delay record.
+  - **Plant:** an optional overtime rate per machine type; working hours past the site's normal hours in one log
+    are paid at it. A hired machine can be ticked "Comes with its own operator": its crew hours are logged but
+    cost nothing beyond the machine rate.
+  - The starting "Direct labour" contractor is set to type Direct labour (it was left as Subcontractor).
 - **Build 3.7 (plant team):**
   - **Two new roles:** Plant manager and Plant supervisor, with their own ticks (plant log, plant check, plant
     report, see plant). When the site has no active plant manager (or he is away), the Construction manager does
@@ -225,29 +239,17 @@ an ID that was switched off is brought back.
 
 ## Checks
 
-- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (372 checks).
-- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (173 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
+- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (390 checks).
+- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (179 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
 
 ## Planned (not built yet)
 
-- **Build 3.8, cost that matches how each group is paid** (waiting for a go):
-  - **Paid by the hour** (direct labour, manpower supply, our own operators and riggers): workers × hours × the
-    trade's rate, as now.
-  - **Subcontractors:** no hourly rates and no "missing rate" warning for their workers. Their cost is quantity
-    done × their unit rate (per m², m³, kg, m, nos) for that activity, with start dates. Their workers and hours
-    still count for headcount and productivity. Efficiency works the same as for everyone (quantity done against
-    the norm for their man-hours). Their delays show as hours lost by cause, plus the work those hours should have
-    produced (hours lost × the norm, e.g. "40 m² lost"), since there is no hourly cost to put on them.
-  - **Plant:** machine hours × the machine rate, plus an optional overtime rate for hours past the site's normal
-    hours (empty = same rate).
-  - **Hired plant that comes with its own operator:** a tick on the machine; its operator and crew are logged for
-    hours but cost nothing beyond the machine rate.
-- **Parked for later:** a full site-rules setup (holiday list, off-day and holiday rates, midday-break dates, week
-  start, currency).
+- **Parked for later:** full payroll cost, plant hire contracts, and a full site-rules setup (holiday list,
+  off-day and holiday rates, midday-break dates, week start, currency).
 
 ## Status
 
-Build 3.7 is ready to try. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
+Build 3.8 is ready to try. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
 re-run). It has been checked on a local copy of the database and in phone-sized and computer-sized browsers,
 not yet on a live Supabase project or on real phones. The productivity norms start empty, and Hindi, Urdu and
 Arabic need checking by site staff.

@@ -3280,16 +3280,48 @@ returns numeric language sql stable security definer set search_path = '' as $$
     (select rate from public.labour_rates where site_id = p_site and trade_id = p_trade and agency_id is null and valid_from <= p_date order by valid_from desc limit 1))
 $$;
 
+-- build 3.8: subcontractors are paid for the work they do, not by the hour: quantity done x their unit rate for
+-- that activity (per m², kg, ...), with a start date like the other rates.
+create table if not exists public.sub_rates (
+  id uuid primary key default gen_random_uuid(),
+  site_id uuid not null references public.sites (id) on delete cascade,
+  agency_id uuid not null references public.agencies (id) on delete cascade,
+  activity_id uuid not null references public.activities (id) on delete cascade,
+  rate numeric(12,2) not null check (rate > 0 and rate < 1000000),
+  valid_from date not null default '2000-01-01',
+  unique (site_id, agency_id, activity_id, valid_from)
+);
+alter table public.sub_rates enable row level security;
+revoke all on public.sub_rates from anon, authenticated;
+grant all on public.sub_rates to service_role;
+grant select on public.sub_rates to authenticated;
+drop policy if exists sel on public.sub_rates;
+create policy sel on public.sub_rates for select to authenticated using (private.can(site_id, 'see_costs') or private.is_site_admin(site_id));
+
+create or replace function private.sub_rate_on(p_site uuid, p_agency uuid, p_activity uuid, p_date date)
+returns numeric language sql stable security definer set search_path = '' as $$
+  select rate from public.sub_rates where site_id = p_site and agency_id = p_agency and activity_id = p_activity and valid_from <= p_date
+  order by valid_from desc limit 1
+$$;
+
 -- Cost of a set of reports: each trade's workers x hours x rate (the contractor's own rate, else the trade's).
 create or replace function private.report_costs(p_ids uuid[])
 returns table (report_id uuid, cost numeric, manhours numeric, missing integer)
 language sql stable security definer set search_path = '' as $$
   -- build 3.4: overtime hours are paid at the site's overtime factor (1.25 by default)
-  select r.id, sum(rl.workers * (r.normal_hours + r.ot_hours * s.ot_factor) * rr.rate),
-         sum(rl.workers * (r.normal_hours + r.ot_hours)), count(*) filter (where rr.rate is null)::integer
+  -- build 3.8: a subcontractor's report costs its quantities x the subcontractor's unit rates, never hours x rate;
+  -- "missing" then counts work lines with no unit rate
+  select r.id,
+         case when g.kind = 'sub' then max(sw.cost) else sum(rl.workers * (r.normal_hours + r.ot_hours * s.ot_factor) * rr.rate) end,
+         sum(rl.workers * (r.normal_hours + r.ot_hours)),
+         (case when g.kind = 'sub' then max(sw.missing) else count(*) filter (where rr.rate is null) end)::integer
   from public.reports r join public.sites s on s.id = r.site_id join public.report_labour rl on rl.report_id = r.id
-  cross join lateral (select private.rate_on(r.site_id, rl.trade_id, r.agency_id, r.report_date) rate) rr
-  where r.id = any (p_ids) group by r.id
+  left join public.agencies g on g.id = r.agency_id
+  cross join lateral (select case when g.kind = 'sub' then null else private.rate_on(r.site_id, rl.trade_id, r.agency_id, r.report_date) end rate) rr
+  cross join lateral (select sum(w.quantity * x.rate) cost, count(*) filter (where x.rate is null) missing
+                      from public.report_work w cross join lateral (select private.sub_rate_on(r.site_id, r.agency_id, w.activity_id, r.report_date) rate) x
+                      where w.report_id = r.id and g.kind = 'sub') sw
+  where r.id = any (p_ids) group by r.id, g.kind
 $$;
 
 -- Labour cost and cost per unit of work, same filters as the dashboard (from, to, locations).
@@ -3309,12 +3341,18 @@ begin
   return (with c as (select * from private.report_costs(v_ids)),
     pl_lines as (select * from private.plant_lines(p_site, (f ->> 'from')::date, (f ->> 'to')::date, v_plocs)
                  where not coalesce((f ->> 'approved_only')::boolean, false) or status in ('approved', 'stopped')),
-    lines as (select w.activity_id, w.quantity, w.workers * coalesce(w.hours, r.normal_hours + r.ot_hours) * (c.cost / nullif(c.manhours, 0)) cost
-              from public.report_work w join public.reports r on r.id = w.report_id join c on c.report_id = r.id where w.report_id = any (v_ids))
+    -- build 3.8: a subcontractor's work line costs its quantity x unit rate; everyone else shares the report's cost by man-hours
+    lines as (select w.activity_id, w.quantity,
+                     case when g.kind = 'sub' then w.quantity * private.sub_rate_on(r.site_id, r.agency_id, w.activity_id, r.report_date)
+                          else w.workers * coalesce(w.hours, r.normal_hours + r.ot_hours) * (c.cost / nullif(c.manhours, 0)) end cost
+              from public.report_work w join public.reports r on r.id = w.report_id left join public.agencies g on g.id = r.agency_id
+              join c on c.report_id = r.id where w.report_id = any (v_ids)),
+    hc as (select c.* from c join public.reports r on r.id = c.report_id left join public.agencies g on g.id = r.agency_id where g.kind is distinct from 'sub')
     select jsonb_build_object(
       'total', round(coalesce((select sum(cost) from c), 0), 2),
       'manhours', coalesce((select sum(manhours) from c), 0),
-      'per_mh', (select round(sum(cost) / nullif(sum(manhours) filter (where cost is not null), 0), 2) from c),
+      'per_mh', (select round(sum(cost) / nullif(sum(manhours) filter (where cost is not null), 0), 2) from hc),
+      'sub_cost', round(coalesce((select sum(cost) from c) - (select coalesce(sum(cost), 0) from hc), 0), 2),
       'missing_rates', coalesce((select sum(missing) from c), 0),
       'ot_factor', (select ot_factor from public.sites where id = p_site),
       -- build 3.4: crew time not booked to any activity (idle time included), so the table adds up to the total
@@ -3653,24 +3691,32 @@ begin
   select language into v_lang from public.profiles where id = (select auth.uid());
   return private.qs_mark('manhours', (with x as (
       select r.agency_id, rl.trade_id, r.status, rl.workers, rl.workers * r.normal_hours nmh, rl.workers * r.ot_hours omh,
-             rl.workers * (r.normal_hours + r.ot_hours * s.ot_factor) * rr.rate cost, rr.rate is null no_rate
+             rl.workers * (r.normal_hours + r.ot_hours * s.ot_factor) * rr.rate cost, ag.kind is distinct from 'sub' and rr.rate is null no_rate
       from public.reports r join public.sites s on s.id = r.site_id join public.report_labour rl on rl.report_id = r.id
-      cross join lateral (select private.rate_on(r.site_id, rl.trade_id, r.agency_id, r.report_date) rate) rr
+      left join public.agencies ag on ag.id = r.agency_id
+      cross join lateral (select case when ag.kind = 'sub' then null else private.rate_on(r.site_id, rl.trade_id, r.agency_id, r.report_date) end rate) rr
       where r.site_id = p_site and r.report_date between p_from and p_to and r.status <> 'returned'
         and r.location_id in (select private.my_locations(p_site))),
+    -- build 3.8: subcontractors are costed by quantity x unit rate, per contractor (not per trade)
+    sc as (select r.agency_id, sum(k.cost) cost, sum(k.missing) miss
+           from private.report_costs((select coalesce(array_agg(r2.id), '{}') from public.reports r2 join public.agencies g2 on g2.id = r2.agency_id and g2.kind = 'sub'
+                  where r2.site_id = p_site and r2.report_date between p_from and p_to and r2.status <> 'returned'
+                    and r2.location_id in (select private.my_locations(p_site)))) k
+           join public.reports r on r.id = k.report_id group by 1),
     g as (select agency_id, trade_id, sum(workers) wd, sum(nmh) nmh, sum(omh) omh,
             coalesce(sum(nmh + omh) filter (where status = 'approved'), 0) amh, sum(cost) cost, bool_or(no_rate) no_rate
           from x group by 1, 2)
     select jsonb_build_object('from', p_from, 'to', p_to, 'costs', v_cost, 'ot_factor', (select ot_factor from public.sites where id = p_site),
       'contractors', (select coalesce(jsonb_agg(jsonb_build_object('agency_id', z.agency_id, 'contractor', coalesce(c.name, '—'), 'kind', c.kind,
             'worker_days', z.wd, 'normal', z.nmh, 'ot', z.omh, 'total', z.nmh + z.omh, 'approved', z.amh,
-            'cost', case when v_cost then round(z.cost, 2) end, 'missing_rates', v_cost and z.no_rate,
+            'cost', case when v_cost then round(coalesce(z.cost, sc.cost), 2) end, 'missing_rates', v_cost and (z.no_rate or coalesce(sc.miss, 0) > 0),
+            'unit_rates', c.kind = 'sub',
             'trades', (select jsonb_agg(jsonb_build_object('trade', private.label(t.labels, t.key, v_lang), 'worker_days', g.wd,
                   'normal', g.nmh, 'ot', g.omh, 'total', g.nmh + g.omh, 'approved', g.amh, 'cost', case when v_cost then round(g.cost, 2) end)
                   order by t.sort_order) from g join public.trades t on t.id = g.trade_id where g.agency_id is not distinct from z.agency_id))
             order by c.name nulls last), '[]')
           from (select agency_id, sum(wd) wd, sum(nmh) nmh, sum(omh) omh, sum(amh) amh, sum(cost) cost, bool_or(no_rate) no_rate from g group by 1) z
-          left join public.agencies c on c.id = z.agency_id),
+          left join public.agencies c on c.id = z.agency_id left join sc on sc.agency_id = z.agency_id),
       'signoffs', private.qs_signoff_list(p_site, 'manhours', p_from, p_to))));
 end $$;
 
@@ -3688,15 +3734,28 @@ begin
   return private.qs_mark('delays', (with c as (select * from private.report_costs(v_ids)),
     x as (select r.report_date, r.report_code, r.status, l.name loc, l.sort_order lso, coalesce(g.name, '—') contractor, g.kind, r.author_name,
             coalesce(private.label(ir.labels, ir.key, v_lang), '') cause, ri.note, ri.workers, ri.hours, ri.workers * ri.hours mh,
-            ri.workers * ri.hours * (c.cost / nullif(c.manhours, 0)) cost
+            case when g.kind = 'sub' then null else ri.workers * ri.hours * (c.cost / nullif(c.manhours, 0)) end cost,
+            -- build 3.8: the work those hours should have produced, on the crew's main activity that day
+            -- (the approved norm, else the crew's own output per man-hour that day)
+            round(ri.workers * ri.hours * wk.per_mh, 2) lost, wk.unit lost_unit, wk.act lost_activity
           from public.report_idle ri join public.reports r on r.id = ri.report_id join public.locations l on l.id = r.location_id
           left join public.agencies g on g.id = r.agency_id left join public.idle_reasons ir on ir.id = ri.reason_id
-          left join c on c.report_id = r.id where ri.report_id = any (v_ids))
+          left join c on c.report_id = r.id
+          left join lateral (select a.unit, private.label(a.labels, a.key, v_lang) act,
+                coalesce((select n.rate from public.activity_norms n where n.site_id = r.site_id and n.activity_id = w.activity_id and n.effective_from <= r.report_date
+                          order by n.effective_from desc limit 1),
+                         w.quantity / nullif(w.workers * coalesce(w.hours, r.normal_hours + r.ot_hours), 0)) per_mh
+              from public.report_work w join public.activities a on a.id = w.activity_id where w.report_id = r.id
+              order by w.workers * coalesce(w.hours, r.normal_hours + r.ot_hours) desc, w.line_no limit 1) wk on true
+          where ri.report_id = any (v_ids))
     select jsonb_build_object('from', p_from, 'to', p_to, 'costs', v_cost,
       'total_mh', coalesce((select sum(mh) from x), 0), 'total_cost', case when v_cost then round((select sum(cost) from x), 2) end,
       'lines', (select coalesce(jsonb_agg(jsonb_build_object('date', report_date, 'code', report_code, 'status', status, 'location', loc,
             'contractor', contractor, 'kind', kind, 'by', author_name, 'cause', cause, 'note', note, 'workers', workers, 'hours', hours, 'manhours', mh,
-            'cost', case when v_cost then round(cost, 2) end) order by report_date, lso, contractor), '[]') from x),
+            'cost', case when v_cost then round(cost, 2) end, 'lost', lost, 'lost_unit', lost_unit, 'lost_activity', lost_activity)
+            order by report_date, lso, contractor), '[]') from x),
+      'lost_by_activity', (select coalesce(jsonb_agg(jsonb_build_object('activity', lost_activity, 'unit', lost_unit, 'lost', lost) order by lost desc), '[]')
+          from (select lost_activity, lost_unit, sum(lost) lost from x where lost > 0 group by 1, 2) z),
       'by_cause', (select coalesce(jsonb_agg(jsonb_build_object('cause', cause, 'manhours', mh, 'lines', n,
             'cost', case when v_cost then round(cost, 2) end) order by mh desc), '[]')
           from (select cause, sum(mh) mh, count(*) n, sum(cost) cost from x group by 1) z),
@@ -3856,6 +3915,9 @@ create table if not exists public.plant_reports (
 );
 create index if not exists plant_reports_site on public.plant_reports (site_id, report_date);
 
+-- build 3.8: plant overtime rate (empty = same as working); a hired machine that comes with its own operator
+alter table public.plant_rates add column if not exists ot_rate numeric(10,2) check (ot_rate >= 0 and ot_rate < 100000);
+alter table public.machines add column if not exists with_operator boolean not null default false;
 alter table public.machines enable row level security;
 alter table public.plant_logs enable row level security;
 alter table public.plant_log_crew enable row level security;
@@ -3894,9 +3956,9 @@ $$;
 create or replace function private.plant_rate_on(p_site uuid, p_equipment uuid, p_agency uuid, p_date date)
 returns numeric[] language sql stable security definer set search_path = '' as $$
   select coalesce(
-    (select array[rate, coalesce(idle_rate, rate)] from public.plant_rates where site_id = p_site and equipment_id = p_equipment and p_agency is not null
+    (select array[rate, coalesce(idle_rate, rate), coalesce(ot_rate, rate)] from public.plant_rates where site_id = p_site and equipment_id = p_equipment and p_agency is not null
        and agency_id = p_agency and valid_from <= p_date order by valid_from desc limit 1),
-    (select array[rate, coalesce(idle_rate, rate)] from public.plant_rates where site_id = p_site and equipment_id = p_equipment and agency_id is null
+    (select array[rate, coalesce(idle_rate, rate), coalesce(ot_rate, rate)] from public.plant_rates where site_id = p_site and equipment_id = p_equipment and agency_id is null
        and valid_from <= p_date order by valid_from desc limit 1))
 $$;
 
@@ -3910,14 +3972,14 @@ language sql stable security definer set search_path = '' as $$
   with base as (
     select l.id log_id, l.log_date, l.location_id, l.activity_id, l.machine_id, m.equipment_id, m.agency_id, l.status,
            st.reason stop_reason, l.hours_working hw, l.hours_idle hi,
-           (select coalesce(i.key, '') from public.idle_reasons i where i.id = l.idle_reason_id) idle_key
+           (select coalesce(i.key, '') from public.idle_reasons i where i.id = l.idle_reason_id) idle_key, m.with_operator wo
     from public.plant_logs l join public.machines m on m.id = l.machine_id
     left join lateral (select s.reason from public.site_stops s where s.site_id = p_site and l.log_date between s.from_date and s.to_date
                          and (s.location_ids is null or l.location_id = any (s.location_ids)) order by s.created_at limit 1) st on true
     where l.site_id = p_site and l.log_date between p_from and p_to and l.status <> 'returned' and l.location_id = any (p_locs)
     union all
     select null, d::date, coalesce(m.location_id, (select id from public.locations where site_id = p_site and active order by sort_order, code limit 1)),
-           null, m.id, m.equipment_id, m.agency_id, 'stopped', st.reason, 0, s.default_hours, ''
+           null, m.id, m.equipment_id, m.agency_id, 'stopped', st.reason, 0, s.default_hours, '', m.with_operator
     from public.machines m join public.sites s on s.id = m.site_id
     cross join generate_series(p_from, least(p_to, (now() at time zone 'Asia/Dubai')::date), interval '1 day') d
     join lateral (select x.reason from public.site_stops x where x.site_id = p_site and d::date between x.from_date and x.to_date
@@ -3927,18 +3989,21 @@ language sql stable security definer set search_path = '' as $$
       and not exists (select 1 from public.plant_logs l where l.machine_id = m.id and l.log_date = d::date)
   ), b as (
     select base.*, case when stop_reason is not null then 0 else hw end w, case when stop_reason is not null then hw + hi else hi end i,
-           private.plant_rate_on(p_site, equipment_id, agency_id, log_date) pr
+           private.plant_rate_on(p_site, equipment_id, agency_id, log_date) pr,
+           (select default_hours from public.sites where id = p_site) nh
     from base
   ), crew as (
     select c.log_id, sum(c.workers)::integer n, sum(c.workers * c.hours) mh,
-           sum(c.workers * c.hours * private.rate_on(p_site, c.trade_id, b.agency_id, b.log_date)) cost,
-           bool_or(private.rate_on(p_site, c.trade_id, b.agency_id, b.log_date) is null) miss
+           -- build 3.8: the operator and crew that come with a hired machine cost nothing beyond the machine rate
+           sum(case when b.wo then 0 else c.workers * c.hours * private.rate_on(p_site, c.trade_id, b.agency_id, b.log_date) end) cost,
+           bool_or(not b.wo and private.rate_on(p_site, c.trade_id, b.agency_id, b.log_date) is null) miss
     from public.plant_log_crew c join b on b.log_id = c.log_id group by c.log_id
   )
   select b.log_id, b.log_date, b.location_id, b.activity_id, b.machine_id, b.equipment_id, b.agency_id, b.status, b.w, b.i,
          case when b.stop_reason is not null then 'stop:' || b.stop_reason else nullif(b.idle_key, '') end,
          coalesce(crew.n, 0), coalesce(crew.mh, 0),
-         round(b.w * b.pr[1], 2), round(b.i * b.pr[2], 2),
+         -- build 3.8: working hours past the site's normal hours are paid at the overtime rate
+         round(least(b.w, b.nh) * b.pr[1] + greatest(b.w - b.nh, 0) * b.pr[3], 2), round(b.i * b.pr[2], 2),
          round(coalesce(crew.cost, 0) * case when b.w + b.i > 0 then b.w / (b.w + b.i) else 0 end, 2),
          round(coalesce(crew.cost, 0) * case when b.w + b.i > 0 then b.i / (b.w + b.i) else 1 end, 2),
          (b.pr is null and b.w + b.i > 0) or coalesce(crew.miss, false)
@@ -4012,7 +4077,7 @@ begin
                               'rates', private.can_set_rates(p_site), 'costs', private.can(p_site, 'see_costs'), 'cover', private.plant_cover(p_site)),
     'machines', (select coalesce(jsonb_agg(jsonb_build_object('id', m.id, 'code', m.code, 'equipment_id', m.equipment_id, 'type_key', e.key, 'type_labels', e.labels,
         'agency_id', m.agency_id, 'supplier', g.name, 'location_id', m.location_id, 'on_hire', m.on_hire, 'off_hire', m.off_hire,
-        'stopped', private.stopped(p_site, m.location_id, p_date),
+        'with_operator', m.with_operator, 'stopped', private.stopped(p_site, m.location_id, p_date),
         'logs', (select coalesce(jsonb_agg(jsonb_build_object('id', l.id, 'shift', l.shift, 'location_id', l.location_id, 'activity_id', l.activity_id,
                    'hours_working', l.hours_working, 'hours_idle', l.hours_idle, 'idle_reason_id', l.idle_reason_id, 'note', l.note, 'status', l.status,
                    'author', l.author_name, 'checked_name', l.checked_name, 'return_note', l.return_note, 'late', l.late,
@@ -4025,7 +4090,7 @@ begin
       where m.site_id = p_site and m.active and (m.location_id is null or m.location_id = any (v_locs))
         and m.on_hire <= p_date and (m.off_hire is null or m.off_hire >= p_date)),
     'all_machines', (select coalesce(jsonb_agg(jsonb_build_object('id', m.id, 'code', m.code, 'equipment_id', m.equipment_id, 'agency_id', m.agency_id,
-        'location_id', m.location_id, 'on_hire', m.on_hire, 'off_hire', m.off_hire, 'active', m.active) order by m.code), '[]')
+        'location_id', m.location_id, 'on_hire', m.on_hire, 'off_hire', m.off_hire, 'active', m.active, 'with_operator', m.with_operator) order by m.code), '[]')
       from public.machines m where m.site_id = p_site),
     'missing', private.plant_missing(p_site, p_date, v_locs),
     'pending', (select count(*) from public.plant_logs l where l.site_id = p_site and l.status = 'sent' and l.location_id = any (v_locs)),
@@ -4145,13 +4210,15 @@ begin
   if exists (select 1 from public.machines where site_id = p_site and lower(code) = lower(v_code) and id is distinct from v_id) then
     raise exception 'NAME_TAKEN' using hint = 'Another machine has this number.'; end if;
   if v_id is null then
-    insert into public.machines (site_id, equipment_id, code, agency_id, location_id, on_hire, off_hire)
-    values (p_site, v_eq, v_code, v_ag, v_loc, coalesce(nullif(p ->> 'on_hire', '')::date, (now() at time zone 'Asia/Dubai')::date), nullif(p ->> 'off_hire', '')::date)
+    insert into public.machines (site_id, equipment_id, code, agency_id, location_id, on_hire, off_hire, with_operator)
+    values (p_site, v_eq, v_code, v_ag, v_loc, coalesce(nullif(p ->> 'on_hire', '')::date, (now() at time zone 'Asia/Dubai')::date), nullif(p ->> 'off_hire', '')::date,
+            v_ag is not null and coalesce((p ->> 'with_operator')::boolean, false))
     returning id into v_id;
   else
     update public.machines set equipment_id = v_eq, code = v_code, agency_id = v_ag, location_id = v_loc,
       on_hire = coalesce(nullif(p ->> 'on_hire', '')::date, on_hire), off_hire = nullif(p ->> 'off_hire', '')::date,
-      active = coalesce((p ->> 'active')::boolean, active)
+      active = coalesce((p ->> 'active')::boolean, active),
+      with_operator = v_ag is not null and coalesce((p ->> 'with_operator')::boolean, with_operator)
     where id = v_id and site_id = p_site;
     if not found then raise exception 'NOT_FOUND'; end if;
   end if;
@@ -4164,13 +4231,14 @@ create or replace function public.plant_rates(p_site uuid)
 returns jsonb language plpgsql stable security definer set search_path = '' as $$
 begin
   if not (private.can(p_site, 'see_costs') or private.is_site_admin(p_site)) then raise exception 'NOT_ALLOWED'; end if;
-  return (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'equipment_id', equipment_id, 'agency_id', agency_id, 'rate', rate, 'idle_rate', idle_rate, 'from', valid_from)
+  return (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'equipment_id', equipment_id, 'agency_id', agency_id, 'rate', rate, 'idle_rate', idle_rate, 'ot_rate', ot_rate, 'from', valid_from)
             order by agency_id nulls first, equipment_id, valid_from), '[]') from public.plant_rates where site_id = p_site);
 end $$;
 create or replace function public.save_plant_rate(p_site uuid, p jsonb)
 returns void language plpgsql security definer set search_path = '' as $$
 declare v_ag uuid := nullif(p ->> 'agency_id', '')::uuid; v_eq uuid := (p ->> 'equipment_id')::uuid; v_rate numeric := nullif(p ->> 'rate', '')::numeric;
   v_idle numeric := nullif(p ->> 'idle_rate', '')::numeric; v_from date := nullif(p ->> 'from', '')::date;
+  v_ot numeric := nullif(p ->> 'ot_rate', '')::numeric;
 begin
   if not private.can_set_rates(p_site) then raise exception 'NOT_ALLOWED'; end if;
   if not exists (select 1 from public.equipment_types where id = v_eq and (site_id is null or site_id = p_site)) then raise exception 'NOT_FOUND'; end if;
@@ -4181,8 +4249,9 @@ begin
   end if;
   delete from public.plant_rates where site_id = p_site and equipment_id = v_eq and agency_id is not distinct from v_ag and valid_from = v_from;
   if v_rate is not null then
-    if v_rate <= 0 or v_rate >= 100000 or (v_idle is not null and (v_idle < 0 or v_idle >= 100000)) then raise exception 'BAD_RATE'; end if;
-    insert into public.plant_rates (site_id, equipment_id, agency_id, rate, idle_rate, valid_from) values (p_site, v_eq, v_ag, v_rate, v_idle, v_from);
+    if v_rate <= 0 or v_rate >= 100000 or (v_idle is not null and (v_idle < 0 or v_idle >= 100000))
+       or (v_ot is not null and (v_ot < 0 or v_ot >= 100000)) then raise exception 'BAD_RATE'; end if;
+    insert into public.plant_rates (site_id, equipment_id, agency_id, rate, idle_rate, ot_rate, valid_from) values (p_site, v_eq, v_ag, v_rate, v_idle, v_ot, v_from);
   end if;
   perform private.log(p_site, 'plant_rate_set', coalesce((select name from public.agencies where id = v_ag), 'all suppliers') || ' · ' ||
     coalesce((select key from public.equipment_types where id = v_eq), '') || ' · ' || coalesce(v_rate::text, 'removed') || ' from ' || v_from);
@@ -4320,10 +4389,47 @@ revoke execute on function private.plant_cover(uuid), private.plant_can(uuid, te
   private.plant_lines(uuid, date, date, uuid[]), private.plant_figures(uuid, date, date, uuid[], uuid[], boolean, text),
   private.plant_missing(uuid, date, uuid[]), private.plant_locs(uuid), private.plant_report_reviewer(uuid) from public, anon, authenticated;
 
+-- ------------------------------------------------------ build 3.8: subcontractor unit rates
+create or replace function public.sub_rates(p_site uuid)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not (private.can(p_site, 'see_costs') or private.is_site_admin(p_site)) then raise exception 'NOT_ALLOWED'; end if;
+  return (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'agency_id', agency_id, 'activity_id', activity_id, 'rate', rate, 'from', valid_from)
+            order by agency_id, activity_id, valid_from), '[]') from public.sub_rates where site_id = p_site);
+end $$;
+
+-- p: {agency_id (a subcontractor), activity_id, rate (empty = remove the rate starting that day), from}
+create or replace function public.save_sub_rate(p_site uuid, p jsonb)
+returns void language plpgsql security definer set search_path = '' as $$
+declare v_ag uuid := nullif(p ->> 'agency_id', '')::uuid; v_act uuid := (p ->> 'activity_id')::uuid;
+  v_rate numeric := nullif(p ->> 'rate', '')::numeric; v_from date := nullif(p ->> 'from', '')::date; v_lock date;
+begin
+  if not private.can_set_rates(p_site) then raise exception 'NOT_ALLOWED'; end if;
+  if not exists (select 1 from public.agencies where id = v_ag and site_id = p_site and kind = 'sub') then raise exception 'NOT_FOUND'; end if;
+  if not exists (select 1 from public.activities where id = v_act and (site_id is null or site_id = p_site)) then raise exception 'NOT_FOUND'; end if;
+  if v_from is null then
+    v_from := case when exists (select 1 from public.sub_rates where site_id = p_site and agency_id = v_ag and activity_id = v_act)
+                   then (now() at time zone 'Asia/Dubai')::date else '2000-01-01'::date end;
+  end if;
+  v_lock := private.rates_signed_until(p_site, v_ag);
+  if p ->> 'from' is null and v_lock is not null and v_from <= v_lock then v_from := v_lock + 1; end if;
+  if v_lock is not null and v_from <= v_lock then
+    raise exception 'RATE_SIGNED' using hint = 'The QS signed man-hours up to ' || to_char(v_lock, 'DD Mon YYYY') || '. Pick a start date after that.';
+  end if;
+  delete from public.sub_rates where site_id = p_site and agency_id = v_ag and activity_id = v_act and valid_from = v_from;
+  if v_rate is not null then
+    if v_rate <= 0 or v_rate >= 1000000 then raise exception 'BAD_RATE'; end if;
+    insert into public.sub_rates (site_id, agency_id, activity_id, rate, valid_from) values (p_site, v_ag, v_act, v_rate, v_from);
+  end if;
+  perform private.log(p_site, 'sub_rate_set', (select name from public.agencies where id = v_ag) || ' · ' ||
+    coalesce((select key from public.activities where id = v_act), '') || ' · ' || coalesce(v_rate::text, 'removed') || ' from ' || v_from);
+end $$;
+revoke execute on function private.sub_rate_on(uuid, uuid, uuid, date) from public, anon, authenticated;
+
 -- Grants: the app calls only these functions.
 revoke execute on all functions in schema public from public, anon;
 do $$ declare f text; begin
-  foreach f in array array['plant_board(uuid,date)','save_plant_log(uuid,jsonb)','check_plant_log(uuid,text,text)','plant_to_check(uuid)',
+  foreach f in array array['sub_rates(uuid)','save_sub_rate(uuid,jsonb)','plant_board(uuid,date)','save_plant_log(uuid,jsonb)','check_plant_log(uuid,text,text)','plant_to_check(uuid)',
     'save_machine(uuid,jsonb)','plant_rates(uuid)','save_plant_rate(uuid,jsonb)','plant_summary(uuid,jsonb)','send_plant_report(uuid,jsonb)',
     'list_plant_reports(uuid,date,date)','get_plant_report(uuid)','review_plant_report(uuid,text,text)','stops(uuid,date,date)','save_stop(uuid,jsonb)','delete_stop(uuid,uuid)','app_bootstrap()','site_data(uuid)','set_my_language(text)','save_report(jsonb)',
     'same_place_reports(uuid,date,text,text,uuid)','review_report(uuid,text,text,text)','list_reports(uuid,jsonb,integer,integer)',
@@ -4412,6 +4518,14 @@ select s.id, x.code, x.name, x.n from public.sites s,
 where s.code = 'WF' on conflict (site_id, code) do nothing;
 
 insert into public.agencies (site_id, name) select id, 'Direct labour' from public.sites where code = 'WF' on conflict do nothing;
+-- build 3.8: subcontractors are no longer costed by the hour, so the starting "Direct labour" contractor
+-- (which was left as the default type) becomes Direct labour, once.
+do $$ begin
+  if not exists (select 1 from private.applied_changes where key = 'b38_direct_kind') then
+    update public.agencies set kind = 'direct' where name = 'Direct labour' and kind = 'sub';
+    insert into private.applied_changes (key) values ('b38_direct_kind');
+  end if;
+end $$;
 
 insert into public.trades (key, labels, sort_order) values
  ('carpenter',   '{"en":"Carpenter","hi":"बढ़ई","ur":"بڑھئی","ar":"نجار"}', 1),

@@ -487,6 +487,13 @@ async function newPage(){
     await page.fill('#rates [data-rt]', '13.5'); await page.click('#rtSave'); await page.waitForTimeout(700);
     ok('a construction manager sets a contractor\'s rate', (await A("select count(*)::int n from public.labour_rates where agency_id is not null and rate = 13.5"))[0].n === 1);
     await shot(page, '38-rates-screen');
+    // build 3.8: a subcontractor gets a price per unit of work for each activity, not hourly rates
+    const subv = (await A("select id from public.agencies where name = 'Al Noor Contracting' and kind = 'sub'"))[0]?.id;
+    await page.selectOption('#rtAg', subv); await page.waitForSelector('#rates [data-sr]');
+    ok('a subcontractor shows unit rates per activity, not hourly rates', !(await page.$('#rates [data-rt]')) && (await text(page, '#rates')).includes('paid for the work done'));
+    await page.fill('#rates [data-sr]', '25'); await page.click('#rtSave'); await page.waitForTimeout(700);
+    ok('the construction manager sets a subcontractor unit rate', (await A('select count(*)::int n from public.sub_rates where agency_id = $1 and rate = 25', [subv]))[0].n === 1);
+    await shot(page, '44-sub-unit-rates'); await fits(page, 'sub unit rates');
     // the dashboard filter freezes at the very top of a phone and shrinks when scrolled
     await page.evaluate(() => scrollTo(0, 0)); await page.waitForTimeout(150);
     await page.click('nav:visible [data-v=dash]'); await page.waitForSelector('#dFilters');
@@ -570,8 +577,8 @@ async function newPage(){
     await page.waitForSelector('[data-mc]');
     ok('the plant manager adds a machine', (await A("select code from public.machines"))[0]?.code === 'TC-01');
     await page.click('#plTabs [data-t=rates]'); await page.waitForSelector('[data-pw]');
-    await page.fill('[data-pw]', '200'); await page.fill('[data-pi]', '150'); await page.click('#prSave'); await page.waitForTimeout(700);
-    ok('he sets a machine rate per working and standing hour', (await A('select rate::float r, idle_rate::float i from public.plant_rates'))[0]?.i === 150);
+    await page.fill('[data-pw]', '200'); await page.fill('[data-pi]', '150'); await page.fill('[data-po]', '300'); await page.click('#prSave'); await page.waitForTimeout(700);
+    ok('he sets a machine rate per working, standing and overtime hour', (await A('select rate::float r, idle_rate::float i, ot_rate::float o from public.plant_rates'))[0]?.o === 300);
     await shot(page, '40-plant-rates');
     await page.click('#plTabs [data-t=today]'); await page.waitForSelector('[data-log]');
     ok('a machine with no log is flagged', (await text(page, '#plBody')).includes('no log'));
@@ -602,6 +609,15 @@ async function newPage(){
     ok('the plant report shows hours and plant cost (6 × 200 + 2 × 150 = 1,500)', (await text(page, '.modal')).includes('1,500'));
     await shot(page, '43-plant-report');
     await closeModal(page);
+    // build 3.8: a hired machine that comes with its own operator
+    await page.click('#plTabs [data-t=machines]'); await page.waitForSelector('[data-mc]');
+    await page.click('[data-mc]'); await page.waitForSelector('#mcAg');
+    ok('our own machine has no operator tick', await page.$eval('#mcOpWrap', (e) => e.hidden));
+    await page.selectOption('#mcAg', { index: 1 }); await page.waitForSelector('#mcOp', { state: 'visible' });
+    await page.check('#mcOp'); await shot(page, '45-machine-with-operator'); await page.click('#mcSave'); await page.waitForTimeout(700);
+    ok('a hired machine is marked as coming with its own operator', (await A('select with_operator from public.machines'))[0]?.with_operator === true);
+    await page.click('#plTabs [data-t=machines]'); await page.waitForSelector('[data-mc]');
+    ok('the machine list says the operator is included', (await text(page, '#plBody')).includes('Operator included'));
     await signOutUI(page);
     await ctx.close();
 

@@ -408,6 +408,7 @@ async function loadDashExtras(r, filt, mode){
         '<tr><td><b>' + esc(t('total')) + '</b></td><td></td><td class="n num"><b>' + num(c.total) + '</b></td>' + (hasPlant ? '<td class="n num"><b>' + num(pl.cost) + '</b></td>' : '') + '<td></td></tr>' +
         (hasPlant ? '<tr><td><b>' + esc(t('site_total')) + '</b></td><td></td><td class="n num" colspan="2"><b>' + num(c.site_total) + '</b> ' + esc(t('currency')) + '</td><td></td></tr>' : '') +
         '</tbody></table></div>'; })() : '') +
+      (+c.sub_cost > 0 ? '<p class="hint">🤝 ' + esc(t('cost_sub_note', { n: num(c.sub_cost) })) + '</p>' : '') +
       (c.ot_factor != null ? '<p class="hint">' + esc(t('cost_ot_note', { n: num(c.ot_factor, 2) })) + '</p>' : '') +
       ((c.by_contractor || []).length ? '<h3 style="margin:10px 0 6px;font-size:15px">' + esc(t('agencies')) + '</h3><p>' + c.by_contractor.map((x) => esc(x.name) + (x.kind ? ' <span class="mute">(' + esc(t('kind_' + x.kind)) + ')</span>' : '') + ' <b class="num">' + num(x.cost) + '</b>').join(' · ') + '</p>' + kindTotalsHtml(c.by_contractor, 'cost', 0) : '');
   }
@@ -549,8 +550,10 @@ function rateOn(rates, tr, ag, day){
   return best;
 }
 // rows of trades with a rate box each; for a contractor, the general rate shows as the hint
-function rateRowsHtml(A, rates, ag){
+function rateRowsHtml(A, rates, ag, subRates){
   const today = todayStr();
+  const agency = ag && (A.agencies || []).find((x) => x.id === ag);
+  if(agency && (agency.kind || 'sub') === 'sub') return subRateRowsHtml(A, subRates || [], ag, rates);
   return '<div class="scroll"><table class="rates"><thead><tr><th>' + esc(t('trade')) + '</th><th>' + esc(t('rate_per_mh')) + '</th><th class="mute">' + esc(t('rate_next')) + '</th></tr></thead><tbody>' +
     A.trades.filter((x) => x.active !== false).map((tr) => {
       const cur = rateOn(rates, tr.id, ag, today), gen = ag ? rateOn(rates, tr.id, null, today) : null;
@@ -563,12 +566,35 @@ function rateRowsHtml(A, rates, ag){
 // save every changed box; no date lets the server choose (first rate: all unsigned days; a change: today)
 async function saveRateRows(root, ag, from){
   let n = 0;
+  for(const i of $$('[data-sr]', root)){
+    const v = i.value.trim(); if(v === String(i.dataset.was)) continue;
+    await rpc('save_sub_rate', { p_site: state.siteId, p: { agency_id: ag, activity_id: i.dataset.sr, rate: v, from: from || null } }); n++;
+  }
   for(const i of $$('[data-rt]', root)){
     const v = i.value.trim(); if(v === String(i.dataset.was)) continue;
     await rpc('admin_save_rate', { p_site: state.siteId, p: { trade_id: i.dataset.rt, agency_id: ag || null, rate: v, from: from || null } }); n++;
   }
   return n;
 }
+// build 3.8: a subcontractor is paid for the work done: one unit rate per activity (per m², kg ...), from a date
+function subRateOn(subRates, act, ag, day){
+  let best = null;
+  for(const r of subRates) if(r.activity_id === act && r.agency_id === ag && r.from <= day && (!best || r.from > best.from)) best = r;
+  return best;
+}
+function subRateRowsHtml(A, subRates, ag, rates){
+  const today = todayStr(), acts = (A.activities || state.data.activities || []).filter((x) => x.active !== false);
+  const oldHourly = (rates || []).some((r) => r.agency_id === ag);
+  return '<div class="banner">🤝 ' + esc(t('sub_rates_help')) + '</div>' + (oldHourly ? '<div class="banner warn">⚠️ ' + esc(t('sub_hourly_ignored')) + '</div>' : '') +
+    '<div class="scroll"><table class="rates"><thead><tr><th>' + esc(t('activity')) + '</th><th>' + esc(t('sub_rate_per_unit')) + '</th><th class="mute">' + esc(t('rate_next')) + '</th></tr></thead><tbody>' +
+    acts.map((a) => {
+      const cur = subRateOn(subRates, a.id, ag, today);
+      const next = subRates.filter((r) => r.activity_id === a.id && r.agency_id === ag && r.from > today).sort((x, y) => x.from < y.from ? -1 : 1)[0];
+      return '<tr><td>' + esc(L(a.labels, a.key)) + ' <span class="mute">/ ' + esc(a.unit || '') + '</span></td><td><input data-sr="' + a.id + '" data-was="' + esc(cur ? cur.rate : '') + '" inputmode="decimal" style="width:110px" value="' + esc(cur ? cur.rate : '') + '" placeholder="0.00" aria-label="' + esc(L(a.labels, a.key)) + '"></td>' +
+        '<td class="mute num">' + (next ? esc(num(next.rate, 2) + ' ' + t('rate_from_d', { d: fmtDate(next.from) })) : '') + '</td></tr>';
+    }).join('') + '</tbody></table></div>';
+}
+async function loadSubRates(){ try{ return await rpc('sub_rates', { p_site: state.siteId }); }catch(e){ return []; } }
 function rateFromHtml(id){
   return '<label class="f" for="' + id + '" style="margin-top:8px">' + esc(t('rate_starts')) + helpBtn('h_rate_starts') + '</label><input type="date" id="' + id + '" style="max-width:200px"><p class="hint" style="margin:2px 0 0">' + esc(t('rate_starts_hint')) + '</p>';
 }
@@ -578,16 +604,18 @@ function ratesCard(el, data){
   let pickAg = '';
   const draw = async () => {
     let rates = []; try{ rates = await rpc('labour_rates', { p_site: state.siteId }); }catch(e){ card.innerHTML = '<p class="err">' + esc(errText(e)) + '</p>'; return; }
+    const subRates = await loadSubRates();
     const ags = (A.agencies || []).filter((a) => a.active !== false);
     if(pickAg && !ags.some((a) => a.id === pickAg)) pickAg = '';
     const hist = rates.slice().sort((a, b) => a.from < b.from ? 1 : -1);
     const trName = (id) => { const tr = A.trades.find((x) => x.id === id); return tr ? L(tr.labels, tr.key) : ''; };
     const agName = (id) => { const a = (A.agencies || []).find((x) => x.id === id); return a ? a.name : t('rate_all_contractors'); };
-    card.innerHTML = '<h2>💰 ' + esc(t('labour_rates')) + helpBtn('h_rates') + '</h2><p class="hint" style="margin-top:0">' + esc(t('rates_help36')) + '</p>' +
+    const pickSub = !!pickAg && ((ags.find((a) => a.id === pickAg) || {}).kind || 'sub') === 'sub';
+    card.innerHTML = '<h2>💰 ' + esc(t('labour_rates')) + helpBtn('h_rates') + '</h2>' + (pickSub ? '' : '<p class="hint" style="margin-top:0">' + esc(t('rates_help36')) + '</p>') +
       '<label class="f" for="rtAg">' + esc(t('rate_for')) + helpBtn('h_rate_for') + '</label><select id="rtAg"><option value="">' + esc(t('rate_all_contractors')) + '</option>' +
         KINDS.map((k) => { const g = ags.filter((a) => (a.kind || 'sub') === k); return g.length ? '<optgroup label="' + esc(KIND_IC[k] + ' ' + t('kind_' + k)) + '">' + g.map((a) => '<option value="' + a.id + '"' + (a.id === pickAg ? ' selected' : '') + '>' + esc(a.name) + '</option>').join('') + '</optgroup>' : ''; }).join('') + '</select>' +
-      '<p class="hint" style="margin:4px 0 6px">' + esc(t(pickAg ? 'rate_own_hint' : 'rate_general_hint')) + '</p>' +
-      rateRowsHtml(A, rates, pickAg || null) + rateFromHtml('rtFrom') +
+      (pickSub ? '' : '<p class="hint" style="margin:4px 0 6px">' + esc(t(pickAg ? 'rate_own_hint' : 'rate_general_hint38')) + '</p>') +
+      rateRowsHtml(A, rates, pickAg || null, subRates) + rateFromHtml('rtFrom') +
       '<p class="err" id="rtErr" role="alert"></p><button class="btn p" id="rtSave">' + esc(t('save_rates')) + '</button>' +
       '<details class="more" style="margin-top:10px"><summary>' + esc(t('rate_history')) + ' (' + hist.length + ')</summary>' + (hist.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('agency')) + '</th><th>' + esc(t('trade')) + '</th><th class="n">' + esc(t('rate_per_mh')) + '</th><th>' + esc(t('rate_from')) + '</th><th></th></tr></thead><tbody>' +
         hist.map((r) => '<tr><td>' + esc(agName(r.agency_id)) + '</td><td>' + esc(trName(r.trade_id)) + '</td><td class="n num">' + num(r.rate, 2) + '</td><td class="num">' + esc(r.from <= '2000-01-01' ? t('rate_from_start') : fmtDate(r.from)) + '</td>' +
@@ -609,7 +637,7 @@ function canSetRates(){ return !!site() && (isAdmin() || can('set_rates') || (ca
 async function renderRates(){
   if(!canSetRates()){ go('more'); return; }
   $('#view').innerHTML = '<button class="btn s" data-go="more" style="margin-bottom:10px">← ' + esc(t('back')) + '</button><div id="rsBody"></div>';
-  ratesCard($('#rsBody'), { trades: state.data.trades || [], agencies: state.data.agencies || [] });
+  ratesCard($('#rsBody'), { trades: state.data.trades || [], agencies: state.data.agencies || [], activities: state.data.activities || [] });
 }
 // Recently deleted: empty the bin now, and (main admin) clean test data off the site.
 function binExtras(el, b){
@@ -689,7 +717,7 @@ function qsMhHtml(d){
   const cells = (x) => '<td class="n num">' + num(x.worker_days) + '</td><td class="n num">' + num(x.normal, 1) + '</td><td class="n num">' + num(x.ot, 1) + '</td><td class="n num"><b>' + num(x.total, 1) + '</b></td><td class="n num">' + num(x.approved, 1) + '</td>' + (cost ? '<td class="n num">' + (x.cost == null ? '–' : num(x.cost, 2)) + '</td>' : '');
   const sum = (k) => d.contractors.reduce((a, c) => a + (+c[k] || 0), 0);
   return '<div class="card"><h2>' + esc(t('qs_mh_summary')) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('agency')) + '</th>' + head + '</tr></thead><tbody>' +
-      d.contractors.map((c) => '<tr><td>' + esc(c.contractor) + (c.kind ? ' <span class="mute">(' + esc(t('kind_' + c.kind)) + ')</span>' : '') + (c.missing_rates ? ' <span class="badge b-warn">' + esc(t('rate_missing')) + '</span>' : '') + '</td>' + cells(c) + '</tr>').join('') +
+      d.contractors.map((c) => '<tr><td>' + esc(c.contractor) + (c.kind ? ' <span class="mute">(' + esc(t('kind_' + c.kind)) + ')</span>' : '') + (c.unit_rates && cost ? ' <span class="badge">' + esc(t('by_unit_rates')) + '</span>' : '') + (c.missing_rates ? ' <span class="badge b-warn">' + esc(t('rate_missing')) + '</span>' : '') + '</td>' + cells(c) + '</tr>').join('') +
       KINDS.filter((k) => d.contractors.some((c) => c.kind === k) && d.contractors.some((c) => c.kind !== k)).map((k) => { const g = d.contractors.filter((c) => c.kind === k), gs = (f) => g.reduce((a, c) => a + (+c[f] || 0), 0);
         return '<tr class="sub"><td><i>' + KIND_IC[k] + ' ' + esc(t('kind_' + k)) + '</i></td>' + cells({ worker_days: gs('worker_days'), normal: gs('normal'), ot: gs('ot'), total: gs('total'), approved: gs('approved'), cost: cost ? gs('cost') : null }) + '</tr>'; }).join('') +
       '<tr><td><b>' + esc(t('total')) + '</b></td>' + cells({ worker_days: sum('worker_days'), normal: sum('normal'), ot: sum('ot'), total: sum('total'), approved: sum('approved'), cost: cost ? sum('cost') : null }) + '</tr></tbody></table></div></div>' +
@@ -703,18 +731,21 @@ function qsDelaysHtml(d){
   const cost = d.costs, cc = (x) => cost ? '<td class="n num">' + (x.cost == null ? '–' : num(x.cost, 2)) + '</td>' : '', ch = cost ? '<th class="n">' + esc(t('cost_aed')) + '</th>' : '';
   return '<div class="kpis"><div class="kpi"><span>⏸️ ' + esc(t('k_lost')) + '</span><b class="num">' + num(d.total_mh, 1) + '</b><small>' + esc(t('manhrs')) + '</small></div>' +
       (cost ? '<div class="kpi"><span>' + esc(t('cost_aed')) + '</span><b class="num">' + num(d.total_cost, 2) + '</b></div>' : '') + '</div>' +
+    ((d.lost_by_activity || []).length ? '<div class="card"><h2>📉 ' + esc(t('work_lost')) + helpBtn('h_work_lost') + '</h2><p>' + d.lost_by_activity.map((x) => esc(x.activity) + ' <b class="num">' + num(x.lost, 1) + ' ' + esc(x.unit || '') + '</b>').join(' · ') + '</p></div>' : '') +
     '<div class="grid2"><div class="card"><h2>' + esc(t('qs_by_cause')) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('main_reason')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th>' + ch + '</tr></thead><tbody>' +
       d.by_cause.map((x) => '<tr><td>' + esc(x.cause) + '</td><td class="n num">' + num(x.manhours, 1) + '</td>' + cc(x) + '</tr>').join('') + '</tbody></table></div></div>' +
     '<div class="card"><h2>' + esc(t('qs_by_contractor')) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('agency')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th>' + ch + '</tr></thead><tbody>' +
       d.by_contractor.map((x) => '<tr><td>' + esc(x.contractor) + (x.kind ? ' <span class="mute">(' + esc(t('kind_' + x.kind)) + ')</span>' : '') + '</td><td class="n num">' + num(x.manhours, 1) + '</td>' + cc(x) + '</tr>').join('') + '</tbody></table></div></div></div>' +
-    (d.lines.length ? '<div class="card"><h2>' + esc(t('qs_delay_lines')) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('date')) + '</th><th>' + esc(t('report_no')) + '</th><th>' + esc(t('location')) + '</th><th>' + esc(t('agency')) + '</th><th>' + esc(t('main_reason')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('hours')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th>' + ch + '</tr></thead><tbody>' +
-      d.lines.map((x) => '<tr><td class="num">' + esc(fmtDate(x.date)) + '</td><td class="num">' + esc(x.code || '') + '</td><td>' + esc(x.location) + '</td><td>' + esc(x.contractor) + '</td><td>' + esc(x.cause) + (x.note ? '<br><span class="mute">' + esc(x.note) + '</span>' : '') + '</td><td class="n num">' + num(x.workers) + '</td><td class="n num">' + num(x.hours, 1) + '</td><td class="n num">' + num(x.manhours, 1) + '</td>' + cc(x) + '</tr>').join('') + '</tbody></table></div></div>' : '') +
+    (d.lines.length ? '<div class="card"><h2>' + esc(t('qs_delay_lines')) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('date')) + '</th><th>' + esc(t('report_no')) + '</th><th>' + esc(t('location')) + '</th><th>' + esc(t('agency')) + '</th><th>' + esc(t('main_reason')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('hours')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th class="n">' + esc(t('work_lost')) + helpBtn('h_work_lost') + '</th>' + ch + '</tr></thead><tbody>' +
+      d.lines.map((x) => '<tr><td class="num">' + esc(fmtDate(x.date)) + '</td><td class="num">' + esc(x.code || '') + '</td><td>' + esc(x.location) + '</td><td>' + esc(x.contractor) + '</td><td>' + esc(x.cause) + (x.note ? '<br><span class="mute">' + esc(x.note) + '</span>' : '') + '</td><td class="n num">' + num(x.workers) + '</td><td class="n num">' + num(x.hours, 1) + '</td><td class="n num">' + num(x.manhours, 1) + '</td><td class="n num">' + lostTxt(x) + '</td>' + cc(x) + '</tr>').join('') + '</tbody></table></div></div>' : '') +
     (d.machines.length ? '<div class="card"><h2>🏗️ ' + esc(t('qs_machines_standing')) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('date')) + '</th><th>' + esc(t('report_no')) + '</th><th>' + esc(t('location')) + '</th><th>' + esc(t('equipment')) + '</th><th class="n">' + esc(t('hours')) + '</th><th>' + esc(t('note')) + '</th></tr></thead><tbody>' +
       d.machines.map((x) => '<tr><td class="num">' + esc(fmtDate(x.date)) + '</td><td class="num">' + esc(x.code || '') + '</td><td>' + esc(x.location) + '</td><td>' + esc(x.equipment) + (+x.units > 1 ? ' ×' + num(x.units) : '') + '</td><td class="n num">' + num(x.hours_standing, 1) + '</td><td>' + esc(x.note || '') + '</td></tr>').join('') + '</tbody></table></div></div>' : '') +
     ((d.stops || []).length ? '<div class="card"><h2>⛔ ' + esc(t('stopped_days')) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('dates')) + '</th><th>' + esc(t('stop_where')) + '</th><th>' + esc(t('main_reason')) + '</th><th>' + esc(t('note')) + '</th><th>' + esc(t('stop_by')) + '</th></tr></thead><tbody>' +
       d.stops.map((x) => '<tr><td class="num">' + esc(stopDates(x)) + '</td><td>' + esc(stopWhere(x)) + '</td><td>' + esc(stopIcon(x.reason) + ' ' + t('stop_' + x.reason)) + '</td><td>' + esc(x.note || '') + '</td><td>' + esc(x.by || '') + '</td></tr>').join('') + '</tbody></table></div></div>' : '') +
-    '<p class="hint">' + esc(t('qs_delays_hint')) + '</p>';
+    '<p class="hint">' + esc(t('qs_delays_hint')) + (cost && d.lines.some((x) => x.kind === 'sub') ? ' ' + esc(t('qs_sub_delay_note')) : '') + '</p>';
 }
+// build 3.8: the work idle hours should have produced (on the crew's main activity that day)
+function lostTxt(x){ return +x.lost > 0 ? num(x.lost, 1) + ' ' + esc(x.lost_unit || '') + (x.lost_activity ? '<br><span class="mute">' + esc(x.lost_activity) + '</span>' : '') : '–'; }
 // build 3.6: one line with the total of each contractor type (direct, sub, supply, plant)
 function kindTotalsHtml(list, field, dp){
   const ks = KINDS.filter((k) => (list || []).some((x) => x.kind === k));
@@ -730,7 +761,7 @@ function qsSignoffsHtml(list){
 function qsSections(tab, d){
   const sig = { title: t('qs_signed'), rows: (d.signoffs || []).map((x) => ({ [t('name')]: x.name, [t('role')]: roleName(x.role), [t('agency')]: x.contractor || t('all'), [t('from')]: x.from, [t('to')]: x.to, [t('date_time')]: fmtTime(x.at), [t('comment')]: x.note || '' })) };
   if(tab === 'delays') return [
-    { title: t('qs_delay_lines'), rows: d.lines.map((x) => Object.assign({ [t('date')]: x.date, [t('report_no')]: x.code || '', [t('location')]: x.location, [t('agency')]: x.contractor, [t('main_reason')]: x.cause, [t('note')]: x.note || '', [t('workers')]: x.workers, [t('hours')]: x.hours, [t('k_manhours')]: x.manhours }, d.costs ? { [t('cost_aed')]: x.cost ?? '' } : {})) },
+    { title: t('qs_delay_lines'), rows: d.lines.map((x) => Object.assign({ [t('date')]: x.date, [t('report_no')]: x.code || '', [t('location')]: x.location, [t('agency')]: x.contractor, [t('main_reason')]: x.cause, [t('note')]: x.note || '', [t('workers')]: x.workers, [t('hours')]: x.hours, [t('k_manhours')]: x.manhours, [t('work_lost')]: +x.lost > 0 ? x.lost : '', [t('unit')]: +x.lost > 0 ? x.lost_unit || '' : '' }, d.costs ? { [t('cost_aed')]: x.cost ?? '' } : {})) },
     { title: t('qs_by_cause'), rows: d.by_cause.map((x) => Object.assign({ [t('main_reason')]: x.cause, [t('k_manhours')]: x.manhours }, d.costs ? { [t('cost_aed')]: x.cost ?? '' } : {})) },
     { title: t('qs_by_contractor'), rows: d.by_contractor.map((x) => Object.assign({ [t('agency')]: x.contractor, [t('k_manhours')]: x.manhours }, d.costs ? { [t('cost_aed')]: x.cost ?? '' } : {})) },
     { title: t('stopped_days'), rows: (d.stops || []).map((x) => ({ [t('from')]: x.from, [t('to')]: x.to, [t('stop_where')]: stopWhere(x), [t('main_reason')]: t('stop_' + x.reason), [t('note')]: x.note || '', [t('stop_by')]: x.by || '' })) },
@@ -1049,7 +1080,7 @@ function plantMachines(body, b){
   const nm = (arr, id, f) => { const x = arr.find((y) => y.id === id); return x ? f(x) : ''; };
   body.innerHTML = '<button class="btn p block" id="mcNew" style="margin-bottom:10px">+ ' + esc(t('pl_add_machine')) + '</button><p class="hint" style="margin-top:0">' + esc(t('h_pl_machines')) + '</p>' +
     (b.all_machines.length ? '<div class="sheet cards"><table class="reg"><thead><tr><th>' + esc(t('pl_machine')) + '</th><th>' + esc(t('pl_type')) + '</th><th>' + esc(t('pl_supplier')) + '</th><th>' + esc(t('location')) + '</th><th>' + esc(t('pl_on_hire')) + '</th></tr></thead><tbody>' +
-      b.all_machines.map((m) => '<tr class="tap" data-mc="' + m.id + '" tabindex="0"' + (m.active ? '' : ' style="opacity:.55"') + '><td class="num"><b>' + esc(m.code) + '</b></td><td>' + esc(nm(eq, m.equipment_id, (x) => L(x.labels, x.key))) + '</td><td>' + esc(nm(ags, m.agency_id, (x) => x.name) || t('pl_own_plant')) + '</td><td>' + esc(nm(locs, m.location_id, (x) => x.name) || '–') + '</td>' +
+      b.all_machines.map((m) => '<tr class="tap" data-mc="' + m.id + '" tabindex="0"' + (m.active ? '' : ' style="opacity:.55"') + '><td class="num"><b>' + esc(m.code) + '</b></td><td>' + esc(nm(eq, m.equipment_id, (x) => L(x.labels, x.key))) + '</td><td>' + esc(nm(ags, m.agency_id, (x) => x.name) || t('pl_own_plant')) + (m.with_operator ? '<br><span class="badge">👷 ' + esc(t('pl_op_included')) + '</span>' : '') + '</td><td>' + esc(nm(locs, m.location_id, (x) => x.name) || '–') + '</td>' +
         '<td class="num">' + esc(fmtDate(m.on_hire)) + (m.off_hire ? ' – ' + esc(fmtDate(m.off_hire)) : '') + '</td></tr>').join('') + '</tbody></table></div>' : '<div class="card empty">' + esc(t('pl_no_machines')) + '</div>');
   $('#mcNew').addEventListener('click', () => machineForm(null));
   body.onclick = (e) => { const r = e.target.closest('[data-mc]'); if(r) machineForm(b.all_machines.find((m) => m.id === r.dataset.mc)); };
@@ -1062,16 +1093,20 @@ function machineForm(m){
       '<div class="grow"><label class="f" for="mcCode">' + esc(t('pl_code')) + helpBtn('h_pl_code') + '</label><input id="mcCode" maxlength="30" value="' + esc(m ? m.code : '') + '" placeholder="TC-01"></div></div>' +
     '<div class="row" style="margin-top:8px"><div class="grow"><label class="f" for="mcAg">' + esc(t('pl_supplier')) + helpBtn('h_pl_supplier') + '</label><select id="mcAg">' + opt(ags, m && m.agency_id, (x) => (KIND_IC[x.kind] || '') + ' ' + x.name, t('pl_own_plant')) + '</select></div>' +
       '<div class="grow"><label class="f" for="mcLoc">' + esc(t('pl_usual_place')) + '</label><select id="mcLoc">' + opt(d.locations || [], m && m.location_id, (x) => x.name, t('pl_whole_site')) + '</select></div></div>' +
+    '<label class="chk" id="mcOpWrap" style="margin-top:8px"' + (m && m.agency_id ? '' : ' hidden') + '><input type="checkbox" id="mcOp"' + (m && m.with_operator ? ' checked' : '') + '> ' + esc(t('pl_with_operator')) + helpBtn('h_pl_with_operator') + '</label>' +
     '<div class="row" style="margin-top:8px"><div class="grow"><label class="f" for="mcOn">' + esc(t('pl_on_hire')) + '</label><input type="date" id="mcOn" value="' + esc(m ? m.on_hire : todayStr()) + '"></div>' +
       '<div class="grow"><label class="f" for="mcOff">' + esc(t('pl_off_hire')) + ' (' + esc(t('optional')) + ')</label><input type="date" id="mcOff" value="' + esc(m && m.off_hire || '') + '"></div></div>' +
     (m ? '<label class="row" style="align-items:center;gap:8px;margin-top:10px;min-height:44px"><input type="checkbox" id="mcActive"' + (m.active ? ' checked' : '') + '> ' + esc(t('active')) + '</label>' : '') +
     '<p class="err" id="mcErr" role="alert"></p><button class="btn p block" id="mcSave">' + esc(t('save')) + '</button>',
-    (box, close) => $('#mcSave', box).addEventListener('click', async () => {
+    (box, close) => {
+      $('#mcAg', box).addEventListener('change', (e) => { $('#mcOpWrap', box).hidden = !e.target.value; });
+      $('#mcSave', box).addEventListener('click', async () => {
       try{ await rpc('save_machine', { p_site: state.siteId, p: { id: m ? m.id : null, equipment_id: $('#mcType', box).value, code: $('#mcCode', box).value, agency_id: $('#mcAg', box).value || null,
-          location_id: $('#mcLoc', box).value || null, on_hire: $('#mcOn', box).value, off_hire: $('#mcOff', box).value || null, active: $('#mcActive', box) ? $('#mcActive', box).checked : true } });
+          location_id: $('#mcLoc', box).value || null, on_hire: $('#mcOn', box).value, off_hire: $('#mcOff', box).value || null, active: $('#mcActive', box) ? $('#mcActive', box).checked : true,
+          with_operator: !!$('#mcAg', box).value && $('#mcOp', box).checked } });
         close(); toast(t('saved')); renderPlant(); }
       catch(e){ $('#mcErr', box).textContent = errText(e); }
-    }));
+    }); });
 }
 // Machine rates: per working hour and per standing hour, for every supplier or one, each from a date.
 function plantRatesCard(el){
@@ -1084,17 +1119,18 @@ function plantRatesCard(el){
     const ags = (d.agencies || []).filter((a) => a.kind === 'plant').concat((d.agencies || []).filter((a) => a.kind !== 'plant'));
     card.innerHTML = '<h2>💰 ' + esc(t('pl_rates')) + helpBtn('h_pl_rates') + '</h2><p class="hint" style="margin-top:0">' + esc(t('pl_rates_help')) + '</p>' +
       '<label class="f" for="prAg">' + esc(t('pl_supplier')) + '</label><select id="prAg"><option value="">' + esc(t('pl_all_suppliers')) + '</option>' + ags.map((a) => '<option value="' + a.id + '"' + (a.id === ag ? ' selected' : '') + '>' + esc((KIND_IC[a.kind] || '') + ' ' + a.name) + '</option>').join('') + '</select>' +
-      '<div class="scroll" style="margin-top:8px"><table class="rates"><thead><tr><th>' + esc(t('pl_type')) + '</th><th>' + esc(t('pl_rate_work')) + '</th><th>' + esc(t('pl_rate_idle')) + '</th></tr></thead><tbody>' +
+      '<div class="scroll" style="margin-top:8px"><table class="rates"><thead><tr><th>' + esc(t('pl_type')) + '</th><th>' + esc(t('pl_rate_work')) + '</th><th>' + esc(t('pl_rate_idle')) + '</th><th>' + esc(t('pl_rate_ot')) + helpBtn('h_pl_rate_ot') + '</th></tr></thead><tbody>' +
       (d.equipment || []).map((e) => { const c = cur(e.id), g = ag ? gen(e.id) : null;
         return '<tr><td>' + picSpan('equipment', e.key) + esc(L(e.labels, e.key)) + '</td><td><input data-pw="' + e.id + '" data-was="' + esc(c ? c.rate : '') + '" inputmode="decimal" style="width:100px" value="' + esc(c ? c.rate : '') + '" placeholder="' + esc(g ? t('rate_general_ph', { n: num(g.rate, 2) }) : '0.00') + '"></td>' +
-          '<td><input data-pi="' + e.id + '" data-was="' + esc(c && c.idle_rate != null ? c.idle_rate : '') + '" inputmode="decimal" style="width:100px" value="' + esc(c && c.idle_rate != null ? c.idle_rate : '') + '" placeholder="' + esc(t('pl_same_rate')) + '"></td></tr>'; }).join('') + '</tbody></table></div>' +
+          '<td><input data-pi="' + e.id + '" data-was="' + esc(c && c.idle_rate != null ? c.idle_rate : '') + '" inputmode="decimal" style="width:100px" value="' + esc(c && c.idle_rate != null ? c.idle_rate : '') + '" placeholder="' + esc(t('pl_same_rate')) + '"></td>' +
+          '<td><input data-po="' + e.id + '" data-was="' + esc(c && c.ot_rate != null ? c.ot_rate : '') + '" inputmode="decimal" style="width:100px" value="' + esc(c && c.ot_rate != null ? c.ot_rate : '') + '" placeholder="' + esc(t('pl_same_rate')) + '"></td></tr>'; }).join('') + '</tbody></table></div>' +
       rateFromHtml('prFrom') + '<p class="hint">' + esc(t('pl_crew_rates_note')) + '</p><p class="err" id="prErr" role="alert"></p><button class="btn p" id="prSave">' + esc(t('save_rates')) + '</button>';
     $('#prAg', card).addEventListener('change', (e) => { ag = e.target.value; draw(); });
     $('#prSave', card).addEventListener('click', async () => {
       $('#prErr', card).textContent = ''; let n = 0;
-      try{ for(const i of $$('[data-pw]', card)){ const idle = $('[data-pi="' + i.dataset.pw + '"]', card);
-          if(i.value.trim() === String(i.dataset.was) && idle.value.trim() === String(idle.dataset.was)) continue;
-          await rpc('save_plant_rate', { p_site: state.siteId, p: { equipment_id: i.dataset.pw, agency_id: ag || null, rate: i.value.trim(), idle_rate: idle.value.trim(), from: $('#prFrom', card).value || null } }); n++; }
+      try{ for(const i of $$('[data-pw]', card)){ const idle = $('[data-pi="' + i.dataset.pw + '"]', card), ot = $('[data-po="' + i.dataset.pw + '"]', card);
+          if(i.value.trim() === String(i.dataset.was) && idle.value.trim() === String(idle.dataset.was) && ot.value.trim() === String(ot.dataset.was)) continue;
+          await rpc('save_plant_rate', { p_site: state.siteId, p: { equipment_id: i.dataset.pw, agency_id: ag || null, rate: i.value.trim(), idle_rate: idle.value.trim(), ot_rate: ot.value.trim(), from: $('#prFrom', card).value || null } }); n++; }
         toast(n ? t('saved') : t('nothing_changed')); draw(); }
       catch(e){ $('#prErr', card).textContent = errText(e); }
     });

@@ -1224,3 +1224,104 @@ do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; s jsonb; begin
 end $$;
 select t.logout();
 update public.site_members set away = false where site_id = t.id('wf') and user_id = t.id('plm');
+
+-- ---------------------------------------------------------------- build 3.8: cost by how each group is paid
+-- a subcontractor is costed by quantity x unit rate, never by the hour; its hours still count
+insert into public.agencies (site_id, name, kind) values (t.id('wf'), 'Tile Sub LLC', 'sub');
+insert into t.ids select 'ag_sub', id from public.agencies where name = 'Tile Sub LLC';
+insert into t.ids select 'sub_r', r.id from public.reports r where r.site_id = t.id('wf') and r.status <> 'returned'
+  and exists (select 1 from public.report_work w where w.report_id = r.id) order by r.report_date desc, r.created_at desc limit 1;
+create temp table b38 as select (select cost from private.report_costs(array[t.id('sub_r')])) hourly, (select report_date from public.reports where id = t.id('sub_r')) d;
+grant select on b38 to authenticated;
+-- an hourly rate set for the subcontractor's trades must be ignored
+insert into public.labour_rates (site_id, trade_id, agency_id, rate, valid_from) select t.id('wf'), id, t.id('ag_sub'), 99, '2000-01-01' from public.trades where id = t.id('trade_carp');
+update public.reports set agency_id = t.id('ag_sub') where id = t.id('sub_r');
+insert into public.report_idle (report_id, reason_id, workers, hours, note) values (t.id('sub_r'), t.id('idle_mat'), 2, 2, 'no tiles');
+do $$ declare c record; begin
+  select * into c from private.report_costs(array[t.id('sub_r')]);
+  perform t.ok('a subcontractor with no unit rate has no hourly cost, and its work lines are flagged', c.cost is null and c.missing > 0 and c.manhours > 0);
+end $$;
+insert into public.sub_rates (site_id, agency_id, activity_id, rate)
+  select distinct t.id('wf'), t.id('ag_sub'), w.activity_id, 12.5 from public.report_work w where w.report_id = t.id('sub_r');
+do $$ declare c record; q numeric; begin
+  select * into c from private.report_costs(array[t.id('sub_r')]);
+  select sum(quantity) into q from public.report_work where report_id = t.id('sub_r');
+  perform t.ok('a subcontractor costs quantity × unit rate (12.50 a unit)', c.cost = round(q * 12.5, 2) and c.missing = 0);
+end $$;
+select t.login(t.id('mgr'));
+do $$ declare d date := (select d from b38); c jsonb; k jsonb; q numeric; begin
+  select sum(quantity) into q from public.report_work where report_id = t.id('sub_r');
+  c := public.cost_summary(t.id('wf'), jsonb_build_object('from', d, 'to', d));
+  select x into k from jsonb_array_elements(c -> 'by_contractor') x where x ->> 'name' = 'Tile Sub LLC';
+  perform t.ok('the dashboard shows the subcontractor at quantity × unit rate', (k ->> 'cost')::numeric = round(q * 12.5, 2) and (k ->> 'manhours')::numeric > 0);
+  perform t.ok('the subcontractor cost is shown apart and kept out of the cost per man-hour', (c ->> 'sub_cost')::numeric = round(q * 12.5, 2));
+  perform t.ok('activities carry the subcontractor cost, so the table still adds up', abs((c ->> 'total')::numeric - (c ->> 'unbooked')::numeric
+    - (select sum((x ->> 'cost')::numeric) from jsonb_array_elements(c -> 'by_activity') x)) < 0.05);
+end $$;
+select t.logout();
+select t.login(t.id('qs'));
+do $$ declare d date := (select d from b38); m jsonb; k jsonb; l jsonb; begin
+  m := public.qs_manhours(t.id('wf'), d, d);
+  select x into k from jsonb_array_elements(m -> 'contractors') x where x ->> 'contractor' = 'Tile Sub LLC';
+  perform t.ok('QS man-hours: the subcontractor''s hours count, its cost is by unit rates',
+    (k ->> 'total')::numeric > 0 and (k ->> 'unit_rates')::boolean and (k ->> 'cost')::numeric > 0 and not (k ->> 'missing_rates')::boolean
+    and not exists (select 1 from jsonb_array_elements(k -> 'trades') tr where tr ->> 'cost' is not null));
+  m := public.qs_delays(t.id('wf'), d, d);
+  select x into l from jsonb_array_elements(m -> 'lines') x where x ->> 'contractor' = 'Tile Sub LLC' and x ->> 'note' = 'no tiles';
+  perform t.ok('subcontractor delays show hours lost and no AED', (l ->> 'manhours')::numeric = 4 and l -> 'cost' = 'null'::jsonb);
+  perform t.ok('and the work those hours should have produced', (l ->> 'lost')::numeric > 0 and l ->> 'lost_unit' is not null
+    and jsonb_array_length(m -> 'lost_by_activity') > 0);
+end $$;
+select t.fails('a unit rate is only for a subcontractor', $q$ select public.save_sub_rate(t.id('wf'), jsonb_build_object('agency_id', t.id('ag_sup'), 'activity_id', t.id('act_shut'), 'rate', 10)) $q$, 'NOT_FOUND');
+do $$ begin
+  perform public.save_sub_rate(t.id('wf'), jsonb_build_object('agency_id', t.id('ag_sub'), 'activity_id', t.id('act_shut'), 'rate', 14, 'from', (now() at time zone 'Asia/Dubai')::date + 30));
+  perform t.ok('unit rates are set with a start date and listed', exists (select 1 from jsonb_array_elements(public.sub_rates(t.id('wf'))) x where (x ->> 'rate')::numeric = 14));
+end $$;
+select t.logout();
+select t.login(t.id('f1'));
+select t.fails('a foreman cannot see unit rates', $q$ select public.sub_rates(t.id('wf')) $q$, 'NOT_ALLOWED');
+select t.fails('nobody writes unit rates directly', $q$ insert into public.sub_rates (site_id, agency_id, activity_id, rate) values (t.id('wf'), t.id('ag_sub'), t.id('act_shut'), 1) $q$, 'permission denied');
+select t.logout();
+
+-- plant: overtime rate past the site's normal hours; a hired machine with its own operator
+select t.login(t.id('plm'));
+do $$ begin
+  perform public.save_plant_rate(t.id('wf'), jsonb_build_object('equipment_id', t.id('eq_mc'), 'rate', 120, 'ot_rate', 180, 'from', '2000-01-01'));
+  perform t.ok('a machine rate can have an overtime rate', exists (select 1 from jsonb_array_elements(public.plant_rates(t.id('wf'))) x where (x ->> 'ot_rate')::numeric = 180));
+end $$;
+select t.logout();
+select t.login(t.id('pls'));
+do $$ declare d date := (now() at time zone 'Asia/Dubai')::date - 2; r jsonb; begin
+  r := public.save_plant_log(t.id('wf'), jsonb_build_object('machine_id', t.id('m_mc'), 'log_date', d, 'hours_working', 12, 'activity_id', t.id('act_shut')));
+  insert into t.ids values ('log_ot', (r ->> 'id')::uuid);
+end $$;
+select t.logout();
+select t.login(t.id('plm'));
+do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; s jsonb; v numeric; begin
+  s := public.plant_summary(t.id('wf'), jsonb_build_object('from', d - 2, 'to', d - 2));
+  perform t.ok('plant overtime: 10 normal hours × 120 + 2 overtime hours × 180 = 1,560', (s -> 'totals' ->> 'cost')::numeric = 1560);
+  v := (public.plant_summary(t.id('wf'), jsonb_build_object('from', d, 'to', d)) -> 'totals' ->> 'cost')::numeric;
+  perform public.save_machine(t.id('wf'), jsonb_build_object('id', t.id('m_tc'), 'equipment_id', t.id('eq_tc'), 'code', 'TC-01', 'agency_id', t.id('ag_plant'),
+    'location_id', t.id('loc_ta'), 'with_operator', true));
+  s := public.plant_summary(t.id('wf'), jsonb_build_object('from', d, 'to', d));
+  perform t.ok('a hired machine with its own operator: crew hours still logged, its crew''s 400 AED drops off',
+    (s -> 'totals' ->> 'crew_mh')::numeric = 24 and (s -> 'totals' ->> 'cost')::numeric = v - 400);
+  perform t.ok('the plant screen shows the machine comes with its operator',
+    exists (select 1 from jsonb_array_elements(public.plant_board(t.id('wf'), d) -> 'all_machines') m where m ->> 'code' = 'TC-01' and (m ->> 'with_operator')::boolean));
+end $$;
+do $$ begin
+  perform public.save_machine(t.id('wf'), jsonb_build_object('id', t.id('m_mc'), 'equipment_id', t.id('eq_mc'), 'code', 'MC-02', 'location_id', t.id('loc_tb'), 'with_operator', true));
+  perform t.ok('our own machine never counts as coming with a supplier''s operator', not (select with_operator from public.machines where id = t.id('m_mc')));
+end $$;
+select t.logout();
+-- the same subcontractor and site totals for every role that sees costs (cross-role check)
+do $$ declare d date := (select d from b38); c jsonb; ref jsonb; ok boolean := true; who text; begin
+  foreach who in array array['mgr', 'pm', 'exe', 'qs'] loop
+    perform t.login(t.id(who));
+    c := public.cost_summary(t.id('wf'), jsonb_build_object('from', d, 'to', d));
+    c := jsonb_build_object('sub', c -> 'sub_cost', 'total', c -> 'total', 'site', c -> 'site_total');
+    if ref is null then ref := c; elsif c is distinct from ref then ok := false; raise notice '% sees %, not %', who, c, ref; end if;
+    perform t.logout();
+  end loop;
+  perform t.ok('subcontractor cost, labour cost and site total match for the construction manager, PM, executive and QS', ok and (ref ->> 'sub')::numeric > 0);
+end $$;

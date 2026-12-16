@@ -3,7 +3,7 @@
    Every read and write goes through a database function (see sql/001_setup.sql),
    so the rules live in one place and each screen needs one request. */
 'use strict';
-const APP_BUILD = '3.7';
+const APP_BUILD = '3.8';
 const CFG = window.WF_CONFIG || {};
 const sb = window.supabase.createClient(CFG.url, CFG.anonKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'wf-auth' }
@@ -2205,7 +2205,7 @@ function listItemForm(kind, item){
         const act = $('#liActive', box) ? $('#liActive', box).checked : true;
         if(isAg){
           const agId = await rpc('admin_save_agency', { p_site: state.siteId, p: { id: item ? item.id : null, name: $('#liName', box).value, kind: $('#liKind', box).value, active: act } });
-          if($('#liRates [data-rt]', box)) await saveRateRows($('#liRates', box), agId, $('#liFrom', box).value);
+          if($('#liRates [data-rt], #liRates [data-sr]', box)) await saveRateRows($('#liRates', box), agId, $('#liFrom', box).value);
         }
         else{
           const labels = Object.fromEntries(LANGS.map(([k]) => [k, $('#li_' + k, box).value.trim()]).filter(([, v]) => v));
@@ -2221,7 +2221,15 @@ function listItemForm(kind, item){
 async function fillAgRates(box, item){
   const el = $('#liRates', box); if(!el) return;
   let rates = []; try{ rates = await rpc('labour_rates', { p_site: state.siteId }); }catch(e){ el.innerHTML = '<p class="err">' + esc(errText(e)) + '</p>'; return; }
-  el.innerHTML = rateRowsHtml(adminData, rates, item ? item.id : '__new__');
+  const subRates = await loadSubRates(), id = item ? item.id : '__new__';
+  // build 3.8: a subcontractor gets unit rates per activity, everyone else hourly rates per trade
+  const draw = () => {
+    const kind = $('#liKind', box).value;
+    const A = Object.assign({}, adminData, { agencies: (adminData.agencies || []).filter((a) => a.id !== id).concat([{ id, kind, name: '' }]) });
+    el.innerHTML = kind === 'sub' && !item ? '<p class="hint">' + esc(t('sub_rates_after_save')) + '</p>' : rateRowsHtml(A, rates, id, subRates);
+  };
+  draw();
+  $('#liKind', box).addEventListener('change', draw);
 }
 function adminSites(el){
   const C = adminData.company || {};
