@@ -230,23 +230,18 @@ an ID that was switched off is brought back.
 
 ## Planned (not built yet)
 
-- **Build 3.8, subcontractor unit-rate costing** (waiting for the logic review and a go):
-  - Subcontractors are costed by quantity done × their unit rate (per m², m³, kg, m, nos), not by hours.
-    Unit rates by subcontractor and activity, with start dates, like the other rates.
-  - Their workers and hours still count for headcount, man-hours and productivity, but never for labour cost.
-  - Their delays are logged in hours lost (and shown as hours, not AED, unless a delay charge is agreed).
-  - Hourly rates stay for direct labour, manpower supply and plant crew; machines stay per hour.
-
-- **Site rules set by the company, nothing fixed by law** (waiting for a go): before a site is used, the admin goes
-  through a short setup and confirms every rule; reports can't be sent until it is done. Every cost and count follows
-  those settings:
-  - Weekly off days (any number, any days) and public holidays (a dated list).
-  - Normal hours a day, and how hours on a working day are split into normal and overtime.
-  - Overtime rate, plus separate rates for work on an off day and on a holiday (each can be "normal rate").
-  - Summer midday break: on or off, its dates and its times (now fixed at 15 Jun to 15 Sep, 12:30 to 15:00).
-  - First day of the week for weekly totals (now fixed to Monday), the currency (now AED), and the most overtime
-    a foreman can enter (now 12 h).
-  - The current defaults (Friday off, 8 h, overtime × 1.25) stay only as suggestions in the setup.
+- **Build 3.8, cost that matches how each group is paid** (waiting for a go):
+  - **Paid by the hour** (direct labour, manpower supply, our own operators and riggers): workers × hours × the
+    trade's rate, as now.
+  - **Subcontractors:** no hourly rates and no "missing rate" warning for their workers. Their cost is quantity
+    done × their unit rate (per m², m³, kg, m, nos) for that activity, with start dates. Their workers and hours
+    still count for headcount and productivity.
+  - **Plant:** machine hours × the machine rate, plus an optional overtime rate for hours past the site's normal
+    hours (empty = same rate).
+  - **Hired plant that comes with its own operator:** a tick on the machine; its operator and crew are logged for
+    hours but cost nothing beyond the machine rate.
+- **Parked for later:** a full site-rules setup (holiday list, off-day and holiday rates, midday-break dates, week
+  start, currency).
 
 ## Status
 
