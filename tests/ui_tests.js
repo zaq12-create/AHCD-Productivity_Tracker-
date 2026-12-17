@@ -295,7 +295,12 @@ async function newPage(){
     await shot(page, '09-calculator'); await fits(page, 'calculator');
     await page.click('#cUse');
     ok('the calculator puts the answer in the quantity box', await page.$eval('#eWork [data-k=quantity]', (i) => i.value) === '140');
-    await page.fill('#eWork [data-k=workers]', '22'); await page.fill('#eWork [data-k=hours]', '8');   // 4.0: 22 x 8 + idle 4 x 2 = 184 = 23 x 8, every hour booked
+    // 4.4: with two trades in the crew the line asks how many of each did it; its workers are their sum
+    const wt0 = await page.evaluate(() => state.data.trades[0].id), wt3 = await page.evaluate(() => state.data.trades[3].id);
+    ok('4.4: a two-trade crew\'s work line asks how many of each trade did it, and works out the workers', (await page.$$('#eWork [data-wt]')).length === 2 && await page.$eval('#eWork [data-k=workers]', (i) => i.readOnly));
+    await page.fill('#eWork [data-wt="' + wt0 + '"]', '19'); await page.fill('#eWork [data-wt="' + wt3 + '"]', '3'); await page.fill('#eWork [data-k=hours]', '8');   // 22 x 8 + idle 4 x 2 = 184 = 23 x 8, every hour booked
+    ok('4.4: the line\'s workers are the sum of the trades (19 + 3 = 22)', await page.$eval('#eWork [data-k=workers]', (i) => i.value) === '22');
+    await shot(page, '57-work-line-trades');
     ok('the bar adds up workers', (await text(page, '#eSum')).includes('23'), await text(page, '#eSum'));
     ok('a foreman sees no norm figures on the form', !(await text(page, '#eWork')).includes('Norm pending'));
     // idle time with picture tiles
@@ -347,7 +352,7 @@ async function newPage(){
     await page.click('nav:visible [data-v=new]'); await page.waitForSelector('#eCopy');
     await page.click('#eCopy'); await page.waitForFunction(() => document.querySelector('#eFloorSel').value === 'L14');
     ok('Copy yesterday fills floor, labour, crane, and leaves quantities empty', await page.$eval('#eWork [data-k=quantity]', (i) => i.value) === '' && (await text(page, '#eSum')).includes('23') && !!(await page.$('.eq-line')));
-    await page.fill('#eWork [data-k=quantity]', '150'); await page.fill('#eWork [data-k=workers]', '23');   // 4.0: all 184 man-hours on the work
+    await page.fill('#eWork [data-k=quantity]', '150'); await page.fill('#eWork [data-wt="' + wt0 + '"]', '20'); await page.fill('#eWork [data-wt="' + wt3 + '"]', '3');   // 4.0: all 184 man-hours on the work
     await sign(page, '#ePad'); await page.click('#eSubmit');
     await page.waitForFunction(() => document.querySelector('.modal') && document.querySelector('.modal').textContent.length > 10);
     let sawDup = false;

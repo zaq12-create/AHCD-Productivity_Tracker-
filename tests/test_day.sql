@@ -287,3 +287,41 @@ update public.agencies set ot_factor = 1, offday_factor = 1 where id = t.id('ag_
 select t.ok('day: sweep: the contractor''s own factor 1 pays 8 + 2 h as 10 h', private.pay_h(t.id('d_r7'), t.id('tr_carpenter')) = 10);
 update public.agencies set ot_factor = null, offday_factor = null where id = t.id('ag_asloob');
 select t.ok('day: sweep: without its own factor the site''s applies again', private.pay_h(t.id('d_r7'), t.id('tr_carpenter')) in (10.5, 15));
+
+-- 4.4: which trades did each work line. 3 carpenters and 2 helpers, 8 h. Shuttering: 3 carpenters + 1 helper;
+-- rebar: 1 helper. Each line is costed at its own trades' rates, not the crew average.
+select t.login(t.id('td_fa'));
+do $$ declare v uuid; begin
+  v := (public.save_report(t.rep(gen_random_uuid(), t.id('td_ta'), 'L13', t.id('ag_asloob'), 8, 0,
+    jsonb_build_array(jsonb_build_object('trade_id', t.id('tr_carpenter'), 'workers', 3), jsonb_build_object('trade_id', t.id('tr_helper'), 'workers', 2)),
+    jsonb_build_array(jsonb_build_object('activity_id', t.id('ac_shuttering'), 'quantity', 20, 'workers', 4,
+                        'trades', jsonb_build_array(jsonb_build_object('trade_id', t.id('tr_carpenter'), 'workers', 3), jsonb_build_object('trade_id', t.id('tr_helper'), 'workers', 1))),
+                      jsonb_build_object('activity_id', t.id('ac_rebar'), 'quantity', 100, 'workers', 1,
+                        'trades', jsonb_build_array(jsonb_build_object('trade_id', t.id('tr_helper'), 'workers', 1)))),
+    '[]'::jsonb)) ->> 'id')::uuid;
+  insert into t.ids values ('d_r8', v);
+  perform t.ok('day: work trades: the line keeps who did it', (select jsonb_array_length(trades) from public.report_work where report_id = v and activity_id = t.id('ac_shuttering')) = 2);
+  perform t.ok('day: work trades: the report shows it', jsonb_array_length(public.get_report(v) -> 'work' -> 0 -> 'trades') = 2);
+end $$;
+select t.fails('day: work trades: the trades must add up to the line''s workers', $q$ select public.save_report(t.rep(gen_random_uuid(), t.id('td_ta'), 'L14', t.id('ag_asloob'), 8, 0,
+    jsonb_build_array(jsonb_build_object('trade_id', t.id('tr_carpenter'), 'workers', 3), jsonb_build_object('trade_id', t.id('tr_helper'), 'workers', 2)),
+    jsonb_build_array(jsonb_build_object('activity_id', t.id('ac_shuttering'), 'quantity', 20, 'workers', 5,
+                        'trades', jsonb_build_array(jsonb_build_object('trade_id', t.id('tr_carpenter'), 'workers', 3), jsonb_build_object('trade_id', t.id('tr_helper'), 'workers', 1)))),
+    '[]'::jsonb)) $q$, 'WORK_TRADES');
+select t.fails('day: work trades: a trade cannot be on activities for more man-hours than it worked', $q$ select public.save_report(t.rep(gen_random_uuid(), t.id('td_ta'), 'L14', t.id('ag_asloob'), 8, 0,
+    jsonb_build_array(jsonb_build_object('trade_id', t.id('tr_carpenter'), 'workers', 3), jsonb_build_object('trade_id', t.id('tr_helper'), 'workers', 2)),
+    jsonb_build_array(jsonb_build_object('activity_id', t.id('ac_shuttering'), 'quantity', 20, 'workers', 2,
+                        'trades', jsonb_build_array(jsonb_build_object('trade_id', t.id('tr_helper'), 'workers', 2))),
+                      jsonb_build_object('activity_id', t.id('ac_rebar'), 'quantity', 100, 'workers', 1, 'hours', 4,
+                        'trades', jsonb_build_array(jsonb_build_object('trade_id', t.id('tr_helper'), 'workers', 1)))),
+    '[]'::jsonb)) $q$, 'WORK_TRADES_HOURS');
+select t.logout();
+do $$ declare cm numeric; hm numeric; s numeric; b numeric; tot numeric; begin
+  cm := private.trade_mh_cost(t.id('d_r8'), t.id('tr_carpenter')); hm := private.trade_mh_cost(t.id('d_r8'), t.id('tr_helper'));
+  select wc.cost into s from private.work_costs(array[t.id('d_r8')]) wc join public.report_work w on w.id = wc.work_id where w.activity_id = t.id('ac_shuttering');
+  select wc.cost into b from private.work_costs(array[t.id('d_r8')]) wc join public.report_work w on w.id = wc.work_id where w.activity_id = t.id('ac_rebar');
+  select cost into tot from private.report_costs(array[t.id('d_r8')]);
+  perform t.ok('day: work trades: rebar by 1 helper costs 8 h at the helper''s rate (64 on a normal day), not the crew average', round(b, 2) = round(8 * hm, 2) and hm < cm);
+  perform t.ok('day: work trades: shuttering costs 3 carpenters + 1 helper at their own rates', round(s, 2) = round(8 * (3 * cm + hm), 2));
+  perform t.ok('day: work trades: the two lines add up to the report''s cost', round(s + b, 2) = round(tot, 2));
+end $$;

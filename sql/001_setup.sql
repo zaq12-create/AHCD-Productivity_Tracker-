@@ -195,6 +195,8 @@ create table if not exists public.report_work (
   line_no integer not null default 0
 );
 create index if not exists report_work_report on public.report_work (report_id);
+-- build 4.4: how many of each trade worked on the line, [{trade_id, workers}]; empty for a one-trade crew and older lines
+alter table public.report_work add column if not exists trades jsonb default '[]';
 
 create table if not exists public.report_photos (
   id uuid primary key default gen_random_uuid(),
@@ -1137,6 +1139,27 @@ begin
                   + coalesce((select sum((y ->> 'workers')::integer * (y ->> 'hours')::numeric) from jsonb_array_elements(v_late) y where y ->> 'trade_id' = z.tid), 0) + 0.01) then
     raise exception 'IDLE_TRADE' using hint = 'Idle time for a trade comes to more man-hours than that trade worked.';
   end if;
+  -- build 4.4: a work line may say how many of each trade worked on it: trades of the crew (not plant), adding up to the
+  -- line's workers, no more than the trade has; and no trade booked (work plus idle) for more man-hours than it worked
+  if exists (select 1 from jsonb_array_elements(coalesce(p -> 'work', '[]')) w
+       where jsonb_array_length(coalesce(w -> 'trades', '[]')) > 0
+         and ((select coalesce(sum((y ->> 'workers')::integer), 0) from jsonb_array_elements(w -> 'trades') y) <> (w ->> 'workers')::integer
+              or exists (select 1 from jsonb_array_elements(w -> 'trades') y
+                   left join public.trades t on t.id = nullif(y ->> 'trade_id', '')::uuid
+                   left join lateral (select sum((l ->> 'workers')::integer) n from jsonb_array_elements(coalesce(p -> 'labour', '[]')) l
+                                      where nullif(l ->> 'trade_id', '')::uuid = t.id and coalesce((l ->> 'workers')::integer, 0) > 0) lw on true
+                   where t.id is null or t.plant or lw.n is null or coalesce((y ->> 'workers')::integer, 0) < 1 or (y ->> 'workers')::integer > lw.n))) then
+    raise exception 'WORK_TRADES' using hint = 'Each activity: how many of each trade of the crew worked on it, adding up to its workers.';
+  end if;
+  if exists (select 1 from (
+         select y ->> 'trade_id' tid, sum((y ->> 'workers')::integer * coalesce(nullif(w ->> 'hours', '')::numeric, v_hours)) mh
+         from jsonb_array_elements(coalesce(p -> 'work', '[]')) w cross join lateral jsonb_array_elements(coalesce(w -> 'trades', '[]')) y group by 1) z
+       where z.mh + coalesce((select sum((x ->> 'workers')::integer * (x ->> 'hours')::numeric) from jsonb_array_elements(v_idle) x where x ->> 'trade_id' = z.tid), 0)
+             > (select coalesce(sum((l ->> 'workers')::integer), 0) from jsonb_array_elements(coalesce(p -> 'labour', '[]')) l
+                where l ->> 'trade_id' = z.tid and coalesce((l ->> 'workers')::integer, 0) > 0) * v_hours
+               + coalesce((select sum((y ->> 'workers')::integer * (y ->> 'hours')::numeric) from jsonb_array_elements(v_late) y where y ->> 'trade_id' = z.tid), 0) + 0.01) then
+    raise exception 'WORK_TRADES_HOURS' using hint = 'One trade has more man-hours on activities and idle time than it worked.';
+  end if;
   if exists (select 1 from jsonb_array_elements(v_idle) x join public.idle_reasons i on i.id = nullif(x ->> 'reason_id', '')::uuid
              where i.key = 'other' and length(trim(coalesce(x ->> 'note', ''))) < 3) then
     raise exception 'IDLE_OTHER_NEEDED' using hint = 'You picked Other: type the reason.';
@@ -1248,8 +1271,10 @@ begin
     select v_id, (x ->> 'trade_id')::uuid, (x ->> 'workers')::integer, (x ->> 'hours')::numeric from jsonb_array_elements(v_late) x;
   update public.reports set paid_mh = null where id = v_id;
 
-  insert into public.report_work (report_id, activity_id, quantity, workers, line_no, hours)
-  select v_id, a.id, (x.v ->> 'quantity')::numeric, (x.v ->> 'workers')::integer, x.n, nullif(x.v ->> 'hours', '')::numeric
+  insert into public.report_work (report_id, activity_id, quantity, workers, line_no, hours, trades)
+  select v_id, a.id, (x.v ->> 'quantity')::numeric, (x.v ->> 'workers')::integer, x.n, nullif(x.v ->> 'hours', '')::numeric,
+         (select coalesce(jsonb_agg(jsonb_build_object('trade_id', (y ->> 'trade_id')::uuid, 'workers', (y ->> 'workers')::integer)), '[]')
+          from jsonb_array_elements(coalesce(x.v -> 'trades', '[]')) y where coalesce((y ->> 'workers')::integer, 0) > 0)
   from jsonb_array_elements(coalesce(p -> 'work', '[]')) with ordinality x(v, n)
   join public.activities a on a.id = (x.v ->> 'activity_id')::uuid and (a.site_id is null or a.site_id = v_loc.site_id);
   if (select count(*) from public.report_work where report_id = v_id) <> jsonb_array_length(coalesce(p -> 'work', '[]')) then
@@ -1436,6 +1461,8 @@ begin
              from public.report_late x join public.trades t on t.id = x.trade_id where x.report_id = v_r.id),
     'work', (select coalesce(jsonb_agg(jsonb_build_object('activity_id', a.id, 'key', a.key, 'labels', a.labels, 'unit', a.unit,
                 'quantity', wl.quantity, 'workers', wl.workers, 'hours', wl.hours, 'own_hours', rw.hours, 'rate', wl.rate, 'target', round(wl.target, 2),
+                'trades', (select coalesce(jsonb_agg(jsonb_build_object('trade_id', t.id, 'key', t.key, 'labels', t.labels, 'workers', (y ->> 'workers')::integer) order by t.sort_order), '[]')
+                           from jsonb_array_elements(rw.trades) y join public.trades t on t.id = (y ->> 'trade_id')::uuid),
                 'eff', case when wl.target > 0 then round(wl.quantity / wl.target, 4) end) order by rw.line_no), '[]')
              from private.work_lines(array[v_r.id]) wl join public.report_work rw on rw.id = wl.work_id join public.activities a on a.id = wl.activity_id),
     'eff', (select case when sum(spent) > 0 then round(sum(earned) / sum(spent), 4) end from private.work_lines(array[v_r.id])),
@@ -3698,6 +3725,28 @@ language sql stable security definer set search_path = '' as $$
 $$;
 revoke execute on function private.idle_costs(uuid[]) from public, anon, authenticated;
 
+-- build 4.4: the labour cost of each work line (not subcontractors). A line that says which trades did it costs
+-- their workers x hours x that trade's man-hour cost; the other lines share what is left of the report's cost
+-- (after idle time and those lines) by man-hours.
+create or replace function private.work_costs(p_ids uuid[])
+returns table (work_id uuid, cost numeric)
+language sql stable security definer set search_path = '' as $$
+  with c as (select * from private.report_costs(p_ids)),
+  ic as (select * from private.idle_costs(p_ids)),
+  w as (select w.id, w.report_id, w.workers * coalesce(w.hours, r.normal_hours + r.ot_hours) mh,
+               (select case when count(*) > 0 and bool_and(k.v is not null) then sum(k.v) end
+                from jsonb_array_elements(w.trades) y
+                cross join lateral (select (y ->> 'workers')::integer * coalesce(w.hours, r.normal_hours + r.ot_hours) * private.trade_mh_cost(r.id, (y ->> 'trade_id')::uuid) v) k) own
+        from public.report_work w join public.reports r on r.id = w.report_id left join public.agencies g on g.id = r.agency_id
+        where w.report_id = any (p_ids) and g.kind is distinct from 'sub'),
+  pool as (select c.report_id, (c.cost - coalesce(ic.cost, 0) - coalesce(sum(w.own), 0))
+                    / nullif(c.manhours - coalesce(ic.manhours, 0) - coalesce(sum(w.mh) filter (where w.own is not null), 0), 0) rate
+           from c left join ic on ic.report_id = c.report_id left join w on w.report_id = c.report_id
+           group by c.report_id, c.cost, c.manhours, ic.cost, ic.manhours)
+  select w.id, coalesce(w.own, w.mh * pool.rate) from w join pool on pool.report_id = w.report_id
+$$;
+revoke execute on function private.work_costs(uuid[]) from public, anon, authenticated;
+
 -- Labour cost and cost per unit of work, same filters as the dashboard (from, to, locations).
 create or replace function public.cost_summary(p_site uuid, f jsonb)
 returns jsonb language plpgsql stable security definer set search_path = '' as $$
@@ -3719,10 +3768,9 @@ begin
     -- build 3.8: a subcontractor's work line costs its quantity x unit rate; everyone else shares the report's cost by man-hours
     lines as (select w.activity_id, w.quantity,
                      case when g.kind = 'sub' then w.quantity * private.sub_rate_on(r.site_id, r.agency_id, w.activity_id, r.report_date)
-                          else w.workers * coalesce(w.hours, r.normal_hours + r.ot_hours)
-                               * ((c.cost - coalesce(ic.cost, 0)) / nullif(c.manhours - coalesce(ic.manhours, 0), 0)) end cost
+                          else wc.cost end cost
               from public.report_work w join public.reports r on r.id = w.report_id left join public.agencies g on g.id = r.agency_id
-              join c on c.report_id = r.id left join private.idle_costs(v_ids) ic on ic.report_id = r.id where w.report_id = any (v_ids)),
+              join c on c.report_id = r.id left join private.work_costs(v_ids) wc on wc.work_id = w.id where w.report_id = any (v_ids)),
     hc as (select c.* from c join public.reports r on r.id = c.report_id left join public.agencies g on g.id = r.agency_id where g.kind is distinct from 'sub'),
     -- build 3.9: plant crew on crew reports, charged as plant cost to the report's activities by man-hours
     pc as (select * from private.report_plant_crew(v_ids)),

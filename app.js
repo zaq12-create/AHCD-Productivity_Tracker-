@@ -3,7 +3,7 @@
    Every read and write goes through a database function (see sql/001_setup.sql),
    so the rules live in one place and each screen needs one request. */
 'use strict';
-const APP_BUILD = '4.3';
+const APP_BUILD = '4.4';
 const CFG = window.WF_CONFIG || {};
 const sb = window.supabase.createClient(CFG.url, CFG.anonKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'wf-auth' }
@@ -1449,8 +1449,19 @@ async function drawWeather(){
   $('#eWx').innerHTML = e.weather ? wxHtml(e.weather) +
     (['high', 'extreme'].includes(heatLevel(e.weather)) ? '<div class="banner heat">🥵 ' + esc(t('heat_advice_' + heatLevel(e.weather))) + '</div>' : '') : '';
 }
+/* build 4.4: with two or more trades in the crew, each work line says how many of each trade worked on it
+   (w.trades = { trade_id: workers }); the line's workers are their sum, and each is costed at its own trade's rate. */
+const multiTrade = (e) => crewTradeList(e).length > 1;
+function lineTradesSum(w){ return Object.values(w.trades || {}).reduce((a, b) => a + (+b || 0), 0); }
+function lineTradesHtml(e, w){
+  const tr = (id) => (state.data.trades || []).find((y) => y.id === id) || {};
+  return '<div class="wtrades"><label class="f">' + esc(t('work_who')) + ' *</label><div class="row" style="gap:6px">' +
+    crewTradeList(e).map(([id, n]) => '<label class="wt"><span>' + esc(L(tr(id).labels, tr(id).key)) + ' <small class="mute">/' + n + '</small></span>' +
+      '<input type="number" inputmode="numeric" min="0" max="' + n + '" data-wt="' + id + '" value="' + esc((w.trades || {})[id] || '') + '" placeholder="0"></label>').join('') + '</div></div>';
+}
 function drawWork(){
-  const e = entry, c = calcEntry(e);
+  const e = entry, c = calcEntry(e), multi = multiTrade(e);
+  $('#eWork').dataset.sig = crewTradeList(e).map((x) => x[0]).join(',');
   $('#eWork').innerHTML = e.work.map((w, i) => {
     const a = actById(w.activity_id), ln = c.lines[i];
     return '<div class="work" data-i="' + i + '"><div class="row">' +
@@ -1458,8 +1469,9 @@ function drawWork(){
         state.data.activities.map((x) => '<option value="' + x.id + '"' + (x.id === w.activity_id ? ' selected' : '') + '>' + pic('activity', x.key) + ' ' + esc(L(x.labels, x.key)) + ' (' + esc(x.unit) + ')</option>').join('') + '</select></div>' +
       '<div style="flex:1 1 120px"><label class="f">' + esc(t('quantity')) + (a ? ' (' + esc(a.unit) + ')' : '') + '</label><div class="qty"><input type="number" inputmode="decimal" min="0" step="any" data-k="quantity" value="' + esc(w.quantity ?? '') + '">' +
         '<button type="button" class="btn s calc" data-calc aria-label="' + esc(t('calculator')) + '" title="' + esc(t('calculator')) + '">🧮</button></div></div>' +
-      '<div style="flex:1 1 80px"><label class="f">' + esc(t('workers_on_it')) + '</label><input type="number" inputmode="numeric" min="0" data-k="workers" value="' + esc(w.workers ?? '') + '"></div>' +
+      '<div style="flex:1 1 80px"><label class="f">' + esc(t('workers_on_it')) + '</label><input type="number" inputmode="numeric" min="0" data-k="workers" value="' + esc(multi && lineTradesSum(w) ? lineTradesSum(w) : (w.workers ?? '')) + '"' + (multi ? ' readonly tabindex="-1" class="ro"' : '') + '></div>' +
       '<div style="flex:1 1 80px"><label class="f">' + esc(t('hours_on_it')) + '</label><input type="number" inputmode="decimal" min="0" step="0.5" data-k="hours" placeholder="' + esc(num(c.hrs, 1)) + '" value="' + esc(w.hours ?? '') + '"></div></div>' +
+      (multi ? lineTradesHtml(e, w) : '') +
       '<div class="tgt-line" data-tgt="' + esc(w.activity_id || '') + '"></div>' +
       '<div class="wfoot"><span class="mute" data-live>' + workLine(ln) + '</span>' + linePhotoBtn(a ? 'w:' + a.id : '') + '<button type="button" class="x" data-del>' + esc(t('remove')) + '</button></div></div>';
   }).join('');
@@ -1555,6 +1567,8 @@ function drawPhotos(){
 }
 function updateSum(){
   refreshLateTrades(); refreshIdleTrades();
+  { const ew = $('#eWork'); if(ew && entry && ew.dataset.sig !== crewTradeList(entry).map((x) => x[0]).join(',') && !ew.contains(document.activeElement)){
+      if(multiTrade(entry)) entry.work.forEach((w) => { if(lineTradesSum(w)) w.workers = lineTradesSum(w); }); drawWork(); } }
   { const tab = entry && $('#eGroup [data-gk="' + dKey(entry) + '"] .num'); if(tab) tab.textContent = '(' + menOf(entry) + ')'; }
   const c = calcEntry(entry);
   $('#eSum').innerHTML = '<b class="num">' + num(c.workers) + '</b> ' + esc(t('workers')) + ' · <b class="num">' + num(c.mh, 1) + '</b> ' + esc(t('manhrs')) + '<br>' +
@@ -1623,6 +1637,9 @@ function bindEntry(){
   $('#eAddWork').addEventListener('click', () => { e.work.push({ activity_id: '', quantity: '', workers: '', hours: '' }); saveDraft(); drawWork(); updateSum(); const sel = $$('#eWork select'); if(sel.length) sel[sel.length - 1].focus(); });
   $('#eWork').addEventListener('input', (ev) => {
     if(ev.target.matches('input[type=file]')) return;
+    if(ev.target.dataset.wt){ const box = ev.target.closest('[data-i]'), w = e.work[+box.dataset.i];
+      w.trades = Object.assign({}, w.trades, { [ev.target.dataset.wt]: Math.max(0, parseInt(ev.target.value, 10) || 0) });
+      w.workers = lineTradesSum(w) || ''; const wi = $('[data-k=workers]', box); if(wi) wi.value = w.workers; changed(); return; }
     const box = ev.target.closest('[data-i]'), k = ev.target.dataset.k; if(!box || !k) return;
     e.work[+box.dataset.i][k] = ev.target.value;
     if(k === 'activity_id') drawWork();
@@ -1682,7 +1699,7 @@ async function copyYesterday(){
     entry = Object.assign(blankEntry(), keep, { location_id: p.location_id, floor: p.floor, agency_id: p.agency_id || '', shift: p.shift,
       normal_hours: p.normal_hours, ot_hours: p.ot_hours, site_id: state.siteId,
       labour: Object.fromEntries(r.labour.map((l) => [l.trade_id, l.workers])),
-      work: r.work.map((w) => ({ activity_id: w.activity_id, quantity: '', workers: w.workers, hours: w.own_hours ?? '' })),
+      work: r.work.map((w) => ({ activity_id: w.activity_id, quantity: '', workers: w.workers, hours: w.own_hours ?? '', trades: Object.fromEntries((w.trades || []).map((y) => [y.trade_id, y.workers])) })),
       equipment: (r.equipment || []).map((q) => ({ equipment_id: q.equipment_id, units: q.units, hours_used: q.hours_used, hours_idle: '' })) });
     if(keep.group) entry.agency_id = p.agency_id && !groupMembers(entry).some((x) => x !== entry && x.agency_id === p.agency_id) ? p.agency_id : '';
     saveDraft(); renderEntry(); toast(t('copied_from', { d: fmtDate(p.report_date) }));
@@ -1694,8 +1711,19 @@ function entryProblems(e){
   if(!e.report_date) return t('v_date');
   if(c.hrs <= 0) return t('v_hours');
   if(c.workers < 1) return t('e_NO_WORKERS');
-  if(e.work.some((w) => !w.activity_id || !(+w.quantity > 0) || !(+w.workers > 0))) return t('e_WORK_LINE_INCOMPLETE');
+  if(e.work.some((w) => !w.activity_id || !(+w.quantity > 0) || (!multiTrade(e) && !(+w.workers > 0)))) return t('e_WORK_LINE_INCOMPLETE');
   if(e.work.some((w) => w.hours !== '' && w.hours != null && (+w.hours < 0.5 || +w.hours > c.maxH))) return t('e_WORK_HOURS');
+  if(multiTrade(e)){
+    const crew = Object.fromEntries(crewTradeList(e));
+    if(e.work.some((w) => !lineTradesSum(w) || lineTradesSum(w) !== +w.workers || Object.entries(w.trades || {}).some(([id, n]) => +n > 0 && !(+n <= +crew[id])))) return t('e_WORK_TRADES');
+    const one = Object.keys(crew).length === 1 ? Object.keys(crew)[0] : null, ls = lateLines(e);
+    for(const id of Object.keys(crew)){
+      const mh = e.work.reduce((a, w) => a + (+(w.trades || {})[id] || 0) * (+w.hours > 0 ? +w.hours : c.hrs), 0)
+        + e.idle.reduce((a, x) => a + ((x.trade_id || one) === id ? (+x.workers || 0) * (+x.hours || 0) : 0), 0);
+      const has = +crew[id] * c.hrs + ls.filter((x) => x.trade_id === id).reduce((a, x) => a + (x.dir === 'less' ? -1 : 1) * x.workers * x.hours, 0);
+      if(mh > has + 0.01) return t('e_WORK_TRADES_HOURS');
+    }
+  }
   { const crew = Object.fromEntries(crewTradeList(e)), per = {};
     for(const x of (e.late || []).filter(lateUsed)){
       const h = (x.dir === 'less' ? -1 : 1) * +x.hours;
@@ -1724,7 +1752,9 @@ function entryPayload(e){
     late: lateLines(e).map((x) => ({ trade_id: x.trade_id, workers: +x.workers, hours: (x.dir === 'less' ? -1 : 1) * +x.hours })),
     remarks: e.remarks || '', attachments: (e.photos || []).length, signature: e.signature || '',
     labour: Object.entries(e.labour).filter(([, v]) => +v > 0).map(([trade_id, workers]) => ({ trade_id, workers: +workers })),
-    work: e.work.map((w) => ({ activity_id: w.activity_id, quantity: +w.quantity, workers: +w.workers, hours: +w.hours > 0 ? +w.hours : null })),
+    work: e.work.map((w) => { const crew = Object.fromEntries(crewTradeList(e)), multi = Object.keys(crew).length > 1;
+      return { activity_id: w.activity_id, quantity: +w.quantity, workers: +w.workers, hours: +w.hours > 0 ? +w.hours : null,
+        trades: multi ? Object.entries(w.trades || {}).filter(([id, n]) => +n > 0 && crew[id]).map(([trade_id, n]) => ({ trade_id, workers: +n })) : [] }; }),
     idle: e.idle.map((x) => { const crew = crewTradeList(e); return { reason_id: x.reason_id || null, trade_id: x.trade_id || (crew.length === 1 ? crew[0][0] : null), workers: +x.workers, hours: +x.hours, note: (x.note || '').trim() }; }),
     equipment: e.equipment.map((x) => ({ equipment_id: x.equipment_id, units: +x.units || 1, hours_used: +x.hours_used || 0, hours_idle: +x.hours_idle || 0 })) };
   // build 3.7: the plant team counts plant trades and machines on this site
@@ -1947,7 +1977,7 @@ async function openReport(id){
         ((d.late || []).length ? '<small>' + esc(num(r.workers) + ' × ' + num(hrs, 1) + ' ' + t('late_plus_extra', { n: (() => { const m = d.late.reduce((a, x) => a + x.workers * x.hours, 0); return (m < 0 ? '−' : '+') + num(Math.abs(m), 1); })() })) + '</small>' : '') + '</div></div>' +
     '<div class="card"><h2>' + esc(t('step_labour')) + '</h2><table><tbody>' + d.labour.map((l) => '<tr><td>' + picSpan('trade', l.key) + esc(L(l.labels, l.key)) + '</td><td class="n num">' + num(l.workers) + '</td></tr>').join('') + '</tbody></table></div>' +
     '<div class="card"><h2>' + esc(t('step_work')) + '</h2>' + (d.work.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('quantity')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('hours')) + '</th>' + (seesNorms() ? '<th class="n">' + esc(t('target')) + '</th>' : '') + '<th>' + esc(t('eff_short')) + '</th></tr></thead><tbody>' +
-      d.work.map((w) => '<tr><td>' + picSpan('activity', w.key) + esc(L(w.labels, w.key)) + '</td><td class="n num">' + num(w.quantity, 2) + ' ' + esc(w.unit) + '</td><td class="n num">' + num(w.workers) + '</td><td class="n num">' + num(w.hours, 1) + '</td>' + (seesNorms() ? '<td class="n num">' + (w.target == null ? '–' : num(w.target, 1)) + '</td>' : '') + '<td>' + effBadge(w.eff, w.rate == null) + '</td></tr>').join('') +
+      d.work.map((w) => '<tr><td>' + picSpan('activity', w.key) + esc(L(w.labels, w.key)) + ((w.trades || []).length ? '<br><small class="mute">' + w.trades.map((y) => esc(num(y.workers) + ' ' + L(y.labels, y.key))).join(' · ') + '</small>' : '') + '</td><td class="n num">' + num(w.quantity, 2) + ' ' + esc(w.unit) + '</td><td class="n num">' + num(w.workers) + '</td><td class="n num">' + num(w.hours, 1) + '</td>' + (seesNorms() ? '<td class="n num">' + (w.target == null ? '–' : num(w.target, 1)) + '</td>' : '') + '<td>' + effBadge(w.eff, w.rate == null) + '</td></tr>').join('') +
       '</tbody></table></div>' : '<p class="mute">' + esc(t('no_work_yet')) + '</p>') + '</div>' +
     '<div class="card"><h2>⏸️ ' + esc(t('step_idle_b3')) + '</h2>' + ((d.idle || []).length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('idle_cause')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('hours')) + '</th><th class="n">' + esc(t('lost_mh_short')) + '</th></tr></thead><tbody>' +
         d.idle.map((x) => '<tr><td>' + picSpan('idle', x.key) + esc(x.key ? L(x.labels, x.key) : t('idle_no_reason')) + (x.trade_key ? '<br><b>' + esc(L(x.trade_labels, x.trade_key)) + '</b>' : '') + (x.note ? '<br><span class="mute">' + esc(x.note) + '</span>' : '') + '</td><td class="n num">' + num(x.workers) + '</td><td class="n num">' + num(x.hours, 1) + '</td><td class="n num"><b>' + num(x.lost, 1) + '</b></td></tr>').join('') +
@@ -2005,7 +2035,7 @@ async function openReport(id){
         idle: (d.idle || []).map((x) => ({ reason_id: x.reason_id || '', trade_id: x.trade_id || '', workers: x.workers, hours: x.hours, note: x.note || '' })),
         equipment: (d.equipment || []).map((x) => ({ equipment_id: x.equipment_id, units: x.units, hours_used: x.hours_used, hours_idle: x.hours_idle })),
         has_files: d.photos.length > 0, remarks: r.remarks, labour: Object.fromEntries(d.labour.map((l) => [l.trade_id, l.workers])),
-        work: d.work.map((w) => ({ activity_id: w.activity_id, quantity: w.quantity, workers: w.workers, hours: w.own_hours ?? '' })), photos: [], mode: 'edit',
+        work: d.work.map((w) => ({ activity_id: w.activity_id, quantity: w.quantity, workers: w.workers, hours: w.own_hours ?? '', trades: Object.fromEntries((w.trades || []).map((y) => [y.trade_id, y.workers])) })), photos: [], mode: 'edit',
         return_comment: r.status === 'returned' && ret ? ret.name + ': ' + ret.comment : '' };
       saveDraft(); m.close(); go('new'); return;
     }
