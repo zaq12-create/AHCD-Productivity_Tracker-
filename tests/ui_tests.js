@@ -34,6 +34,7 @@ const MIME = { '.html': 'text/html', '.js': 'application/javascript', '.json': '
   await add('x400', 'Exec Omar', 'executive', []);
   await add('f500', 'Foreman Tower B', 'super_foreman', ['TB']);
   await add('q600', 'QS Huda', 'quantity_surveyor', []);
+  await add('p900', 'PM Faisal', 'project_manager', []);
   const k700 = await add('k700', 'Plant Mgr Karim', 'plant_manager', []);
   const s800 = await add('s800', 'Plant Sup Sami', 'plant_supervisor', []);
   await A('update public.site_members set reports_to = $1 where user_id = $2', [k700, s800]);
@@ -747,6 +748,21 @@ async function newPage(){
     await shot(page, '26-phone-menu-back');
     await page.waitForTimeout(600);
     await ctx.close();
+    // ------------------------------------------- build 4.0: screen audit, the PM and executive at three widths
+    for(const [w, h, tag] of [[1366, 860, 'desktop'], [820, 1100, 'tablet'], [390, 844, 'phone']]){
+      ({ page, ctx } = await newPage());
+      await page.setViewportSize({ width: w, height: h });
+      await signIn(page, 'p900'); await page.waitForSelector('nav:visible [data-v=home]'); await page.waitForTimeout(900);
+      await shot(page, '50-pm-home-' + tag); if(tag === 'phone') await fits(page, 'PM home');
+      ok('4.0: PM home (' + tag + ') uses the whole width', await page.evaluate(() => { const v = document.querySelector('#view').getBoundingClientRect(), cs = [...document.querySelectorAll('#view > *')].filter((e) => e.offsetHeight > 0);
+        const right = Math.max(...cs.map((e) => e.getBoundingClientRect().right)); return v.right - right < 40; }));
+      await page.click('nav:visible [data-v=dash]'); await page.waitForSelector('.kpi.hero b'); await page.waitForTimeout(700);
+      await shot(page, '51-pm-dashboard-' + tag);
+      if(await page.$('#fMode [data-m=exec]')){ await page.click('#fMode [data-m=exec]'); await page.waitForTimeout(1200); await shot(page, '52-pm-exec-' + tag); }
+      if(await page.$('nav:visible [data-v=qs]')){ await page.click('nav:visible [data-v=qs]'); await page.waitForSelector('#qsTabs'); await page.waitForTimeout(900); await shot(page, '53-pm-qs-' + tag);
+        if(tag === 'desktop') ok('4.0: the PM reads the QS screen without a sign button', !(await page.$('#qsSign')) && (await text(page, '#view')).includes('approve or return')); }
+      await ctx.close();
+    }
   }catch(e){ fail++; console.log('FAIL the run stopped: ' + e.message.split('\n').slice(0, 3).join(' ')); try{ const ps = browser.contexts().flatMap((c) => c.pages()); if(ps.length && shots) await ps[ps.length - 1].screenshot({ path: path.join(shots, 'zz-failed.png'), fullPage: true }); }catch(x){} }
   ok('no script errors in the browser', errors.length === 0, errors.slice(0, 3).join(' | '));
   await browser.close(); await bridge.pool.end();

@@ -543,6 +543,7 @@ alter table public.reports add column if not exists self_approved boolean not nu
 -- build 4.0: part of the crew stayed longer (e.g. 4 of 10 carpenters did 4 more hours). Those hours are overtime.
 alter table public.reports add column if not exists late_workers integer not null default 0 check (late_workers >= 0);
 alter table public.reports add column if not exists late_hours numeric(4,1) not null default 0 check (late_hours between 0 and 12);
+alter table public.reports add column if not exists late_trade_id uuid references public.trades (id);   -- the trade of those who stayed
 -- paid man-hours of the report: the whole crew's hours plus the extra hours of those who stayed longer
 alter table public.reports add column if not exists paid_mh numeric generated always as (workers * (normal_hours + ot_hours) + late_workers * late_hours) stored;
 -- build 3.6: what a QS signature was given on (totals), to show when the figures change after signing
@@ -1004,7 +1005,7 @@ declare
   v_idle jsonb; v_idle_mh numeric; v_work_mh numeric; v_idle_workers integer; v_first_reason uuid; v_first_note text;
   v_floor text := left(trim(coalesce(p ->> 'floor', '')), 40); v_due time; v_plant_w integer := 0;
   v_late_w integer := coalesce(nullif(p ->> 'late_workers', '')::integer, 0);
-  v_late_h numeric := coalesce(nullif(p ->> 'late_hours', '')::numeric, 0); v_paid numeric;
+  v_late_h numeric := coalesce(nullif(p ->> 'late_hours', '')::numeric, 0); v_paid numeric; v_late_t uuid; v_late_tw integer;
 begin
   select * into v_me from public.profiles where id = (select auth.uid()) and active;
   if v_me.id is null then raise exception 'INACTIVE'; end if;
@@ -1016,6 +1017,16 @@ begin
   if v_workers < 1 then raise exception 'NO_WORKERS' using hint = 'Add at least one worker.'; end if;
   -- build 4.0: some of the crew stayed longer
   if v_late_w = 0 or v_late_h = 0 then v_late_w := 0; v_late_h := 0; end if;
+  -- the trade of those who stayed: as chosen, else the crew's biggest trade (operators and riggers never)
+  if v_late_w > 0 then
+    select (x ->> 'trade_id')::uuid, (x ->> 'workers')::integer into v_late_t, v_late_tw
+    from jsonb_array_elements(coalesce(p -> 'labour', '[]')) with ordinality l(x, o) join public.trades t on t.id = nullif(x ->> 'trade_id', '')::uuid and not t.plant
+    where coalesce((x ->> 'workers')::integer, 0) > 0 and (nullif(p ->> 'late_trade_id', '') is null or t.id = (p ->> 'late_trade_id')::uuid)
+    order by (x ->> 'workers')::integer desc, o limit 1;
+    if v_late_t is null or v_late_w > v_late_tw then
+      raise exception 'BAD_LATE' using hint = 'Stayed longer: pick the trade of those who stayed, and no more than that trade''s workers.';
+    end if;
+  end if;
   if v_late_w < 0 or v_late_w > v_workers or v_late_h < 0 or v_late_h > 12 or (v_late_w > 0 and v_late_h < 0.5) or v_hours + v_late_h > 24 then
     raise exception 'BAD_LATE' using hint = 'Stayed longer: up to the crew''s workers, 0.5 to 12 more hours, and 24 hours in all.';
   end if;
@@ -1106,7 +1117,7 @@ begin
     select greatest(coalesce((select max(report_no) from public.reports where location_id = v_loc.id), 0),
                     coalesce((select max(report_no) from public.deleted_reports where location_id = v_loc.id), 0)) + 1 into v_no;
     insert into public.reports (client_id, site_id, report_date, shift, location_id, floor, agency_id, author_id, author_name,
-      normal_hours, ot_hours, workers, idle_workers, idle_reason_id, remarks, report_no, report_code, late, idle_other, weather, late_workers, late_hours)
+      normal_hours, ot_hours, workers, idle_workers, idle_reason_id, remarks, report_no, report_code, late, idle_other, weather, late_workers, late_hours, late_trade_id)
     values ((p ->> 'client_id')::uuid, v_loc.site_id, v_date, p ->> 'shift', v_loc.id, v_floor,
       (select id from public.agencies where id = nullif(p ->> 'agency_id', '')::uuid and site_id = v_loc.site_id),
       v_me.id, v_me.full_name, coalesce((p ->> 'normal_hours')::numeric, 0), coalesce((p ->> 'ot_hours')::numeric, 0), v_workers,
@@ -1115,7 +1126,7 @@ begin
       v_no, coalesce(nullif(v_site.report_prefix, ''), v_site.code) || '-' || v_loc.code || '-' || lpad(v_no::text, 4, '0'),
       coalesce(v_due, v_site.cutoff_time) is not null and (now() at time zone 'Asia/Dubai') > (v_date + coalesce(v_due, v_site.cutoff_time))
         and not private.stopped(v_loc.site_id, v_loc.id, v_date),
-      left(coalesce(v_first_note, ''), 200), private.clean_weather(p -> 'weather'), v_late_w, v_late_h)
+      left(coalesce(v_first_note, ''), 200), private.clean_weather(p -> 'weather'), v_late_w, v_late_h, v_late_t)
     returning id into v_id;
     v_action := 'submit';
   else
@@ -1131,7 +1142,7 @@ begin
     update public.reports set report_date = v_date, shift = p ->> 'shift', location_id = v_loc.id, floor = v_floor,
       agency_id = (select id from public.agencies where id = nullif(p ->> 'agency_id', '')::uuid and site_id = v_loc.site_id),
       normal_hours = coalesce((p ->> 'normal_hours')::numeric, 0), ot_hours = coalesce((p ->> 'ot_hours')::numeric, 0),
-      workers = v_workers, idle_workers = v_idle_workers, late_workers = v_late_w, late_hours = v_late_h,
+      workers = v_workers, idle_workers = v_idle_workers, late_workers = v_late_w, late_hours = v_late_h, late_trade_id = v_late_t,
       idle_reason_id = (select id from public.idle_reasons where id = v_first_reason),
       remarks = left(coalesce(p ->> 'remarks', ''), 1000), idle_other = left(coalesce(v_first_note, ''), 200),
       weather = case when p ? 'weather' then private.clean_weather(p -> 'weather') else weather end,
@@ -1389,15 +1400,14 @@ revoke execute on function private.missing_people(uuid, uuid[], date) from publi
 
 -- build 4.0: workers and man-hours per contractor and trade, with the work each contractor did, for summaries.
 
--- build 4.0: extra hours per worker of one trade on a report, from "some stayed longer". The late hours are shared over
--- the crew's own trades by headcount; operators, riggers, flagmen and signalmen (plant trades) never stay on the crew's report.
+-- build 4.0: extra hours per worker of one trade on a report, from "some stayed longer". The late hours belong to the
+-- trade of those who stayed (shared over that trade's workers); other trades get none.
 create or replace function private.late_h(p_report uuid, p_trade uuid)
 returns numeric language plpgsql stable security definer set search_path = '' as $$
 begin
-  return coalesce((select case when r.late_workers = 0 or t.plant then 0
-                      else r.late_workers * r.late_hours / nullif((select sum(x.workers) from public.report_labour x join public.trades t2 on t2.id = x.trade_id
-                                                                   where x.report_id = r.id and not t2.plant), 0) end
-          from public.reports r, public.trades t where r.id = p_report and t.id = p_trade), 0);
+  return coalesce((select case when r.late_workers = 0 or r.late_trade_id is distinct from p_trade then 0
+                      else r.late_workers * r.late_hours / nullif((select x.workers from public.report_labour x where x.report_id = r.id and x.trade_id = p_trade), 0) end
+          from public.reports r where r.id = p_report), 0);
 end $$;
 revoke execute on function private.late_h(uuid, uuid) from public, anon, authenticated;
 
@@ -2788,6 +2798,18 @@ begin
 end $$;
 
 -- The bin and the log for one site (and, for the main admin, deleted sites).
+-- build 4.0: what is waiting for my approval beyond crew reports (for Home): norms, QS statements, managers' daily reports
+create or replace function public.my_approvals(p_site uuid)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare v_me uuid := (select auth.uid());
+begin
+  if not private.is_member(p_site) then raise exception 'NOT_FOUND'; end if;
+  return jsonb_build_object(
+    'norms', case when private.norm_approver(p_site) then (select count(*) from public.norm_proposals n where n.site_id = p_site and n.status = 'open' and n.by_id <> v_me) else 0 end,
+    'qs', case when private.can(p_site, 'qs_approve') then (select count(*) from public.qs_signoffs q where q.site_id = p_site and q.status = 'signed' and q.user_id <> v_me) else 0 end,
+    'rollups', case when private.can(p_site, 'send_back') then (select count(*) from public.rollups x where x.site_id = p_site and x.level = 'manager' and x.status = 'sent' and x.author_id <> v_me) else 0 end);
+end $$;
+
 -- build 4.0: Backup. Every table of one site as rows, for analysts (Excel or CSV). Site admins only.
 -- Signatures, logos, photos and password data are left out; everything else is as stored.
 create or replace function public.admin_backup(p_site uuid)
@@ -4832,7 +4854,7 @@ do $$ declare f text; begin
     'portfolio(jsonb)','targets(uuid)','save_target(uuid,jsonb)','delete_target(uuid,uuid)','target_progress(uuid,date,date,uuid)',
     'labour_rates(uuid)','admin_save_rate(uuid,jsonb)','cost_summary(uuid,jsonb)','period_summary(uuid,date,date)',
     'admin_remove_location(uuid,uuid)','admin_empty_bin(uuid,text)','admin_cleanup(uuid,jsonb,text)',
-    'qs_boq(uuid)','qs_save_boq(uuid,jsonb)','qs_quantities(uuid,date,date)','qs_manhours(uuid,date,date)','qs_sign(uuid,jsonb)','qs_delays(uuid,date,date)','qs_review(uuid,text,text,text)','admin_backup(uuid)'] loop
+    'qs_boq(uuid)','qs_save_boq(uuid,jsonb)','qs_quantities(uuid,date,date)','qs_manhours(uuid,date,date)','qs_sign(uuid,jsonb)','qs_delays(uuid,date,date)','qs_review(uuid,text,text,text)','admin_backup(uuid)','my_approvals(uuid)'] loop
     execute 'grant execute on function public.' || f || ' to authenticated';
   end loop;
 end $$;

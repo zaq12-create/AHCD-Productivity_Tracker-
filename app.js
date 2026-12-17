@@ -738,7 +738,7 @@ function dashboardHtml(r, filt, mode){
     '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('target')) + '</th><th class="n">' + esc(t('actual')) + '</th><th class="n">' + esc(t('eff_short')) + '</th></tr></thead><tbody>' +
     r.by_activity.map((a) => '<tr class="tap"' + tapAttr(reg({ extra: { activity_id: a.id }, extraLabel: a.label }), a.label) + '><td>' + esc(a.label) + ' <span class="mute">(' + esc(a.unit) + ')</span></td><td class="n num">' + (a.target == null ? '–' : num(a.target, 1)) + '</td><td class="n num">' + num(a.quantity, 1) + '</td><td class="n">' + effBadge(a.eff, a.norm_pending) + '</td></tr>').join('') +
     '</tbody></table></div><p class="hint">' + esc(t('target_explain')) + '</p>' : '<p class="mute">' + esc(t('no_data')) + '</p>') + '</div>';
-  h += '<div class="card" id="dTargets"></div><div class="card" id="dPlant" hidden></div><div class="grid2"><div class="card" id="dSplit"></div><div class="card" id="dCost" hidden></div></div>';
+  h += '<div class="card" id="dTargets"></div><div class="card" id="dPlant" hidden></div><div class="card" id="dSplit"></div><div class="card" id="dCost" hidden></div>';   // build 4.0: full width, so a short card never sits beside a tall one
   if((r.plans || []).length || can('set_norms') || isAdmin()) h += '<div class="card" id="dPlans"><h2>🎯 ' + esc(t('plan_progress')) + helpBtn('h_plans') + '</h2>' + plansHtml(r.plans || [], filt) +
     (can('set_norms') || isAdmin() ? '<button class="btn s noprint" id="dPlanEdit" style="margin-top:8px">✎ ' + esc(t('plan_targets')) + '</button>' : '') + '</div>';
   h += '<div class="grid2"><div class="card" id="dIdle"><h2>⏸️ ' + esc(t('lost_by_cause')) + helpBtn('h_lost') + '</h2>' +
@@ -958,6 +958,7 @@ function handleTap(el){
   if(o.rollup) return openRollup(o.rollup);
   if(o.reg) return goRegister(o.reg);
   if(o.dash){ const m = state.view === 'exec' ? 'exec' : 'dash'; const f = dashState[m === 'exec' ? 'exec' : 'loc']; if(f){ Object.assign(f, o.dash); renderDashboard(m === 'exec' ? 'exec' : 'loc'); window.scrollTo(0, 0); } return; }
+  if(o.go) return go(o.go);
   if(o.scroll){ const t2 = document.getElementById(o.scroll); if(t2) t2.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
 }
 document.addEventListener('click', (e) => { const el = e.target.closest('[data-tap]'); if(el && !e.target.closest('a,input,select,textarea')) handleTap(el); });
@@ -970,19 +971,23 @@ async function renderHome(){
   const hello = t(hour < 12 ? 'good_morning' : hour < 17 ? 'good_afternoon' : 'good_evening', { n: (state.me.full_name || '').split(' ')[0] });
   $('#view').innerHTML = '<div class="home">' +
     '<section class="home-hero"><div class="home-hello"><h1>' + esc(hello) + '</h1><p class="mute"><bdi>' + esc(fmtDate(today)) + '</bdi> · <bdi>' + esc(site().name) + '</bdi>' + (st.project_code ? ' · <bdi>' + esc(st.project_code) + '</bdi>' : '') + '</p><div id="hWx"></div></div>' +
-    (can('submit') ? '<button class="bigbtn" id="hNew"><span class="pic" aria-hidden="true">📝</span><span><b>' + esc(t('new_report')) + '</b><small>' + esc(t('new_report_sub')) + '</small></span></button>' : '') + '</section>' +
+    (can('submit') ? '<button class="bigbtn" id="hNew"><span class="pic" aria-hidden="true">📝</span><span><b>' + esc(t('new_report')) + '</b><small>' + esc(t('new_report_sub')) + '</small></span></button>'
+      // build 4.0: whoever does not write reports gets today's site figures beside the greeting, so the top row is not half empty
+      : (can('loc_dashboard') || can('exec_dashboard') ? '<div class="card site-today tap" id="hSite"' + tapAttr({ go: 'dash' }, t('today_on_site')) + '><h2>📊 ' + esc(t('today_on_site')) + '</h2><div class="kpis" id="hSiteK">' + skeleton() + '</div></div>' : '')) + '</section>' +
     queuedHtml() +
     '<div class="home-tiles" id="hTiles">' + skeleton() + '</div>' +
     '<div id="hStops"></div><div id="hPlant"></div><div class="home-cols"><div class="home-main"><div id="hTargets"></div><div id="hToday"></div><div id="hRecent" class="desk-only"></div></div>' +
     '<div class="home-side"><div id="hAnn"></div>' + (can('submit') ? '<div id="hWeek"></div>' : '') + '<div id="hTip"></div></div></div></div>';
-  homeWeather(st); homeAnn(); homeStops(); homePlant();
+  homeWeather(st); homeAnn(); homeStops(); homePlant(); homeSite();
   const nb = $('#hNew'); if(nb) nb.addEventListener('click', () => go('new'));
   const qb = $('#queued'); if(qb) qb.addEventListener('click', (e) => { const b = e.target.closest('[data-qedit]'); if(b) editQueued(b.dataset.qedit); });
   const lr = (f) => rpc('list_reports', { p_site: state.siteId, f, p_offset: 0, p_limit: 20 }).catch(() => null);
-  const [todo, ret, mineToday, missing, recent] = await Promise.all([
-    checker ? lr({ todo: true }) : null, lr({ mine: true, status: 'returned' }), lr({ mine: true, from: today, to: today }),
+  const writer = can('submit');
+  const [todo, ret, mineToday, missing, recent, appr, siteToday] = await Promise.all([
+    checker ? lr({ todo: true }) : null, writer ? lr({ mine: true, status: 'returned' }) : null, writer ? lr({ mine: true, from: today, to: today }) : null,
     rpc('missing_reports', { p_site: state.siteId, p_date: today }).catch(() => null),
-    matchMedia('(min-width:761px)').matches ? rpc('list_reports', { p_site: state.siteId, f: { from: addDays(today, -30), to: today }, p_offset: 0, p_limit: 6 }).catch(() => null) : null]);
+    matchMedia('(min-width:761px)').matches ? rpc('list_reports', { p_site: state.siteId, f: { from: addDays(today, -30), to: today }, p_offset: 0, p_limit: 6 }).catch(() => null) : null,
+    writer ? null : rpc('my_approvals', { p_site: state.siteId }).catch(() => null), writer ? null : lr({ from: today, to: today })]);
   if(state.view !== 'home' || !$('#hTiles')) return;
   // Computer only: the latest reports on this site, so the wide screen has something useful beside the tiles.
   if(recent && $('#hRecent')) $('#hRecent').innerHTML = '<div class="card"><div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px"><h2 style="margin:0">🕘 ' + esc(t('latest_reports')) + '</h2><button class="btn s" data-go="reg">' + esc(t('see_all')) + '</button></div>' +
@@ -993,14 +998,39 @@ async function renderHome(){
   const from60 = addDays(today, -60);
   $('#hTiles').innerHTML =
     (checker ? tile('⏳', todo && todo.total, t('waiting_on_me'), todo && todo.total ? 'b-warn' : 'b-good', { reg: { from: from60, to: today, quick: 'todo' } }) : '') +
-    tile('↩️', ret && ret.total, t('returned_to_me'), ret && ret.total ? 'b-bad' : 'b-good', { reg: { from: from60, to: today, quick: 'returned' } }) +
-    tile('✅', mineToday && mineToday.total, t('my_reports_today'), mineToday && mineToday.total ? 'b-good' : 'b-none', { reg: { from: today, to: today, quick: 'mine' } }) +
+    (writer ? tile('↩️', ret && ret.total, t('returned_to_me'), ret && ret.total ? 'b-bad' : 'b-good', { reg: { from: from60, to: today, quick: 'returned' } }) +
+      tile('✅', mineToday && mineToday.total, t('my_reports_today'), mineToday && mineToday.total ? 'b-good' : 'b-none', { reg: { from: today, to: today, quick: 'mine' } })
+    // build 4.0: a PM or executive sees what waits for their approval and the site's reports today, not "my reports"
+    : apprTiles(appr) + tile('📨', siteToday && siteToday.total, t('reports_today_site'), siteToday && siteToday.total ? 'b-good' : 'b-none', { reg: { from: today, to: today } })) +
     (missing ? tile('📋', missing.length, t('no_report_yet'), missing.length ? (hour >= 15 ? 'b-bad' : 'b-warn') : 'b-good', { scroll: 'hToday' }) : '');
   $('#hToday').innerHTML = missing && missing.length ? '<div class="card"><h2>📋 ' + esc(t('no_report_today')) + '</h2><div class="chips">' + missing.map((m) => '<span class="badge b-warn" style="font-size:14px">' + esc(m.name) + '</span>').join('') + '</div></div>' :
     (mineToday && mineToday.rows.length ? '<div class="card"><h2>✅ ' + esc(t('my_reports_today')) + '</h2>' + mineToday.rows.map((r) => '<div class="hrow tap"' + tapAttr({ report: r.id }, r.report_code) + '><b class="num">' + esc(r.report_code || '') + '</b> ' + esc(r.location) + (r.floor ? ' · ' + esc(r.floor) : '') + ' · <span class="num">' + num(r.workers) + '</span> ' + esc(t('workers')) + ' ' + statusBadge(r.status) + '</div>').join('') + '</div>' : '');
   homeExtras();
 }
 
+// build 4.0: approvals waiting beyond crew reports: norms, QS statements, managers' daily reports
+function apprTiles(a){
+  if(!a) return '';
+  const out = [];
+  if(+a.rollups || can('send_back')) out.push('<div class="htile tap ' + (+a.rollups ? 'b-warn' : 'b-good') + '"' + tapAttr({ go: 'rollups' }, t('appr_rollups')) + '><span class="pic" aria-hidden="true">🗂</span><b class="num">' + num(+a.rollups || 0) + '</b><span>' + esc(t('appr_rollups')) + '</span></div>');
+  if(+a.qs || can('qs_approve')) out.push('<div class="htile tap ' + (+a.qs ? 'b-warn' : 'b-good') + '"' + tapAttr({ go: 'qs' }, t('appr_qs')) + '><span class="pic" aria-hidden="true">📐</span><b class="num">' + num(+a.qs || 0) + '</b><span>' + esc(t('appr_qs')) + '</span></div>');
+  if(+a.norms) out.push('<div class="htile tap b-warn"' + tapAttr({ go: 'norms' }, t('appr_norms')) + '><span class="pic" aria-hidden="true">📏</span><b class="num">' + num(+a.norms) + '</b><span>' + esc(t('appr_norms')) + '</span></div>');
+  return out.slice(0, 2).join('');
+}
+// build 4.0: today's site figures on Home for people who do not write reports
+async function homeSite(){
+  if(!$('#hSiteK')) return;
+  const mode = can('exec_dashboard') ? 'exec' : 'loc', d = todayStr();
+  const r = await rpc('dashboard', { p_site: state.siteId, p_mode: mode, f: { from: d, to: d } }).catch(() => null);
+  const el = $('#hSiteK'); if(!el || state.view !== 'home') return;
+  if(!r){ el.innerHTML = '<p class="mute">' + esc(t('no_data')) + '</p>'; return; }
+  const k = r.kpi || {};
+  el.innerHTML = '<div class="kpi"><span>' + esc(t('workers')) + '</span><b class="num">' + num(k.workers) + '</b></div>' +
+    '<div class="kpi"><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(k.manhours, 0) + '</b></div>' +
+    '<div class="kpi"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b></div>' +
+    '<div class="kpi"><span>' + esc(t('places_reported')) + '</span><b class="num">' + num(k.location_days) + (k.expected ? ' / ' + num(k.expected) : '') + '</b><small>' + esc(t('n_reports', { n: num(k.reports) })) + '</small></div>';
+  const card = $('#hSite'); if(card) card.dataset.tap = JSON.stringify({ go: mode === 'exec' ? 'exec' : 'dash' });
+}
 // Home for whoever writes reports: how my own week is going.
 async function homeWeek(){
   const wk = await rpc('my_week', { p_site: state.siteId }).catch(() => null);
@@ -1125,6 +1155,18 @@ function normEntry(e){
 }
 function saveDraft(){ if(entry && !store.set(draftKey(), entry)){ entry.photos = []; store.set(draftKey(), entry); toast(t('storage_full')); } }
 function actById(id){ return (state.data.activities || []).find((a) => a.id === id); }
+// build 4.0: the trade of those who stayed longer: one of the crew's own trades (the biggest unless the foreman picks)
+function lateTrade(e){
+  const plant = new Set((state.data.trades || []).filter((x) => x.plant).map((x) => x.id));
+  const list = Object.entries(e.labour).filter(([id, v]) => +v > 0 && !plant.has(id)).sort((a, b) => +b[1] - +a[1]);
+  const pick = list.find(([id]) => id === e.late_trade_id) || list[0];
+  return { list, id: pick ? pick[0] : null, workers: pick ? +pick[1] : 0 };
+}
+function drawLateTrades(){
+  const sel = $('#eLt'); if(!sel || !entry) return;
+  const lt = lateTrade(entry), tr = (id) => (state.data.trades || []).find((x) => x.id === id) || {};
+  sel.innerHTML = lt.list.map(([id, v]) => '<option value="' + id + '"' + (id === lt.id ? ' selected' : '') + '>' + esc(L(tr(id).labels, tr(id).key) + ' (' + v + ')') + '</option>').join('');
+}
 function calcEntry(e){
   const workers = Object.values(e.labour).reduce((a, b) => a + (+b || 0), 0);
   const hrs = (+e.normal_hours || 0) + (+e.ot_hours || 0);
@@ -1184,7 +1226,8 @@ function renderEntry(){
       '<details class="late-box"' + (+e.late_workers > 0 ? ' open' : '') + '><summary>' + esc(t('late_q')) + '</summary>' +
         '<p class="mute" style="margin:4px 0 6px;font-size:13px">' + esc(t('late_help')) + '</p><div class="row">' +
         '<div class="grow"><label class="f" for="eLw">' + esc(t('late_workers')) + '</label><input type="number" inputmode="numeric" min="0" step="1" id="eLw" value="' + esc(e.late_workers || '') + '" placeholder="0"></div>' +
-        '<div class="grow"><label class="f" for="eLh">' + esc(t('late_hours')) + '</label><input type="number" inputmode="decimal" min="0" max="12" step="0.5" id="eLh" value="' + esc(e.late_hours || '') + '" placeholder="0"></div></div></details>' +
+        '<div class="grow"><label class="f" for="eLh">' + esc(t('late_hours')) + '</label><input type="number" inputmode="decimal" min="0" max="12" step="0.5" id="eLh" value="' + esc(e.late_hours || '') + '" placeholder="0"></div>' +
+        '<div class="grow"><label class="f" for="eLt">' + esc(t('late_trade')) + '</label><select id="eLt"></select></div></div></details>' +
       '<div id="eBreak"></div>' +
       '<p class="mute" style="margin:0 0 4px">' + esc(t('add_trade_help')) + '</p>' +
       '<div id="eTrades"></div><div class="addtrade"><select id="eAddTrade" aria-label="' + esc(t('add_trade')) + '"></select></div></div>' +
@@ -1337,6 +1380,7 @@ function drawPhotos(){
   $('#eFiles').innerHTML = all.map((p, i) => isPh(p) ? '' : '<div class="file"><span class="fi" aria-hidden="true">' + fileIcon(p.type, p.name) + '</span><span class="fn">' + esc(p.name) + '</span><span class="mute">' + esc(fileSize(p.size)) + '</span><button type="button" class="x" data-i="' + i + '" aria-label="' + esc(t('remove')) + ' ' + esc(p.name) + '">×</button></div>').join('');
 }
 function updateSum(){
+  drawLateTrades();
   const c = calcEntry(entry);
   $('#eSum').innerHTML = '<b class="num">' + num(c.workers) + '</b> ' + esc(t('workers')) + ' · <b class="num">' + num(c.mh, 1) + '</b> ' + esc(t('manhrs')) + '<br>' +
     (c.eff != null ? effBadge(c.eff) : '<span class="mute">' + esc(entry.work.length ? (c.pending ? t('norm_pending') : t('enter_quantities')) : t('no_work_yet')) + '</span>');
@@ -1357,6 +1401,8 @@ function bindEntry(){
   $('#eOt').addEventListener('change', () => { drawWork(); drawIdle(); updateSum(); });
   $('#eLw').addEventListener('input', (ev) => { e.late_workers = ev.target.value; changed(); });
   $('#eLh').addEventListener('input', (ev) => { e.late_hours = ev.target.value; changed(); });
+  $('#eLt').addEventListener('change', (ev) => { e.late_trade_id = ev.target.value; saveDraft(); });
+  drawLateTrades();
   // build 3.6: only the trades on site today are listed; "+ Add trade" adds the next one. The trades used
   // last time come back on their own, empty, so a foreman's usual crew is one tap each.
   const tkey = 'wf-trades:' + state.me.id + ':' + state.siteId;
@@ -1467,7 +1513,7 @@ function entryProblems(e){
   if(c.workers < 1) return t('e_NO_WORKERS');
   if(e.work.some((w) => !w.activity_id || !(+w.quantity > 0) || !(+w.workers > 0))) return t('e_WORK_LINE_INCOMPLETE');
   if(e.work.some((w) => w.hours !== '' && w.hours != null && (+w.hours < 0.5 || +w.hours > c.maxH))) return t('e_WORK_HOURS');
-  if(+e.late_workers > 0 && (+e.late_workers > c.workers - c.plantW || !(+e.late_hours >= 0.5) || +e.late_hours > 12 || c.hrs + (+e.late_hours) > 24)) return t('e_BAD_LATE');
+  if(+e.late_workers > 0 && (+e.late_workers > lateTrade(e).workers || !(+e.late_hours >= 0.5) || +e.late_hours > 12 || c.hrs + (+e.late_hours) > 24)) return t('e_BAD_LATE');
   if(c.workMh > c.mh + 0.01) return t('e_TOO_MANY_ON_WORK');
   if(e.idle.some((x) => (+x.workers || 0) > c.workers)) return t('e_TOO_MANY_IDLE');
   if(e.idle.some((x) => !(+x.workers > 0) || !(+x.hours >= 0.5) || +x.hours > c.maxH)) return t('e_IDLE_LINE_INCOMPLETE');
@@ -1485,6 +1531,7 @@ function entryPayload(e){
   const p = { client_id: e.client_id, id: e.id, site_id: state.siteId, report_date: e.report_date, shift: e.shift, location_id: e.location_id,
     floor: (e.floor || '').trim(), agency_id: e.agency_id || null, normal_hours: +e.normal_hours || 0, ot_hours: +e.ot_hours || 0,
     late_workers: +e.late_hours > 0 ? (+e.late_workers || 0) : 0, late_hours: +e.late_workers > 0 ? (+e.late_hours || 0) : 0,
+    late_trade_id: +e.late_workers > 0 ? lateTrade(e).id : null,
     remarks: e.remarks || '', attachments: (e.photos || []).length, signature: e.signature || '',
     labour: Object.entries(e.labour).filter(([, v]) => +v > 0).map(([trade_id, workers]) => ({ trade_id, workers: +workers })),
     work: e.work.map((w) => ({ activity_id: w.activity_id, quantity: +w.quantity, workers: +w.workers, hours: +w.hours > 0 ? +w.hours : null })),
@@ -1638,7 +1685,7 @@ function editQueued(clientId){
   const item = queue().find((x) => x.payload.client_id === clientId); if(!item) return;
   const p = item.payload;
   entry = normEntry({ client_id: p.client_id, id: p.id, site_id: state.siteId, report_date: p.report_date, shift: p.shift, location_id: p.location_id, floor: p.floor,
-    agency_id: p.agency_id || '', normal_hours: p.normal_hours, ot_hours: p.ot_hours, late_workers: p.late_workers || '', late_hours: p.late_hours || '', remarks: p.remarks, weather: p.weather || null,
+    agency_id: p.agency_id || '', normal_hours: p.normal_hours, ot_hours: p.ot_hours, late_workers: p.late_workers || '', late_hours: p.late_hours || '', late_trade_id: p.late_trade_id || '', remarks: p.remarks, weather: p.weather || null,
     idle: p.idle ? p.idle.map((x) => Object.assign({}, x, { reason_id: x.reason_id || '' })) : undefined,
     idle_workers: p.idle_workers, idle_reason_id: p.idle_reason_id || '', idle_other: p.idle_other || '',
     equipment: (p.equipment || []).map((x) => Object.assign({}, x)),
@@ -1729,7 +1776,7 @@ async function openReport(id){
       const ret = [...d.events].reverse().find((ev) => ev.action === 'return' || ev.action === 'reopen');
       entry = { client_id: r.client_id, id: r.id, site_id: state.siteId, report_date: r.report_date, shift: r.shift, location_id: r.location_id, floor: r.floor,
         agency_id: r.agency_id || '', normal_hours: r.normal_hours, ot_hours: r.ot_hours, weather: r.weather || null,
-        late_workers: +r.late_workers || '', late_hours: +r.late_workers ? r.late_hours : '',
+        late_workers: +r.late_workers || '', late_hours: +r.late_workers ? r.late_hours : '', late_trade_id: r.late_trade_id || '',
         idle: (d.idle || []).map((x) => ({ reason_id: x.reason_id || '', workers: x.workers, hours: x.hours, note: x.note || '' })),
         equipment: (d.equipment || []).map((x) => ({ equipment_id: x.equipment_id, units: x.units, hours_used: x.hours_used, hours_idle: x.hours_idle })),
         has_files: d.photos.length > 0, remarks: r.remarks, labour: Object.fromEntries(d.labour.map((l) => [l.trade_id, l.workers])),

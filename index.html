@@ -469,12 +469,19 @@ nav.tabs-phone{display:none}
 .home-hello p{margin:0 0 10px}
 .home .home-tiles{margin-top:0}
 .home .banner{margin:0}
-#hToday:empty,#hRecent:empty,#hAnn:empty,#hWeek:empty,.home-main:empty{display:none}
+#hToday:empty,#hRecent:empty,#hAnn:empty,#hWeek:empty,.home-main:empty,#hStops:empty,#hPlant:empty,#hTargets:empty,#hTip:empty{display:none}
+.site-today{cursor:pointer}
+.site-today h2{margin:0 0 10px}
+.site-today .kpis{margin:0;grid-template-columns:repeat(2,minmax(0,1fr))}
+@media (min-width:760px){.home-tiles:has(> .htile:nth-child(3):last-child){grid-template-columns:repeat(3,minmax(0,1fr))}
+  .home-tiles:has(> .htile:nth-child(2):last-child){grid-template-columns:repeat(2,minmax(0,1fr))}}
 .home .hrow{padding:9px 0;border-bottom:1px solid var(--line)}
 .home .hrow:last-child{border-bottom:0}
 @media (min-width:1100px){
   .home{gap:20px}
   .home-hero{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(300px,1fr);gap:20px;align-items:stretch}
+  .home-hero:not(:has(> :nth-child(2))){grid-template-columns:1fr}
+  .home-hero .site-today{height:100%;padding:20px 22px}
   .home-hello{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px 22px;box-shadow:var(--shadow)}
   .home-hello h1{font-size:26px}
   .home-hero .bigbtn{height:100%;min-height:150px;flex-direction:column;justify-content:center;align-items:flex-start;padding:24px 26px;gap:8px}

@@ -12,6 +12,9 @@ $P -c "alter default privileges in schema public grant all on tables to anon, au
 for i in 1 2; do out="$($P -f "$here/../sql/001_setup.sql" 2>&1)" || { echo "$out"; exit 1; }; done   # twice: it must be safe to re-run
 echo "$out" | grep -q MISSING && { echo "$out"; echo "FAIL a setup check says MISSING"; exit 1; }
 out="$($P -f "$here/db_tests.sql" 2>&1)" || { echo "$out"; exit 1; }
+out2="$($P -f "$here/test_day.sql" 2>&1)" || { echo "$out2"; exit 1; }   # build 4.0: one realistic day, worked out by hand
+out="$out
+$out2"
 echo "$out" | grep -o 'RESULT|.*' | sed -E 's/^RESULT\|ok\|/ok   /; s/^RESULT\|FAIL\|/FAIL /'
 n=$(echo "$out" | grep -c 'RESULT|'); bad=$(echo "$out" | grep -c 'RESULT|FAIL' || true)
 echo "$((n - bad)) passed, $bad failed"; [ "$bad" = 0 ]

@@ -1,0 +1,162 @@
+-- Build 4.0: one realistic site day on a clean site, with every figure worked out by hand first.
+-- The hand workings are in docs/test-day.md; each check below quotes the figure it expects.
+-- Runs after db_tests.sql (it reuses the t.* helpers) from tests/run_db_tests.sh.
+set client_min_messages = notice;
+
+-- ------------------------------------------------------------------ the site
+insert into public.sites (code, name, default_hours, ot_factor, plant_team) values ('TD', 'Test Day Site', 8, 1.25, true);
+insert into t.ids select 'td', id from public.sites where code = 'TD';
+select private.seed_site_permissions(t.id('td'));
+insert into public.locations (site_id, code, name, sort_order) values
+  (t.id('td'), 'TA', 'Tower A', 1), (t.id('td'), 'TB', 'Tower B', 2), (t.id('td'), 'TC', 'Tower C', 3), (t.id('td'), 'POD', 'Podium', 4);
+insert into t.ids select 'td_' || lower(code), id from public.locations where site_id = t.id('td');
+
+do $$ declare r record; v uuid; begin
+  for r in select * from (values
+    ('td_fa', 'Foreman Aziz', 'super_foreman'), ('td_fb', 'Foreman Bilal', 'super_foreman'), ('td_fc', 'Foreman Chandra', 'super_foreman'),
+    ('td_eng', 'Engineer Huda', 'engineer'), ('td_pm', 'PM Faisal', 'project_manager'), ('td_pls', 'Plant Sup Sami', 'plant_supervisor'),
+    ('td_qs', 'QS Rania', 'quantity_surveyor')) x(n, fname, role) loop
+    insert into auth.users (email) values (r.n || '@td.local') returning id into v;
+    insert into t.ids values (r.n, v);
+    insert into public.profiles (id, full_name, login_id, role) values (v, r.fname, r.n, r.role);
+    insert into public.site_members (site_id, user_id) values (t.id('td'), v);
+  end loop;
+end $$;
+insert into public.user_locations values (t.id('td_fa'), t.id('td_ta')), (t.id('td_fb'), t.id('td_tb')), (t.id('td_fc'), t.id('td_tc')),
+  (t.id('td_eng'), t.id('td_ta')), (t.id('td_eng'), t.id('td_tb')), (t.id('td_eng'), t.id('td_tc')), (t.id('td_eng'), t.id('td_pod'));
+
+-- contractors, rates, norms, the crane
+insert into public.agencies (site_id, name, kind) values (t.id('td'), 'Asloob', 'direct'), (t.id('td'), 'Fast Build', 'sub'), (t.id('td'), 'ManPower Co', 'supply');
+insert into t.ids select 'ag_' || lower(replace(name, ' ', '')), id from public.agencies where site_id = t.id('td');
+insert into t.ids select 'tr_' || key, id from public.trades where site_id is null;
+insert into t.ids select 'ac_' || key, id from public.activities where site_id is null;
+insert into t.ids select 'ir_' || key, id from public.idle_reasons where site_id is null;
+insert into public.labour_rates (site_id, trade_id, agency_id, rate) values
+  (t.id('td'), t.id('tr_carpenter'), null, 12), (t.id('td'), t.id('tr_helper'), null, 8), (t.id('td'), t.id('tr_steel_fixer'), null, 11),
+  (t.id('td'), t.id('tr_operator'), null, 15), (t.id('td'), t.id('tr_carpenter'), t.id('ag_manpowerco'), 14);
+insert into public.sub_rates (site_id, agency_id, activity_id, rate) values (t.id('td'), t.id('ag_fastbuild'), t.id('ac_rebar'), 1.5);
+insert into public.machines (site_id, equipment_id, code, on_hire) select t.id('td'), id, 'TC-1', current_date - 40 from public.equipment_types where key = 'tower_crane' and site_id is null;
+insert into t.ids select 'td_tc1', id from public.machines where site_id = t.id('td') and code = 'TC-1';
+insert into public.plant_rates (site_id, equipment_id, rate, idle_rate, ot_rate) select t.id('td'), equipment_id, 150, 75, 200 from public.machines where id = t.id('td_tc1');
+
+-- the day: 9 days ago (never a Friday, the day off)
+create or replace function t.d() returns date language sql stable as $$
+  select case when extract(isodow from current_date - 9) = 5 then current_date - 10 else current_date - 9 end $$;
+grant execute on function t.d() to authenticated, anon;
+-- one norm per activity for every site, from that day: shuttering 0.5 m²/man-hour, rebar 25 kg/man-hour
+insert into public.activity_norms (site_id, activity_id, rate, effective_from, set_by_name) values
+  (t.id('td'), t.id('ac_shuttering'), 0.5, t.d(), 'test day'), (t.id('td'), t.id('ac_rebar'), 25, t.d(), 'test day');
+-- the Podium is stopped for rain that day
+insert into public.site_stops (site_id, from_date, to_date, location_ids, reason, note) values (t.id('td'), t.d(), t.d(), array[t.id('td_pod')], 'weather', 'Rain');
+
+create or replace function t.rep(p_client uuid, p_loc uuid, p_floor text, p_agency uuid, p_nh numeric, p_ot numeric, p_labour jsonb, p_work jsonb,
+                                 p_idle jsonb default '[]', p_extra jsonb default '{}') returns jsonb language sql as $$
+  select jsonb_build_object('client_id', p_client, 'report_date', t.d(), 'shift', 'day', 'location_id', p_loc, 'floor', p_floor, 'agency_id', p_agency,
+    'normal_hours', p_nh, 'ot_hours', p_ot, 'signature', t.sig(), 'labour', p_labour, 'work', p_work, 'idle', p_idle, 'equipment', '[]'::jsonb) || p_extra
+$$;
+grant execute on all functions in schema t to authenticated, anon;
+
+-- Foreman Chandra reported Tower C the day before (so he is someone who usually reports)
+select t.login(t.id('td_fc'));
+do $$ begin perform public.save_report(t.rep(gen_random_uuid(), t.id('td_tc'), 'L2', t.id('ag_asloob'), 8, 0,
+  jsonb_build_array(jsonb_build_object('trade_id', t.id('tr_carpenter'), 'workers', 4)),
+  jsonb_build_array(jsonb_build_object('activity_id', t.id('ac_shuttering'), 'quantity', 16, 'workers', 4))) || jsonb_build_object('report_date', t.d() - 1)); end $$;
+select t.logout();
+
+-- R1 Tower A L5, Asloob: 10 carpenters + 2 helpers, 8 + 2 h; 4 carpenters stayed 4 h more
+-- R2 Tower A L6, ManPower Co ("another contractor, same place"): 6 carpenters, 8 h
+select t.login(t.id('td_fa'));
+do $$ begin
+  insert into t.ids values ('d_r1', (public.save_report(t.rep(gen_random_uuid(), t.id('td_ta'), 'L5', t.id('ag_asloob'), 8, 2,
+    jsonb_build_array(jsonb_build_object('trade_id', t.id('tr_carpenter'), 'workers', 10), jsonb_build_object('trade_id', t.id('tr_helper'), 'workers', 2)),
+    jsonb_build_array(jsonb_build_object('activity_id', t.id('ac_shuttering'), 'quantity', 45, 'workers', 10),
+                      jsonb_build_object('activity_id', t.id('ac_shuttering'), 'quantity', 8, 'workers', 4, 'hours', 4)),
+    jsonb_build_array(jsonb_build_object('reason_id', t.id('ir_material'), 'workers', 2, 'hours', 10)),
+    jsonb_build_object('late_workers', 4, 'late_hours', 4))) ->> 'id')::uuid);
+  insert into t.ids values ('d_r2', (public.save_report(t.rep(gen_random_uuid(), t.id('td_ta'), 'L6', t.id('ag_manpowerco'), 8, 0,
+    jsonb_build_array(jsonb_build_object('trade_id', t.id('tr_carpenter'), 'workers', 6)),
+    jsonb_build_array(jsonb_build_object('activity_id', t.id('ac_shuttering'), 'quantity', 30, 'workers', 6)))) ->> 'id')::uuid);
+end $$;
+select t.logout();
+-- R3 Tower B L3, Fast Build (subcontractor): 8 steel fixers, 8 + 1 h, 1,500 kg rebar
+-- R4 Tower B L4, Asloob: 5 helpers, 8 h (wrong count: the engineer returns it)
+select t.login(t.id('td_fb'));
+do $$ begin
+  insert into t.ids values ('d_r3', (public.save_report(t.rep(gen_random_uuid(), t.id('td_tb'), 'L3', t.id('ag_fastbuild'), 8, 1,
+    jsonb_build_array(jsonb_build_object('trade_id', t.id('tr_steel_fixer'), 'workers', 8)),
+    jsonb_build_array(jsonb_build_object('activity_id', t.id('ac_rebar'), 'quantity', 1500, 'workers', 8)))) ->> 'id')::uuid);
+  insert into t.ids values ('d_r4', (public.save_report(t.rep(gen_random_uuid(), t.id('td_tb'), 'L4', t.id('ag_asloob'), 8, 0,
+    jsonb_build_array(jsonb_build_object('trade_id', t.id('tr_helper'), 'workers', 5)),
+    jsonb_build_array(jsonb_build_object('activity_id', t.id('ac_rebar'), 'quantity', 200, 'workers', 5)))) ->> 'id')::uuid);
+end $$;
+select t.logout();
+-- the engineer approves R1 to R3 and returns R4
+select t.login(t.id('td_eng'));
+do $$ begin
+  perform public.review_report(t.id(x), 'verify', t.sig()) from unnest(array['d_r1', 'd_r2', 'd_r3']) x;
+  perform public.review_report(t.id(x), 'approve', t.sig()) from unnest(array['d_r1', 'd_r2', 'd_r3']) x; perform public.review_report(t.id('d_r4'), 'return', t.sig(), 'Helper count is wrong');
+end $$;
+select t.logout();
+-- the crane: 12 h working, 2 h standing for material, 1 operator for 14 h
+select t.login(t.id('td_pls'));
+do $$ begin perform public.save_plant_log(t.id('td'), jsonb_build_object('machine_id', t.id('td_tc1'), 'log_date', t.d(), 'hours_working', 12, 'hours_idle', 2,
+  'idle_reason_id', t.id('ir_material'), 'place', 'Tower A and Tower B', 'crew', jsonb_build_array(jsonb_build_object('trade_id', t.id('tr_operator'), 'workers', 1, 'hours', 14)))); end $$;
+select t.logout();
+
+-- ---------------------------------------------------------- the checks
+select t.login(t.id('td_pm'));
+do $$ declare s jsonb; c jsonb; q jsonb; k jsonb; a jsonb; x jsonb; begin
+  -- each report on its own
+  perform t.ok('day: R1 paid man-hours 12 x 10 + 4 x 4 = 136', (select paid_mh from public.reports where id = t.id('d_r1')) = 136);
+  perform t.ok('day: R1 the 4 who stayed are carpenters (the biggest trade)', (select late_trade_id from public.reports where id = t.id('d_r1')) = t.id('tr_carpenter'));
+  perform t.ok('day: R1 efficiency (45 + 8) / 0.5 = 106 earned over 116 spent = 91.4%', (public.get_report(t.id('d_r1')) ->> 'eff')::numeric = 0.9138);
+  perform t.ok('day: R2 efficiency 30 / 0.5 = 60 over 48 = 125%', (public.get_report(t.id('d_r2')) ->> 'eff')::numeric = 1.25);
+  perform t.ok('day: R3 efficiency 1,500 / 25 = 60 over 72 = 83.3%', (public.get_report(t.id('d_r3')) ->> 'eff')::numeric = 0.8333);
+
+  -- the daily summary (whole site, the PM)
+  s := public.daily_summary(t.id('td'), t.d());
+  perform t.ok('day: summary counts 3 reports (R4 returned is apart)', (s -> 'totals' ->> 'reports')::int = 3 and jsonb_array_length(s -> 'returned') = 1);
+  perform t.ok('day: summary workers 12 + 6 + 8 = 26', (s -> 'totals' ->> 'workers')::int = 26);
+  perform t.ok('day: summary man-hours 136 + 48 + 72 = 256', (s -> 'totals' ->> 'manhours')::numeric = 256);
+  perform t.ok('day: summary lost man-hours 2 x 10 = 20', (s -> 'totals' ->> 'lost_hours')::numeric = 20);
+  perform t.ok('day: summary efficiency 226 / 236 = 95.8%', (s -> 'totals' ->> 'eff')::numeric = 0.9576);
+  perform t.ok('day: Tower C is missing, the Podium is stopped (not missing)', s -> 'missing' = '["Tower C"]'::jsonb and jsonb_array_length(s -> 'stops') = 1);
+  perform t.ok('day: Foreman Chandra is the person who sent nothing', (s -> 'missing_people' -> 0 ->> 'name') = 'Foreman Chandra' and jsonb_array_length(s -> 'missing_people') = 1);
+  select x2 into a from jsonb_array_elements(s -> 'by_contractor') x2 where x2 ->> 'name' = 'Asloob';
+  perform t.ok('day: contractor table Asloob 1 report, 12 workers, 136 man-hours', (a ->> 'reports')::int = 1 and (a ->> 'workers')::int = 12 and (a ->> 'manhours')::numeric = 136);
+  perform t.ok('day: contractor table adds up to the day: 26 workers, 256 man-hours',
+    (select sum((y ->> 'workers')::int) from jsonb_array_elements(s -> 'by_contractor') y) = 26
+    and (select sum((y ->> 'manhours')::numeric) from jsonb_array_elements(s -> 'by_contractor') y) = 256);
+  perform t.ok('day: the summary says who made it, from 3 reports, 3 approved', (s -> 'made' ->> 'reports')::int = 3 and (s -> 'made' ->> 'approved')::int = 3);
+
+  -- the dashboard agrees with the summary
+  k := public.dashboard(t.id('td'), 'exec', jsonb_build_object('from', t.d(), 'to', t.d())) -> 'kpi';
+  perform t.ok('day: dashboard = summary (26 workers, 256 man-hours, 95.8%)', (k ->> 'workers')::int = 26 and (k ->> 'manhours')::numeric = 256 and (k ->> 'eff')::numeric = 0.9576);
+  perform t.ok('day: dashboard places reported 2 of 3 (Podium stopped)', (k ->> 'location_days')::int = 2 and (k ->> 'expected')::int = 3);
+  perform t.ok('day: dashboard lost man-hours 20', (k ->> 'lost_hours')::numeric = 20);
+
+  -- cost (the PM sees cost)
+  c := public.cost_summary(t.id('td'), jsonb_build_object('from', t.d(), 'to', t.d()));
+  perform t.ok('day: labour cost R1 1,668 + R2 672 + R3 2,250 = 4,590', (c ->> 'total')::numeric = 4590);
+  perform t.ok('day: subcontractor cost 1,500 kg x 1.5 = 2,250', (c ->> 'sub_cost')::numeric = 2250);
+  perform t.ok('day: cost per man-hour (own and supplied labour) 2,340 / 184 = 12.72', (c ->> 'per_mh')::numeric = 12.72);
+  perform t.ok('day: plant cost 8 x 150 + 4 x 200 + 2 x 75 + 14 x 15 = 2,360', (c -> 'plant' ->> 'cost')::numeric = 2360);
+  perform t.ok('day: plant standing loss 2 x 75 + 2 of 14 h of the operator (30) = 180', (c -> 'plant' ->> 'idle_loss')::numeric = 180);
+  perform t.ok('day: site total 4,590 + 2,360 = 6,950', (c ->> 'site_total')::numeric = 6950);
+  select y into a from jsonb_array_elements(c -> 'by_activity') y where y ->> 'unit' = 'kg';
+  perform t.ok('day: rebar costs 1.50 a kg (labour only)', (a ->> 'per_unit')::numeric = 1.5 and (a ->> 'quantity')::numeric = 1500);
+  select y into a from jsonb_array_elements(c -> 'by_activity') y where y ->> 'unit' = 'm²';
+  perform t.ok('day: shuttering 83 m² for 2,094.71 = 25.24 a m²', (a ->> 'quantity')::numeric = 83 and (a ->> 'cost')::numeric = 2094.71 and (a ->> 'per_unit')::numeric = 25.24);
+  perform t.ok('day: R1''s idle 20 man-hours cost 245.29, shown as not on any activity', (c ->> 'unbooked')::numeric = 245.29 and (c ->> 'unbooked_mh')::numeric = 20);
+
+  -- the QS man-hours statement
+  q := public.qs_manhours(t.id('td'), t.d(), t.d());
+  select y into a from jsonb_array_elements(q -> 'contractors') y where y ->> 'contractor' = 'Asloob';
+  perform t.ok('day: QS Asloob normal 12 x 8 = 96, overtime 12 x 2 + 16 = 40, total 136', (a ->> 'normal')::numeric = 96 and (a ->> 'ot')::numeric = 40 and (a ->> 'total')::numeric = 136);
+  perform t.ok('day: QS man-hours add up to the day (256)', (select sum((y ->> 'total')::numeric) from jsonb_array_elements(q -> 'contractors') y) = 256);
+end $$;
+select t.logout();
+do $$ begin
+  perform t.ok('day: R1 carpenters 10 x (8 + (2 + 1.6) x 1.25) x 12 = 1,500; helpers 2 x 10.5 x 8 = 168',
+    (select cost from private.report_costs(array[t.id('d_r1')])) = 1668);
+end $$;
