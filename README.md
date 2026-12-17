@@ -82,8 +82,8 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
     badge (if the plan allows); it is kept out of prints.
 - **Build 4.2 (worked longer or shorter, one line per trade):**
   - "Did some of the crew work longer or shorter?" now sits below the crew and takes one line per trade, with
-    "+ Add another trade" (e.g. 1 carpenter +3 h, 1 steel fixer +2 h, 1 helper +4 h). Each person is paid their own
-    extra hours at their own trade's rate. The lines add up as extra man-hours (+9), never as a longer crew day;
+    "+ Add another trade" (e.g. 1 carpenter +3 h, 1 steel fixer +2 h, 1 helper +4 h). Each person's extra hours are costed at their own trade's rate for
+    efficiency and labour cost (not payroll). The lines add up as extra man-hours (+9), never as a longer crew day;
     only the longest stay limits how long a work line may be.
   - The trade list said nothing until the crew was entered; it now says "Add the crew above first" and fills in
     as trades are added. Reports, drafts and queued reports from 4.0 and 4.1 keep their one line.
