@@ -540,9 +540,10 @@ drop index if exists public.labour_rates_one;
 create unique index if not exists labour_rates_one_from on public.labour_rates (site_id, trade_id, coalesce(agency_id, '00000000-0000-0000-0000-000000000000'::uuid), valid_from);
 -- build 3.6: a crew report sent by someone who sends the manager's daily report counts as approved at once
 alter table public.reports add column if not exists self_approved boolean not null default false;
--- build 4.0: part of the crew stayed longer (e.g. 4 of 10 carpenters did 4 more hours). Those hours are overtime.
+-- build 4.0: part of the crew worked longer (e.g. 4 of 10 carpenters did 4 more hours: overtime) or shorter
+-- (late_hours below 0, e.g. 2 joined at 10:00 or left early: their missing hours come off overtime first, then normal hours).
 alter table public.reports add column if not exists late_workers integer not null default 0 check (late_workers >= 0);
-alter table public.reports add column if not exists late_hours numeric(4,1) not null default 0 check (late_hours between 0 and 12);
+alter table public.reports add column if not exists late_hours numeric(4,1) not null default 0 check (late_hours between -16 and 12);
 alter table public.reports add column if not exists late_trade_id uuid references public.trades (id);   -- the trade of those who stayed
 -- paid man-hours of the report: the whole crew's hours plus the extra hours of those who stayed longer
 alter table public.reports add column if not exists paid_mh numeric generated always as (workers * (normal_hours + ot_hours) + late_workers * late_hours) stored;
@@ -1027,8 +1028,9 @@ begin
       raise exception 'BAD_LATE' using hint = 'Stayed longer: pick the trade of those who stayed, and no more than that trade''s workers.';
     end if;
   end if;
-  if v_late_w < 0 or v_late_w > v_workers or v_late_h < 0 or v_late_h > 12 or (v_late_w > 0 and v_late_h < 0.5) or v_hours + v_late_h > 24 then
-    raise exception 'BAD_LATE' using hint = 'Stayed longer: up to the crew''s workers, 0.5 to 12 more hours, and 24 hours in all.';
+  if v_late_w < 0 or v_late_w > v_workers or v_late_h > 12 or (v_late_w > 0 and abs(v_late_h) < 0.5) or v_hours + v_late_h > 24
+     or (v_late_h < 0 and v_hours + v_late_h < 0.5) then
+    raise exception 'BAD_LATE' using hint = 'Longer or shorter: up to the crew''s workers, 0.5 to 12 more hours (24 in all), or fewer hours than the crew''s day.';
   end if;
   v_paid := v_workers * v_hours + v_late_w * v_late_h;
   if exists (select 1 from jsonb_array_elements(coalesce(p -> 'work', '[]')) x
@@ -1036,7 +1038,7 @@ begin
     raise exception 'WORK_LINE_INCOMPLETE' using hint = 'Every activity needs a quantity and the number of workers.';
   end if;
   if exists (select 1 from jsonb_array_elements(coalesce(p -> 'work', '[]')) x
-             where nullif(x ->> 'hours', '') is not null and ((x ->> 'hours')::numeric < 0.5 or (x ->> 'hours')::numeric > v_hours + v_late_h)) then
+             where nullif(x ->> 'hours', '') is not null and ((x ->> 'hours')::numeric < 0.5 or (x ->> 'hours')::numeric > v_hours + greatest(v_late_h, 0))) then
     raise exception 'WORK_HOURS' using hint = 'Hours on an activity must be between 0.5 and the hours worked.';
   end if;
   -- man-hours on activities cannot be more than the crew worked
@@ -1055,7 +1057,7 @@ begin
   end if;
   if exists (select 1 from jsonb_array_elements(v_idle) x where coalesce((x ->> 'workers')::integer, 0) > v_workers) then raise exception 'TOO_MANY_IDLE'; end if;
   if exists (select 1 from jsonb_array_elements(v_idle) x where coalesce((x ->> 'workers')::integer, 0) < 1
-             or coalesce((x ->> 'hours')::numeric, 0) < 0.5 or (x ->> 'hours')::numeric > greatest(v_hours + v_late_h, 0.5)) then
+             or coalesce((x ->> 'hours')::numeric, 0) < 0.5 or (x ->> 'hours')::numeric > greatest(v_hours + greatest(v_late_h, 0), 0.5)) then
     raise exception 'IDLE_LINE_INCOMPLETE' using hint = 'Every idle line needs workers and hours (up to the hours worked).';
   end if;
   if exists (select 1 from jsonb_array_elements(v_idle) x join public.idle_reasons i on i.id = nullif(x ->> 'reason_id', '')::uuid
@@ -1400,16 +1402,30 @@ revoke execute on function private.missing_people(uuid, uuid[], date) from publi
 
 -- build 4.0: workers and man-hours per contractor and trade, with the work each contractor did, for summaries.
 
--- build 4.0: extra hours per worker of one trade on a report, from "some stayed longer". The late hours belong to the
--- trade of those who stayed (shared over that trade's workers); other trades get none.
-create or replace function private.late_h(p_report uuid, p_trade uuid)
+-- build 4.0: hours per worker of one trade added (or taken off) by "some worked longer or shorter". They belong to
+-- the trade of those people, shared over that trade's workers; other trades get none. Longer = overtime. Shorter comes
+-- off each person's overtime first, then normal hours. late_ot + late_n = late_h.
+create or replace function private.late_ot(p_report uuid, p_trade uuid)
 returns numeric language plpgsql stable security definer set search_path = '' as $$
 begin
   return coalesce((select case when r.late_workers = 0 or r.late_trade_id is distinct from p_trade then 0
-                      else r.late_workers * r.late_hours / nullif((select x.workers from public.report_labour x where x.report_id = r.id and x.trade_id = p_trade), 0) end
+                      when r.late_hours > 0 then r.late_workers * r.late_hours
+                      else - r.late_workers * least(- r.late_hours, r.ot_hours) end
+                      / nullif((select x.workers from public.report_labour x where x.report_id = r.id and x.trade_id = p_trade), 0)
           from public.reports r where r.id = p_report), 0);
 end $$;
-revoke execute on function private.late_h(uuid, uuid) from public, anon, authenticated;
+create or replace function private.late_n(p_report uuid, p_trade uuid)
+returns numeric language plpgsql stable security definer set search_path = '' as $$
+begin
+  return coalesce((select case when r.late_workers = 0 or r.late_trade_id is distinct from p_trade or r.late_hours > 0 then 0
+                      else - r.late_workers * (- r.late_hours - least(- r.late_hours, r.ot_hours)) end
+                      / nullif((select x.workers from public.report_labour x where x.report_id = r.id and x.trade_id = p_trade), 0)
+          from public.reports r where r.id = p_report), 0);
+end $$;
+create or replace function private.late_h(p_report uuid, p_trade uuid)
+returns numeric language plpgsql stable security definer set search_path = '' as $$
+begin return private.late_ot(p_report, p_trade) + private.late_n(p_report, p_trade); end $$;
+revoke execute on function private.late_h(uuid, uuid), private.late_ot(uuid, uuid), private.late_n(uuid, uuid) from public, anon, authenticated;
 
 create or replace function private.contractor_table(p_ids uuid[], p_lang text)
 returns jsonb language sql stable security definer set search_path = '' as $$
@@ -3509,7 +3525,7 @@ language sql stable security definer set search_path = '' as $$
   -- build 3.8: a subcontractor's report costs its quantities x the subcontractor's unit rates, never hours x rate;
   -- "missing" then counts work lines with no unit rate
   select r.id,
-         case when g.kind = 'sub' then max(sw.cost) else sum(rl.workers * (r.normal_hours + (r.ot_hours + private.late_h(r.id, rl.trade_id)) * s.ot_factor) * rr.rate) end,
+         case when g.kind = 'sub' then max(sw.cost) else sum(rl.workers * (r.normal_hours + private.late_n(r.id, rl.trade_id) + (r.ot_hours + private.late_ot(r.id, rl.trade_id)) * s.ot_factor) * rr.rate) end,
          sum(rl.workers * (r.normal_hours + r.ot_hours + private.late_h(r.id, rl.trade_id))),
          (case when g.kind = 'sub' then max(sw.missing) else count(*) filter (where rr.rate is null) end)::integer
   from public.reports r join public.sites s on s.id = r.site_id join public.report_labour rl on rl.report_id = r.id
@@ -3527,7 +3543,7 @@ $$;
 create or replace function private.report_plant_crew(p_ids uuid[])
 returns table (report_id uuid, cost numeric, manhours numeric, missing integer)
 language sql stable security definer set search_path = '' as $$
-  select r.id, sum(rl.workers * (r.normal_hours + (r.ot_hours + private.late_h(r.id, rl.trade_id)) * s.ot_factor) * rr.rate), sum(rl.workers * (r.normal_hours + r.ot_hours + private.late_h(r.id, rl.trade_id))),
+  select r.id, sum(rl.workers * (r.normal_hours + private.late_n(r.id, rl.trade_id) + (r.ot_hours + private.late_ot(r.id, rl.trade_id)) * s.ot_factor) * rr.rate), sum(rl.workers * (r.normal_hours + r.ot_hours + private.late_h(r.id, rl.trade_id))),
          count(*) filter (where rr.rate is null)::integer
   from public.reports r join public.sites s on s.id = r.site_id join public.report_labour rl on rl.report_id = r.id
   join public.trades tr on tr.id = rl.trade_id and tr.plant
@@ -3910,8 +3926,8 @@ begin
   if p_to < p_from or p_to - p_from > 400 then raise exception 'BAD_RANGE'; end if;
   select language into v_lang from public.profiles where id = (select auth.uid());
   return private.qs_mark('manhours', (with x as (
-      select r.agency_id, rl.trade_id, r.status, rl.workers, rl.workers * r.normal_hours nmh, rl.workers * (r.ot_hours + private.late_h(r.id, rl.trade_id)) omh,
-             rl.workers * (r.normal_hours + (r.ot_hours + private.late_h(r.id, rl.trade_id)) * s.ot_factor) * rr.rate cost, ag.kind is distinct from 'sub' and rr.rate is null no_rate
+      select r.agency_id, rl.trade_id, r.status, rl.workers, rl.workers * (r.normal_hours + private.late_n(r.id, rl.trade_id)) nmh, rl.workers * (r.ot_hours + private.late_ot(r.id, rl.trade_id)) omh,
+             rl.workers * (r.normal_hours + private.late_n(r.id, rl.trade_id) + (r.ot_hours + private.late_ot(r.id, rl.trade_id)) * s.ot_factor) * rr.rate cost, ag.kind is distinct from 'sub' and rr.rate is null no_rate
       from public.reports r join public.sites s on s.id = r.site_id join public.report_labour rl on rl.report_id = r.id
       left join public.agencies ag on ag.id = r.agency_id
       cross join lateral (select case when ag.kind = 'sub' then null else private.rate_on(r.site_id, rl.trade_id, r.agency_id, r.report_date) end rate) rr

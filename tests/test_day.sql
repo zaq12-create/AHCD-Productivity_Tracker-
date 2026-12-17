@@ -1,5 +1,5 @@
 -- Build 4.0: one realistic site day on a clean site, with every figure worked out by hand first.
--- The hand workings are in docs/test-day.md; each check below quotes the figure it expects.
+-- Each check below spells out the hand working of the figure it expects (the same workings are in the 4.0 rules sheet).
 -- Runs after db_tests.sql (it reuses the t.* helpers) from tests/run_db_tests.sh.
 set client_min_messages = notice;
 
@@ -159,4 +159,22 @@ select t.logout();
 do $$ begin
   perform t.ok('day: R1 carpenters 10 x (8 + (2 + 1.6) x 1.25) x 12 = 1,500; helpers 2 x 10.5 x 8 = 168',
     (select cost from private.report_costs(array[t.id('d_r1')])) = 1668);
+end $$;
+-- 4.0: shorter days: 2 of R5's 6 helpers joined at 10:00 (2 h less: off their overtime first) on a crew day of 8 + 1
+select t.login(t.id('td_fa'));
+do $$ declare v uuid; begin
+  v := (public.save_report(t.rep(gen_random_uuid(), t.id('td_ta'), 'L7', t.id('ag_asloob'), 8, 1,
+    jsonb_build_array(jsonb_build_object('trade_id', t.id('tr_helper'), 'workers', 6)),
+    jsonb_build_array(jsonb_build_object('activity_id', t.id('ac_shuttering'), 'quantity', 20, 'workers', 4),
+                      jsonb_build_object('activity_id', t.id('ac_shuttering'), 'quantity', 7, 'workers', 2, 'hours', 7)),
+    '[]', jsonb_build_object('late_workers', 2, 'late_hours', -2))) ->> 'id')::uuid;
+  insert into t.ids values ('d_r5', v);
+  perform t.ok('day: shorter: paid man-hours 6 x 9 - 2 x 2 = 50', (select paid_mh from public.reports where id = v) = 50);
+end $$;
+select t.fails('day: shorter cannot take off more than the crew''s day', $q$ select public.save_report(t.rep(gen_random_uuid(), t.id('td_ta'), 'L8', t.id('ag_asloob'), 8, 0,
+    jsonb_build_array(jsonb_build_object('trade_id', t.id('tr_helper'), 'workers', 2)), '[]'::jsonb, '[]', jsonb_build_object('late_workers', 1, 'late_hours', -9))) $q$, 'BAD_LATE');
+select t.logout();
+do $$ begin
+  -- helpers 8 AED: 4 x (8 + 1 x 1.25) + 2 x (7 + 0) = 4 x 9.25 + 2 x 7 = 51 paid-hours: 408 AED (the 2 lost their 1 h overtime, then 1 h normal)
+  perform t.ok('day: shorter: cost 4 x 9.25 x 8 + 2 x 7 x 8 = 408', (select round(cost, 2) from private.report_costs(array[t.id('d_r5')])) = 408);
 end $$;
