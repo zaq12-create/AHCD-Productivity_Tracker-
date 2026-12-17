@@ -237,3 +237,53 @@ do $$ declare q jsonb; a jsonb; begin
   perform t.ok('day: per trade: cost 378 + 45 + 231 + 27.5 + 168 + 40 = 889.50', (select round(cost, 2) from private.report_costs(array[t.id('d_r6')])) = 889.5);
   perform t.ok('day: per trade: extra overtime per head, carpenters 3 / 3 = 1, helpers 4 / 2 = 2', private.late_ot(t.id('d_r6'), t.id('tr_carpenter')) = 1 and private.late_ot(t.id('d_r6'), t.id('tr_helper')) = 2);
 end $$;
+
+-- 4.3: idle time per trade. 3 carpenters and 2 steel fixers on 8 + 2 h; the 2 steel fixers waited 3 h for rebar.
+-- Carpenters 3 x 10.5 x 12 = 378, steel fixers 2 x 10.5 x 11 = 231: 609. A steel fixer's man-hour costs 11 x 10.5 / 10 = 11.55,
+-- so the idle time costs 2 x 3 x 11.55 = 69.30 (not the crew average), and the work carries the other 539.70.
+select t.login(t.id('td_fa'));
+do $$ declare v uuid; begin
+  v := (public.save_report(t.rep(gen_random_uuid(), t.id('td_ta'), 'L11', t.id('ag_asloob'), 8, 2,
+    jsonb_build_array(jsonb_build_object('trade_id', t.id('tr_carpenter'), 'workers', 3), jsonb_build_object('trade_id', t.id('tr_steel_fixer'), 'workers', 2)),
+    jsonb_build_array(jsonb_build_object('activity_id', t.id('ac_shuttering'), 'quantity', 15, 'workers', 3),
+                      jsonb_build_object('activity_id', t.id('ac_rebar'), 'quantity', 300, 'workers', 2, 'hours', 7)),
+    jsonb_build_array(jsonb_build_object('reason_id', t.id('ir_material'), 'trade_id', t.id('tr_steel_fixer'), 'workers', 2, 'hours', 3)))) ->> 'id')::uuid;
+  insert into t.ids values ('d_r7', v);
+  perform t.ok('day: idle per trade: the line keeps its trade', (select trade_id from public.report_idle where report_id = v) = t.id('tr_steel_fixer'));
+  perform t.ok('day: idle per trade: the report shows it', (public.get_report(v) -> 'idle' -> 0 ->> 'trade_id')::uuid = t.id('tr_steel_fixer'));
+end $$;
+select t.fails('day: idle per trade: the trade must be in the crew', $q$ select public.save_report(t.rep(gen_random_uuid(), t.id('td_ta'), 'L12', t.id('ag_asloob'), 8, 2,
+    jsonb_build_array(jsonb_build_object('trade_id', t.id('tr_carpenter'), 'workers', 3)),
+    jsonb_build_array(jsonb_build_object('activity_id', t.id('ac_shuttering'), 'quantity', 15, 'workers', 3, 'hours', 7)),
+    jsonb_build_array(jsonb_build_object('reason_id', t.id('ir_material'), 'trade_id', t.id('tr_helper'), 'workers', 3, 'hours', 3)))) $q$, 'IDLE_TRADE');
+select t.fails('day: idle per trade: no more idle people than the trade has', $q$ select public.save_report(t.rep(gen_random_uuid(), t.id('td_ta'), 'L12', t.id('ag_asloob'), 8, 2,
+    jsonb_build_array(jsonb_build_object('trade_id', t.id('tr_carpenter'), 'workers', 3), jsonb_build_object('trade_id', t.id('tr_steel_fixer'), 'workers', 2)),
+    jsonb_build_array(jsonb_build_object('activity_id', t.id('ac_shuttering'), 'quantity', 15, 'workers', 2)),
+    jsonb_build_array(jsonb_build_object('reason_id', t.id('ir_material'), 'trade_id', t.id('tr_steel_fixer'), 'workers', 3, 'hours', 10)))) $q$, 'IDLE_TRADE');
+select t.logout();
+do $$ begin
+  perform t.ok('day: idle per trade: a steel fixer''s man-hour costs 11 x 10.5 / 10 = 11.55', round(private.trade_mh_cost(t.id('d_r7'), t.id('tr_steel_fixer')), 2) = 11.55);
+  perform t.ok('day: idle per trade: idle cost 2 x 3 x 11.55 = 69.30', (select round(cost, 2) from private.idle_costs(array[t.id('d_r7')])) = 69.3);
+end $$;
+select t.login(t.id('td_qs'));
+do $$ declare q jsonb; a jsonb; begin
+  q := public.qs_delays(t.id('td'), t.d(), t.d());
+  select x into a from jsonb_array_elements(q -> 'lines') x where x ->> 'code' = (select report_code from public.reports where id = t.id('d_r7'));
+  perform t.ok('day: idle per trade: the delay record shows steel fixers, 6 man-hours, 69.30', a ->> 'trade' ilike '%steel%' and (a ->> 'manhours')::numeric = 6 and (a ->> 'cost')::numeric = 69.3);
+  perform t.ok('day: idle per trade: lost time by trade is listed', jsonb_array_length(q -> 'by_trade') >= 2);
+end $$;
+select t.logout();
+
+-- 4.3 sweep: the dashboard filtered to carpenters shows only the carpenters' lost time, not the steel fixers' 6 man-hours
+select t.login(t.id('td_pm'));
+do $$ declare a numeric; c numeric; begin
+  a := (public.dashboard(t.id('td'), 'exec', jsonb_build_object('from', t.d(), 'to', t.d())) -> 'kpi' ->> 'lost_hours')::numeric;
+  c := (public.dashboard(t.id('td'), 'exec', jsonb_build_object('from', t.d(), 'to', t.d(), 'trade_id', t.id('tr_carpenter'))) -> 'kpi' ->> 'lost_hours')::numeric;
+  perform t.ok('day: sweep: a trade filter leaves out the other trades'' lost time', a - c >= 6);
+end $$;
+select t.logout();
+-- 4.3 sweep: a contractor that bills overtime and days off at its plain rate (factors 1): 8 + 2 h is paid as 10 h
+update public.agencies set ot_factor = 1, offday_factor = 1 where id = t.id('ag_asloob');
+select t.ok('day: sweep: the contractor''s own factor 1 pays 8 + 2 h as 10 h', private.pay_h(t.id('d_r7'), t.id('tr_carpenter')) = 10);
+update public.agencies set ot_factor = null, offday_factor = null where id = t.id('ag_asloob');
+select t.ok('day: sweep: without its own factor the site''s applies again', private.pay_h(t.id('d_r7'), t.id('tr_carpenter')) in (10.5, 15));

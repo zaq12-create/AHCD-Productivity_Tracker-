@@ -323,8 +323,9 @@ select t.ok('register shows the report number and file count', (public.list_repo
 select t.logout();
 select t.login(t.id('eng'));
 select t.ok('daily summary adds up the day', (public.daily_summary(t.id('wf'), (now() at time zone 'Asia/Dubai')::date) -> 'totals' ->> 'reports')::int >= 2
-  and public.daily_summary(t.id('wf'), (now() at time zone 'Asia/Dubai')::date) -> 'missing' ? 'Tower B');
-select t.ok('missing reports lists towers with nothing today', public.missing_reports(t.id('wf'), (now() at time zone 'Asia/Dubai')::date) @> '[{"code":"TB"}]');
+  and (public.daily_summary(t.id('wf'), (now() at time zone 'Asia/Dubai')::date) -> 'missing' ? 'Tower B' or extract(isodow from (now() at time zone 'Asia/Dubai')::date) = 5));   -- on the Friday day off nothing is missing
+select t.ok('missing reports lists towers with nothing today (none on the Friday day off)', public.missing_reports(t.id('wf'), (now() at time zone 'Asia/Dubai')::date) @> '[{"code":"TB"}]'
+  or (extract(isodow from (now() at time zone 'Asia/Dubai')::date) = 5 and public.missing_reports(t.id('wf'), (now() at time zone 'Asia/Dubai')::date) = '[]'::jsonb));
 select t.logout();
 select t.login(t.id('ch'));
 select t.ok('the charge hand only sees his own towers in the missing list', not (public.missing_reports(t.id('wf'), (now() at time zone 'Asia/Dubai')::date) @> '[{"code":"TB"}]'));
@@ -405,7 +406,8 @@ select t.ok('register filters by idle cause and low efficiency', (public.list_re
 do $$ declare n jsonb; begin
   n := public.my_notifications(10) -> 'alerts';
   perform t.ok('bell alert: reports waiting for the engineer', n @> '[{"kind":"waiting"}]');
-  perform t.ok('bell alert: a tower with no report after the cut-off', n @> '[{"kind":"missing","names":["Tower B"]}]');
+  perform t.ok('bell alert: a tower with no report after the cut-off (none on the Friday day off)', n @> '[{"kind":"missing","names":["Tower B"]}]'
+    or (extract(isodow from (now() at time zone 'Asia/Dubai')::date) = 5 and not n @> '[{"kind":"missing"}]'));
   perform t.ok('bell alert: a report under 80%', n @> '[{"kind":"low_eff"}]');
 end $$;
 select t.ok('export has idle and equipment sheets', jsonb_array_length(public.export_data(t.id('wf'), 'loc', jsonb_build_object('from', (now() at time zone 'Asia/Dubai')::date - 1, 'to', (now() at time zone 'Asia/Dubai')::date)) -> 'equipment') = 1);
@@ -825,8 +827,9 @@ do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; fri date; begin
   perform t.ok('a place with no crew lead is not counted as a missing report', not exists (select 1 from jsonb_array_elements(public.missing_reports(t.id('wf'), d)) x where x ->> 'code' = 'NZ9'));
   perform t.ok('nothing is missing on the site''s day off (Friday)', jsonb_array_length(public.missing_reports(t.id('wf'), fri)) = 0);
   perform t.ok('the reports tile expects only crew places on working days',
-    (public.dashboard(t.id('wf'), 'loc', jsonb_build_object('from', d, 'to', d)) -> 'kpi' ->> 'expected')::int
-      = (select count(*) from private.my_locations(t.id('wf')) x where private.report_expected(x, d)));
+    coalesce((public.dashboard(t.id('wf'), 'loc', jsonb_build_object('from', d, 'to', d)) -> 'kpi' ->> 'expected')::int, 0)
+      = (select count(*) from private.my_locations(t.id('wf')) x where private.report_expected(x, d)
+           or exists (select 1 from public.reports r2 where r2.location_id = x and r2.report_date = d)));   -- a place that reported on a day off counts on both sides
 end $$;
 select t.logout();
 -- labour cost adds up and overtime is paid at the site's factor
@@ -835,7 +838,7 @@ do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; c jsonb; m nume
   c := public.cost_summary(t.id('wf'), jsonb_build_object('from', d - 60, 'to', d));
   perform t.ok('labour cost by activity plus time not on any activity adds up to the total',
     abs((c ->> 'total')::numeric - (select coalesce(sum((x ->> 'cost')::numeric), 0) from jsonb_array_elements(c -> 'by_activity') x) - (c ->> 'unbooked')::numeric) < 0.05);
-  select sum(rl.workers * (r.normal_hours + r.ot_hours * 1.25) * coalesce(ra.rate, rt.rate)) into m
+  select sum(rl.workers * (case when extract(isodow from r.report_date) = 5 then (r.normal_hours + r.ot_hours) * 1.5 else r.normal_hours + r.ot_hours * 1.25 end) * coalesce(ra.rate, rt.rate)) into m   -- 4.1: Friday (the day off) all at 1.5
   from public.reports r join public.report_labour rl on rl.report_id = r.id
   left join lateral (select rate from public.labour_rates x where x.site_id = r.site_id and x.trade_id = rl.trade_id and x.agency_id = r.agency_id
                       and x.valid_from <= r.report_date order by x.valid_from desc limit 1) ra on true

@@ -310,6 +310,9 @@ create table if not exists public.report_idle (
   line_no integer not null default 0
 );
 create index if not exists report_idle_report on public.report_idle (report_id);
+-- build 4.3: whose time was lost: the trade of the idle workers (e.g. steel fixers waiting for material while the
+-- carpenters worked). Costed at that trade's rate. Lines sent before 4.3 have none and use the crew's average.
+alter table public.report_idle add column if not exists trade_id uuid references public.trades (id);
 insert into public.report_idle (report_id, reason_id, workers, hours, note, line_no)
 select r.id, r.idle_reason_id, r.idle_workers, least(greatest(r.normal_hours + r.ot_hours, 0.5), 28), r.idle_other, 1
 from public.reports r where r.idle_workers > 0 and not exists (select 1 from public.report_idle i where i.report_id = r.id);
@@ -450,6 +453,11 @@ alter table public.sites add column if not exists days_off smallint[] not null d
 alter table public.sites add column if not exists ot_factor numeric(4,2) not null default 1.25;
 -- build 4.1: every hour worked on a site day off or a public holiday is paid at this factor (no overtime factor on top)
 alter table public.sites add column if not exists offday_factor numeric(4,2) not null default 1.5;
+-- build 4.3: a contractor can have its own overtime and day-off factors; empty means the site's
+alter table public.agencies add column if not exists ot_factor numeric(4,2);
+alter table public.agencies add column if not exists offday_factor numeric(4,2);
+do $$ begin alter table public.agencies add constraint agencies_b43_ok check ((ot_factor is null or ot_factor between 1 and 3) and (offday_factor is null or offday_factor between 1 and 3));
+exception when duplicate_object then null; end $$;
 do $$ begin alter table public.sites add constraint sites_b41_ok check (offday_factor between 1 and 3);
 exception when duplicate_object then null; end $$;
 -- build 3.7: the plant team logs machines (foremen stop), and when plant logs are due
@@ -1113,6 +1121,22 @@ begin
              or coalesce((x ->> 'hours')::numeric, 0) < 0.5 or (x ->> 'hours')::numeric > greatest(v_hours + greatest(v_late_h, 0), 0.5)) then
     raise exception 'IDLE_LINE_INCOMPLETE' using hint = 'Every idle line needs workers and hours (up to the hours worked).';
   end if;
+  -- build 4.3: an idle line's trade must be in the crew (not operators or riggers); no more idle people than the trade has,
+  -- and no more idle man-hours for a trade than that trade worked
+  if exists (select 1 from jsonb_array_elements(v_idle) x
+       left join public.trades t on t.id = nullif(x ->> 'trade_id', '')::uuid
+       left join lateral (select sum((l ->> 'workers')::integer) w from jsonb_array_elements(coalesce(p -> 'labour', '[]')) l
+                          where nullif(l ->> 'trade_id', '')::uuid = t.id and coalesce((l ->> 'workers')::integer, 0) > 0) lw on true
+       where nullif(x ->> 'trade_id', '') is not null and (t.id is null or t.plant or lw.w is null or (x ->> 'workers')::integer > lw.w)) then
+    raise exception 'IDLE_TRADE' using hint = 'Each idle line: pick a trade of the crew, and no more idle workers than that trade has.';
+  end if;
+  if exists (select 1 from (select x ->> 'trade_id' tid, sum((x ->> 'workers')::integer * (x ->> 'hours')::numeric) mh
+                            from jsonb_array_elements(v_idle) x where nullif(x ->> 'trade_id', '') is not null group by 1) z
+       where z.mh > (select coalesce(sum((l ->> 'workers')::integer), 0) from jsonb_array_elements(coalesce(p -> 'labour', '[]')) l
+                     where l ->> 'trade_id' = z.tid and coalesce((l ->> 'workers')::integer, 0) > 0) * v_hours
+                  + coalesce((select sum((y ->> 'workers')::integer * (y ->> 'hours')::numeric) from jsonb_array_elements(v_late) y where y ->> 'trade_id' = z.tid), 0) + 0.01) then
+    raise exception 'IDLE_TRADE' using hint = 'Idle time for a trade comes to more man-hours than that trade worked.';
+  end if;
   if exists (select 1 from jsonb_array_elements(v_idle) x join public.idle_reasons i on i.id = nullif(x ->> 'reason_id', '')::uuid
              where i.key = 'other' and length(trim(coalesce(x ->> 'note', ''))) < 3) then
     raise exception 'IDLE_OTHER_NEEDED' using hint = 'You picked Other: type the reason.';
@@ -1232,9 +1256,9 @@ begin
     raise exception 'UNKNOWN_ACTIVITY';
   end if;
 
-  insert into public.report_idle (report_id, reason_id, workers, hours, note, line_no)
+  insert into public.report_idle (report_id, reason_id, workers, hours, note, line_no, trade_id)
   select v_id, (select i.id from public.idle_reasons i where i.id = nullif(x.v ->> 'reason_id', '')::uuid and (i.site_id is null or i.site_id = v_loc.site_id)),
-         (x.v ->> 'workers')::integer, (x.v ->> 'hours')::numeric, left(trim(coalesce(x.v ->> 'note', '')), 200), x.n
+         (x.v ->> 'workers')::integer, (x.v ->> 'hours')::numeric, left(trim(coalesce(x.v ->> 'note', '')), 200), x.n, nullif(x.v ->> 'trade_id', '')::uuid
   from jsonb_array_elements(v_idle) with ordinality x(v, n);
 
   insert into public.report_equipment (report_id, equipment_id, units, hours_used, hours_idle, note, line_no)
@@ -1381,6 +1405,9 @@ begin
       'late_mh', (select coalesce(sum(x.workers * x.hours), 0) from public.report_late x where x.report_id = r.id),
       'idle', r.idle_workers, 'lost', (select sum(i.workers * i.hours) from public.report_idle i where i.report_id = r.id),
       'status', r.status, 'updated_at', r.updated_at, 'report_code', r.report_code, 'late', r.late,
+      -- build 4.3: why it was sent back, on the list itself
+      'return_note', case when r.status = 'returned' then (select e.actor_name || ': ' || e.comment from public.report_events e
+                     where e.report_id = r.id and e.action in ('return', 'reopen') order by e.at desc limit 1) end,
       'files', (select count(*) from public.report_photos ph where ph.report_id = r.id),
       'eff', case when w.s > 0 then round(w.e / w.s, 4) end, 'norm_pending', coalesce(w.pending, 0))
       order by array_position(v_ids, r.id)), '[]')
@@ -1413,8 +1440,8 @@ begin
              from private.work_lines(array[v_r.id]) wl join public.report_work rw on rw.id = wl.work_id join public.activities a on a.id = wl.activity_id),
     'eff', (select case when sum(spent) > 0 then round(sum(earned) / sum(spent), 4) end from private.work_lines(array[v_r.id])),
     'idle', (select coalesce(jsonb_agg(jsonb_build_object('reason_id', i.reason_id, 'key', ir.key, 'labels', ir.labels, 'workers', i.workers,
-                'hours', i.hours, 'note', i.note, 'lost', i.workers * i.hours) order by i.line_no), '[]')
-             from public.report_idle i left join public.idle_reasons ir on ir.id = i.reason_id where i.report_id = v_r.id),
+                'hours', i.hours, 'note', i.note, 'lost', i.workers * i.hours, 'trade_id', i.trade_id, 'trade_key', tr.key, 'trade_labels', tr.labels) order by i.line_no), '[]')
+             from public.report_idle i left join public.idle_reasons ir on ir.id = i.reason_id left join public.trades tr on tr.id = i.trade_id where i.report_id = v_r.id),
     'equipment', (select coalesce(jsonb_agg(jsonb_build_object('equipment_id', e.equipment_id, 'key', et.key, 'labels', et.labels, 'units', e.units,
                 'hours_used', e.hours_used, 'hours_idle', e.hours_idle, 'note', e.note) order by e.line_no), '[]')
              from public.report_equipment e join public.equipment_types et on et.id = e.equipment_id where e.report_id = v_r.id),
@@ -1562,8 +1589,9 @@ begin
         'workers', coalesce(sum(case when v_trade is null then r.workers else (select rl.workers from public.report_labour rl where rl.report_id = r.id and rl.trade_id = v_trade) end), 0),
         'manhours', coalesce(sum(case when v_trade is null then r.paid_mh else (select rl.workers from public.report_labour rl where rl.report_id = r.id and rl.trade_id = v_trade)
                                  * (r.normal_hours + r.ot_hours + private.late_h(r.id, v_trade)) end), 0),
-        'idle', coalesce(sum(r.idle_workers), 0),
-        'lost_hours', (select coalesce(sum(i.workers * i.hours), 0) from public.report_idle i where i.report_id = any (v_reports)),
+        'idle', case when v_trade is null then coalesce(sum(r.idle_workers), 0)
+                else (select coalesce(sum(i.workers), 0) from public.report_idle i where i.report_id = any (v_reports) and (i.trade_id = v_trade or i.trade_id is null)) end,
+        'lost_hours', (select coalesce(sum(i.workers * i.hours), 0) from public.report_idle i where i.report_id = any (v_reports) and (v_trade is null or i.trade_id = v_trade or i.trade_id is null)),
         'equip_used', (select coalesce(sum(e.units * e.hours_used), 0) from public.report_equipment e where e.report_id = any (v_reports)),
         'equip_idle', (select coalesce(sum(e.units * e.hours_idle), 0) from public.report_equipment e where e.report_id = any (v_reports)),
         'eff', (select case when sum(spent) > 0 then round(sum(earned) / sum(spent), 4) end from _wl),
@@ -1605,7 +1633,8 @@ begin
               from _wl w group by 1) z join public.activities a on a.id = z.activity_id),
     'idle', (select coalesce(jsonb_agg(jsonb_build_object('id', i.id, 'key', i.key, 'label', coalesce(private.label(i.labels, i.key, v_lang), '—'),
           'workers', z.w, 'hours', z.h) order by z.h desc), '[]')
-        from (select ri.reason_id, sum(ri.workers) w, sum(ri.workers * ri.hours) h from public.report_idle ri where ri.report_id = any (v_reports) group by 1) z
+        from (select ri.reason_id, sum(ri.workers) w, sum(ri.workers * ri.hours) h from public.report_idle ri where ri.report_id = any (v_reports)
+                and (v_trade is null or ri.trade_id = v_trade or ri.trade_id is null) group by 1) z
         left join public.idle_reasons i on i.id = z.reason_id),
     'equipment', (select coalesce(jsonb_agg(jsonb_build_object('id', et.id, 'key', et.key, 'label', private.label(et.labels, et.key, v_lang),
           'used', z.u, 'idle', z.i, 'reports', z.n) order by z.u + z.i desc), '[]')
@@ -1748,7 +1777,7 @@ begin
                   from public.locations where site_id = p_site and removed_at is null),
     'equipment_types', (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'key', key, 'labels', labels, 'active', active, 'shared', site_id is null) order by sort_order, key), '[]')
                from public.equipment_types where site_id is null or site_id = p_site),
-    'agencies', (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'name', name, 'active', active, 'kind', kind) order by name), '[]') from public.agencies where site_id = p_site),
+    'agencies', (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'name', name, 'active', active, 'kind', kind, 'ot_factor', ot_factor, 'offday_factor', offday_factor) order by name), '[]') from public.agencies where site_id = p_site),
     'trades', (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'key', key, 'labels', labels, 'active', active, 'shared', site_id is null) order by sort_order, key), '[]')
                from public.trades where site_id is null or site_id = p_site),
     'idle_reasons', (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'key', key, 'labels', labels, 'active', active, 'shared', site_id is null, 'party', party) order by sort_order, key), '[]')
@@ -2321,9 +2350,9 @@ create or replace function private.pay_h(p_report uuid, p_trade uuid)
 returns numeric language plpgsql stable security definer set search_path = '' as $$
 declare v_n numeric; v_o numeric; v_ot numeric; v_off numeric;
 begin
-  select r.normal_hours + private.late_n(r.id, p_trade), r.ot_hours + private.late_ot(r.id, p_trade), s.ot_factor, s.offday_factor
+  select r.normal_hours + private.late_n(r.id, p_trade), r.ot_hours + private.late_ot(r.id, p_trade), coalesce(a.ot_factor, s.ot_factor), coalesce(a.offday_factor, s.offday_factor)
     into v_n, v_o, v_ot, v_off
-    from public.reports r join public.sites s on s.id = r.site_id where r.id = p_report;
+    from public.reports r join public.sites s on s.id = r.site_id left join public.agencies a on a.id = r.agency_id where r.id = p_report;
   if v_n is null then return 0; end if;
   if private.offday(p_report) then return (v_n + v_o) * v_off; end if;
   return v_n + v_o * v_ot;
@@ -3647,6 +3676,28 @@ language sql stable security definer set search_path = '' as $$
 $$;
 revoke execute on function private.report_plant_crew(uuid[]) from public, anon, authenticated;
 
+-- build 4.3: what one man-hour of a trade cost on a report (null for subcontractors and missing rates)
+create or replace function private.trade_mh_cost(p_report uuid, p_trade uuid)
+returns numeric language plpgsql stable security definer set search_path = '' as $$
+begin
+  if p_trade is null then return null; end if;
+  return (select private.rate_on(r.site_id, p_trade, r.agency_id, r.report_date) * private.pay_h(r.id, p_trade)
+                 / nullif(r.normal_hours + r.ot_hours + private.late_h(r.id, p_trade), 0)
+          from public.reports r left join public.agencies g on g.id = r.agency_id
+          where r.id = p_report and g.kind is distinct from 'sub');
+end $$;
+revoke execute on function private.trade_mh_cost(uuid, uuid) from public, anon, authenticated;
+-- build 4.3: idle time of each report, costed at the idle trade's own rate (the crew's average when no trade)
+create or replace function private.idle_costs(p_ids uuid[])
+returns table (report_id uuid, manhours numeric, cost numeric)
+language sql stable security definer set search_path = '' as $$
+  select ri.report_id, sum(ri.workers * ri.hours),
+         sum(ri.workers * ri.hours * coalesce(private.trade_mh_cost(ri.report_id, ri.trade_id), c.cost / nullif(c.manhours, 0)))
+  from public.report_idle ri join private.report_costs(p_ids) c on c.report_id = ri.report_id
+  where ri.report_id = any (p_ids) group by 1
+$$;
+revoke execute on function private.idle_costs(uuid[]) from public, anon, authenticated;
+
 -- Labour cost and cost per unit of work, same filters as the dashboard (from, to, locations).
 create or replace function public.cost_summary(p_site uuid, f jsonb)
 returns jsonb language plpgsql stable security definer set search_path = '' as $$
@@ -3668,9 +3719,10 @@ begin
     -- build 3.8: a subcontractor's work line costs its quantity x unit rate; everyone else shares the report's cost by man-hours
     lines as (select w.activity_id, w.quantity,
                      case when g.kind = 'sub' then w.quantity * private.sub_rate_on(r.site_id, r.agency_id, w.activity_id, r.report_date)
-                          else w.workers * coalesce(w.hours, r.normal_hours + r.ot_hours) * (c.cost / nullif(c.manhours, 0)) end cost
+                          else w.workers * coalesce(w.hours, r.normal_hours + r.ot_hours)
+                               * ((c.cost - coalesce(ic.cost, 0)) / nullif(c.manhours - coalesce(ic.manhours, 0), 0)) end cost
               from public.report_work w join public.reports r on r.id = w.report_id left join public.agencies g on g.id = r.agency_id
-              join c on c.report_id = r.id where w.report_id = any (v_ids)),
+              join c on c.report_id = r.id left join private.idle_costs(v_ids) ic on ic.report_id = r.id where w.report_id = any (v_ids)),
     hc as (select c.* from c join public.reports r on r.id = c.report_id left join public.agencies g on g.id = r.agency_id where g.kind is distinct from 'sub'),
     -- build 3.9: plant crew on crew reports, charged as plant cost to the report's activities by man-hours
     pc as (select * from private.report_plant_crew(v_ids)),
@@ -3806,6 +3858,15 @@ begin
       raise exception 'NAME_TAKEN' using hint = 'Another contractor has this name.'; end if;
     update public.agencies set name = coalesce(trim(p ->> 'name'), name), active = coalesce((p ->> 'active')::boolean, active),
       kind = case when p ? 'kind' then v_kind else kind end
+    where id = v_id and site_id = p_site;
+  end if;
+  -- build 4.3: its own overtime and day-off factors (empty: the site's)
+  if p ? 'ot_factor' or p ? 'offday_factor' then
+    if coalesce(nullif(p ->> 'ot_factor', '')::numeric, 1) not between 1 and 3 or coalesce(nullif(p ->> 'offday_factor', '')::numeric, 1) not between 1 and 3 then
+      raise exception 'BAD_FACTOR'; end if;
+    update public.agencies set
+      ot_factor = case when p ? 'ot_factor' then nullif(p ->> 'ot_factor', '')::numeric else ot_factor end,
+      offday_factor = case when p ? 'offday_factor' then nullif(p ->> 'offday_factor', '')::numeric else offday_factor end
     where id = v_id and site_id = p_site;
   end if;
   return v_id;
@@ -4066,12 +4127,14 @@ begin
   return private.qs_mark('delays', (with c as (select * from private.report_costs(v_ids)),
     x as (select r.report_date, r.report_code, r.status, l.name loc, l.sort_order lso, coalesce(g.name, '—') contractor, g.kind, r.author_name,
             coalesce(private.label(ir.labels, ir.key, v_lang), '') cause, coalesce(ir.party, '') party, ri.note, ri.workers, ri.hours, ri.workers * ri.hours mh,
-            case when g.kind = 'sub' then null else ri.workers * ri.hours * (c.cost / nullif(c.manhours, 0)) end cost,
+            case when g.kind = 'sub' then null else ri.workers * ri.hours * coalesce(private.trade_mh_cost(r.id, ri.trade_id), c.cost / nullif(c.manhours, 0)) end cost,
+            coalesce(private.label(itr.labels, itr.key, v_lang), '') trade,
             -- build 3.8: the work those hours should have produced, on the crew's main activity that day
             -- (the approved norm, else the crew's own output per man-hour that day)
             round(ri.workers * ri.hours * wk.per_mh, 2) lost, wk.unit lost_unit, wk.act lost_activity
           from public.report_idle ri join public.reports r on r.id = ri.report_id join public.locations l on l.id = r.location_id
           left join public.agencies g on g.id = r.agency_id left join public.idle_reasons ir on ir.id = ri.reason_id
+          left join public.trades itr on itr.id = ri.trade_id
           left join c on c.report_id = r.id
           left join lateral (select a.unit, private.label(a.labels, a.key, v_lang) act,
                 coalesce((select n.rate from public.activity_norms n where n.activity_id = w.activity_id and n.effective_from <= r.report_date
@@ -4083,7 +4146,7 @@ begin
     select jsonb_build_object('from', p_from, 'to', p_to, 'costs', v_cost,
       'total_mh', coalesce((select sum(mh) from x), 0), 'total_cost', case when v_cost then round((select sum(cost) from x), 2) end,
       'lines', (select coalesce(jsonb_agg(jsonb_build_object('date', report_date, 'code', report_code, 'status', status, 'location', loc,
-            'contractor', contractor, 'kind', kind, 'by', author_name, 'cause', cause, 'party', party, 'note', note, 'workers', workers, 'hours', hours, 'manhours', mh,
+            'contractor', contractor, 'kind', kind, 'by', author_name, 'cause', cause, 'trade', trade, 'party', party, 'note', note, 'workers', workers, 'hours', hours, 'manhours', mh,
             'cost', case when v_cost then round(cost, 2) end, 'lost', lost, 'lost_unit', lost_unit, 'lost_activity', lost_activity)
             order by report_date, lso, contractor), '[]') from x),
       'lost_by_activity', (select coalesce(jsonb_agg(jsonb_build_object('activity', lost_activity, 'unit', lost_unit, 'lost', lost) order by lost desc), '[]')
@@ -4094,6 +4157,9 @@ begin
       'by_contractor', (select coalesce(jsonb_agg(jsonb_build_object('contractor', contractor, 'kind', kind, 'manhours', mh,
             'cost', case when v_cost then round(cost, 2) end) order by mh desc), '[]')
           from (select contractor, kind, sum(mh) mh, sum(cost) cost from x group by 1, 2) z),
+      -- build 4.3: lost time by trade (lines sent before 4.3 show as "whole crew")
+      'by_trade', (select coalesce(jsonb_agg(jsonb_build_object('trade', trade, 'manhours', mh, 'cost', case when v_cost then round(cost, 2) end) order by mh desc), '[]')
+          from (select trade, sum(mh) mh, sum(cost) cost from x group by 1) z),
       -- build 4.0: whose risk the lost time was (set per cause in Lists)
       'by_party', (select coalesce(jsonb_agg(jsonb_build_object('party', party, 'manhours', mh, 'cost', case when v_cost then round(cost, 2) end) order by mh desc), '[]')
           from (select party, sum(mh) mh, sum(cost) cost from x group by 1) z),

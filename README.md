@@ -1,6 +1,6 @@
 # AHCD Productivity Tracker
 
-Build 4.2. A phone app for daily labour and productivity reports on construction sites. It runs on
+Build 4.3. A phone app for daily labour and productivity reports on construction sites. It runs on
 **Netlify** (the app) and **Supabase** (the database, sign-in and photos), the same way as the Site
 Observation Tracker, and installs on a phone from the browser. It has no build step and no other server.
 
@@ -80,6 +80,20 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
     and Consultant each on its own line. The daily summary prints on one A4 page.
   - Netlify's "Powered by Netlify" badge: turn it off under Project configuration › General › Powered by Netlify
     badge (if the plan allows); it is kept out of prints.
+- **Build 4.3 (idle time per trade, reasons for sending back, one form for several contractors):**
+  - **Idle time per trade:** each idle line says whose time was lost (e.g. the 2 steel fixers waiting 3 h for rebar,
+    not the carpenters). It is costed at that trade's rate (the line's trade, or the crew average for older lines),
+    and the work lines carry the rest. The QS delay record shows the trade and a "Lost time by trade" table. The
+    dashboard's trade filter now shows only that trade's lost time.
+  - **Reasons for sending back, everywhere:** a returned crew report, area or manager rollup, plant report or QS
+    statement shows a red box at the top, "Sent back by ... on ...: reason", and the reason sits in the checker's
+    signature box in the sign-offs. The register shows the reason under "Returned".
+  - **One form for several contractors:** "Add another contractor to this form" adds a tab for each contractor
+    (direct, manpower supply, subcontract). Each tab has its own crew, hours, work, lost time, machines and notes;
+    the day, shift, place and the sender's signature are shared. One "Send 2 reports" checks every tab first and
+    saves one report per contractor. Home lists the form once.
+  - **Overtime and day off per contractor:** a contractor can have its own overtime and day-off factors (e.g. 1
+    for a manpower supply firm that bills overtime at its plain rate); empty uses the site's.
 - **Build 4.2 (worked longer or shorter, one line per trade):**
   - "Did some of the crew work longer or shorter?" now sits below the crew and takes one line per trade, with
     "+ Add another trade" (e.g. 1 carpenter +3 h, 1 steel fixer +2 h, 1 helper +4 h). Each person's extra hours are costed at their own trade's rate for
@@ -295,8 +309,8 @@ an ID that was switched off is brought back.
 
 ## Checks
 
-- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (490 checks).
-- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (213 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
+- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (501 checks).
+- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (226 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
 
 ## Planned (not built yet)
 
@@ -307,7 +321,7 @@ an ID that was switched off is brought back.
 
 ## Status
 
-Build 4.2 is ready to field-test. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
+Build 4.3 is ready to field-test. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
 re-run). It has been checked on a local copy of the database and in phone-sized and computer-sized browsers,
 not yet on a live Supabase project or on real phones. The productivity norms start empty and are agreed per activity, and Hindi, Urdu and
 Arabic need checking by site staff.

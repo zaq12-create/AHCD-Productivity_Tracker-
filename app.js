@@ -3,7 +3,7 @@
    Every read and write goes through a database function (see sql/001_setup.sql),
    so the rules live in one place and each screen needs one request. */
 'use strict';
-const APP_BUILD = '4.2';
+const APP_BUILD = '4.3';
 const CFG = window.WF_CONFIG || {};
 const sb = window.supabase.createClient(CFG.url, CFG.anonKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'wf-auth' }
@@ -1135,6 +1135,19 @@ function annForm(a){
     });
 }
 
+/* build 4.3: anything sent back says why, where it is seen first: a red box at the top, and in place of the
+   checker's signature in the sign-offs (crew reports, combined reports, plant reports, QS statements). */
+const SENT_BACK = new Set(['return', 'reopen', 'send_back']);
+function sentBackBanner(events, status){
+  if(status !== 'returned') return '';
+  const ev = [...(events || [])].reverse().find((x) => SENT_BACK.has(x.action)); if(!ev) return '';
+  return '<div class="card sent-back" id="sentBack"><b>↩️ ' + esc(t('sent_back_by', { n: ev.name, d: fmtTime(ev.at) })) + '</b><p>' + esc(ev.comment || '') + '</p></div>';
+}
+function sigCell(ev){
+  if(ev.signature && /^data:image\/png;base64,/.test(ev.signature)) return '<img src="' + ev.signature + '" alt="' + esc(t('signature_of', { n: ev.name })) + '">';
+  if(SENT_BACK.has(ev.action) && ev.comment) return '<span class="sent-back-sig">↩️ ' + esc(t('sent_back_sig', { n: ev.name, d: fmtTime(ev.at) })) + ': ' + esc(ev.comment) + '</span>';
+  return '<span class="mute">–</span>';
+}
 /* ========================================================= REPORT ENTRY */
 /* build 4.1: reports in progress. A foreman can keep several reports open through the day (one per place or contractor),
    adding work as it is done; each is saved on the phone with every change, per person and site, through sign-out,
@@ -1152,16 +1165,23 @@ function drafts(){
 function dropDraft(e){ if(!e || !dKey(e)) return; const m = drafts(); delete m[dKey(e)]; store.set(draftsKey(), m); }
 function draftList(){ return Object.values(drafts()).filter((x) => x && x.site_id === state.siteId).sort((a, b) => (b.saved_at || 0) - (a.saved_at || 0)); }
 function draftsHtml(skipId){
-  const list = draftList().filter((x) => dKey(x) !== skipId);
+  const cur = skipId ? (entry && dKey(entry) === skipId ? entry : drafts()[skipId]) : null, seen = new Set();
+  const list = draftList().filter((x) => {
+    if(dKey(x) === skipId) return false;
+    if(!x.group) return true;
+    if((cur && cur.group === x.group) || seen.has(x.group)) return false;
+    seen.add(x.group); return true;
+  });
   if(!list.length) return '';
   return '<div class="card" id="drafts" style="border-color:var(--brand)"><h2>📝 ' + esc(t('in_progress')) + '</h2>' + list.map((x) => {
-    const loc = (state.data.locations || []).find((l) => l.id === x.location_id), ag = (state.data.agencies || []).find((a) => a.id === x.agency_id);
+    const loc = (state.data.locations || []).find((l) => l.id === x.location_id), grp = groupMembers(x);
+    const ag = grp.length > 1 ? { name: grp.map(agName).join(' + ') } : (state.data.agencies || []).find((a) => a.id === x.agency_id);
     const old = x.report_date && x.report_date < todayStr();
     return '<div class="row" style="justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding:6px 0"><span>' +
       (x.mode === 'edit' ? '<span class="badge">' + esc(t('edit_report')) + '</span> ' : '') +
       '<b>' + esc(loc ? loc.name : t('no_place_yet')) + '</b>' + (x.floor ? ' ' + esc(x.floor) : '') + (ag ? ' · ' + esc(ag.name) : '') +
       '<br><small class="mute"><span' + (old ? ' class="badge b-warn"' : '') + '>' + esc(fmtDate(x.report_date)) + '</span> · ' +
-      esc(t('n_work_lines', { n: (x.work || []).length })) + (x.saved_at ? ' · ' + esc(t('saved_at', { t: new Intl.DateTimeFormat('en-GB', { timeZone: CFG.timeZone || 'Asia/Dubai', hour: '2-digit', minute: '2-digit' }).format(new Date(x.saved_at)) })) : '') + '</small></span>' +
+      esc(t('n_work_lines', { n: grp.reduce((a, y) => a + (y.work || []).length, 0) })) + (x.saved_at ? ' · ' + esc(t('saved_at', { t: new Intl.DateTimeFormat('en-GB', { timeZone: CFG.timeZone || 'Asia/Dubai', hour: '2-digit', minute: '2-digit' }).format(new Date(x.saved_at)) })) : '') + '</small></span>' +
       '<span class="row" style="gap:6px;flex-wrap:nowrap"><button class="btn s" data-dopen="' + esc(dKey(x)) + '">' + esc(t('continue')) + '</button>' +
       '<button class="btn s" data-ddel="' + esc(dKey(x)) + '" aria-label="' + esc(t('throw_away')) + '">🗑</button></span></div>';
   }).join('') + '<p class="hint">' + esc(t('in_progress_help')) + '</p></div>';
@@ -1172,7 +1192,8 @@ function bindDrafts(){
     const o = ev.target.closest('[data-dopen]');
     if(o){ const d = drafts()[o.dataset.dopen]; if(d){ if(entry && state.view === 'new') saveDraftIfUsed(); entry = d; if(state.view === 'new') renderEntry(); else go('new'); } return; }
     const x = ev.target.closest('[data-ddel]');
-    if(x && await confirmBox(t('throw_away_q'), t('throw_away'))){ const d = drafts()[x.dataset.ddel]; if(d) dropDraft(d); if(entry && dKey(entry) === x.dataset.ddel) entry = null; render(); }
+    if(x && await confirmBox(t('throw_away_q'), t('throw_away'))){ const d = drafts()[x.dataset.ddel]; const all = d ? groupMembers(d) : [];
+      all.forEach(dropDraft); if(entry && all.some((y) => dKey(y) === dKey(entry))) entry = null; render(); }
   });
 }
 // a blank report nobody has typed into is not kept as in progress
@@ -1203,7 +1224,57 @@ function saveDraft(){
   if(!entry || !dKey(entry)) return;
   entry.saved_at = Date.now();
   const m = drafts(); m[dKey(entry)] = entry;
+  if(entry.group) Object.values(m).forEach((x) => { if(x && x !== entry && x.group === entry.group && dKey(x) !== dKey(entry)){ GROUP_SHARED.forEach((k) => { x[k] = entry[k]; }); x.saved_at = entry.saved_at; } });
   if(!store.set(draftsKey(), m)){ entry.photos = []; m[dKey(entry)] = entry; store.set(draftsKey(), m); toast(t('storage_full')); }
+}
+/* build 4.3: one form for several contractors (direct, manpower supply, subcontract). Each contractor is a section of
+   its own (crew, hours, work, lost time, machines, notes) and is saved as its own report, but the day, shift, place
+   and the sender's signature are shared, and one Send sends them all. A section is a draft with the same e.group. */
+const GROUP_SHARED = ['site_id', 'report_date', 'shift', 'location_id', 'floor', 'floorNew', 'signature', 'weather'];
+function groupMembers(e){
+  if(!e) return [];
+  if(!e.group) return [e];
+  const others = Object.values(drafts()).filter((x) => x && x.group === e.group && dKey(x) !== dKey(e));
+  return [e, ...others].sort((a, b) => (a.gpos || 0) - (b.gpos || 0));
+}
+const agName = (x) => { const a = ((state.data && state.data.agencies) || []).find((y) => y.id === x.agency_id); return a ? a.name : t('no_contractor_yet'); };
+const menOf = (x) => Object.values(x.labour || {}).reduce((a, b) => a + (+b || 0), 0);
+function drawGroupStrip(){
+  const box = $('#eGroupBox'); if(!box || !entry) return;
+  const e = entry, list = e.mode === 'new' ? groupMembers(e) : [e];
+  if(list.length < 2){ box.innerHTML = ''; return; }
+  box.innerHTML = '<div class="card" id="eGroup" style="border-color:var(--brand)"><h2 class="lhead">👷 ' + esc(t('group_title', { n: list.length })) + '</h2>' +
+    '<div class="chips" role="tablist">' + list.map((x, i) => '<button type="button" class="chip" role="tab" aria-pressed="' + (x === e) + '" aria-selected="' + (x === e) + '" data-gk="' + esc(dKey(x)) + '">' +
+      (i + 1) + '. ' + esc(agName(x)) + ' <span class="num">(' + menOf(x) + ')</span></button>').join('') + '</div>' +
+    '<p class="hint" style="margin:6px 0 4px">' + esc(t('group_help', { n: list.length })) + '</p>' +
+    '<button type="button" class="btn s" id="eGroupDel">🗑 ' + esc(t('group_remove', { n: agName(e) })) + '</button></div>';
+}
+function addGroupMember(){
+  const e = entry;
+  if(!e.group){ e.group = uuid(); e.gpos = 1; }
+  const n = Math.max(...groupMembers(e).map((x) => x.gpos || 1)) + 1;
+  saveDraft();
+  const x = Object.assign(blankEntry(), { group: e.group, gpos: n, agency_id: '', normal_hours: e.normal_hours, ot_hours: e.ot_hours });
+  GROUP_SHARED.forEach((k) => { if(e[k] !== undefined) x[k] = e[k]; });
+  entry = x; saveDraft(); renderEntry(); scrollTo(0, 0); toast(t('group_added'), 3500);
+  const ag = $('#eAg'); if(ag) ag.focus();
+}
+function bindGroup(){
+  const ga = $('#eGroupAdd'); if(ga) ga.addEventListener('click', addGroupMember);
+  const box = $('#eGroupBox'); if(!box) return;
+  box.addEventListener('click', async (ev) => {
+    const b = ev.target.closest('[data-gk]');
+    if(b){ if(b.dataset.gk === dKey(entry)) return; saveDraft(); const d = drafts()[b.dataset.gk]; if(d){ entry = d; renderEntry(); scrollTo(0, 0); } return; }
+    if(ev.target.closest('#eGroupDel')){
+      const e = entry;
+      if(!await confirmBox(t('group_remove_q', { n: agName(e) }), t('remove'))) return;
+      const rest = groupMembers(e).filter((x) => x !== e);
+      dropDraft(e);
+      entry = rest[0];
+      if(rest.length === 1){ delete entry.group; delete entry.gpos; }
+      saveDraft(); renderEntry(); scrollTo(0, 0);
+    }
+  });
 }
 function actById(id){ return (state.data.activities || []).find((a) => a.id === id); }
 /* build 4.2: worked longer or shorter, one line per trade: e.late = [{ trade_id, dir: 'more'|'less', workers, hours }].
@@ -1289,6 +1360,7 @@ function renderEntry(){
                         : '<button class="btn s" id="eCancel">' + esc(t('cancel_edit')) + '</button>') + '</div>' +
     draftsHtml(dKey(e)) +
     (e.mode === 'new' && e.report_date && e.report_date < todayStr() ? '<div class="card" id="eOldDate" style="border-color:var(--amber)">📅 ' + esc(t('draft_old_date', { d: fmtDate(e.report_date) })) + '</div>' : '') +
+    '<div id="eGroupBox"></div>' +
     (e.return_comment ? '<div class="card" style="border-color:var(--rose)"><b>' + esc(t('returned_because')) + '</b><p style="margin:4px 0 0">' + esc(e.return_comment) + '</p></div>' : '') +
     '<div class="entry-cols">' +
     '<div class="card c-where">' + step(1, '📍', t('step_where'), 'h_where') +
@@ -1303,6 +1375,7 @@ function renderEntry(){
         '<div class="grow" id="eFloorBox"></div>' +
         '<div class="grow"><label class="f" for="eAg">' + esc(t('agency')) + '</label><select id="eAg"><option value="">' + esc(t('choose')) + '</option>' +
           d.agencies.map((a) => '<option value="' + a.id + '"' + (a.id === e.agency_id ? ' selected' : '') + '>' + esc(a.name) + '</option>').join('') + '</select></div></div>' +
+      (e.mode === 'new' ? '<button type="button" class="btn s" id="eGroupAdd" style="margin:2px 0 8px">➕ ' + esc(t('group_add')) + '</button>' : '') +
       '<div id="eWx"></div><div id="eTargets"></div>' +
       '<p class="hint">' + esc(t('reported_by')) + ': <b>' + esc(state.me.full_name) + '</b> (' + esc(roleName(state.me.role)) + ')</p></div>' +
 
@@ -1341,8 +1414,8 @@ function renderEntry(){
     entrySignHtml() +
     '</div>' +
     '<p class="err" id="eErr" role="alert"></p>' +
-    '<div class="sumbar"><div><div class="st" id="eSum"></div><button class="btn p" id="eSubmit">' + esc(e.mode === 'edit' ? t('send_changes') : t('submit')) + '</button></div></div>';
-  bindEntry(); drawFloor(); drawWork(); drawIdle(); drawEquip(); drawPhotos(); drawBreak(); updateSum(); drawWeather(); drawEntrySign(); loadEntryTargets();
+    '<div class="sumbar"><div><div class="st" id="eSum"></div><button class="btn p" id="eSubmit">' + esc(e.mode === 'edit' ? t('send_changes') : groupMembers(e).length > 1 ? t('group_send', { n: groupMembers(e).length }) : t('submit')) + '</button></div></div>';
+  drawGroupStrip(); bindEntry(); drawFloor(); drawWork(); drawIdle(); drawEquip(); drawPhotos(); drawBreak(); updateSum(); drawWeather(); drawEntrySign(); loadEntryTargets();
 }
 // The floor list of the chosen location, plus "New floor / zone".
 function drawFloor(){
@@ -1418,6 +1491,8 @@ function drawIdle(){
   $('#eIdleLines').innerHTML = e.idle.map((x, i) => {
     const r = reasonById(x.reason_id), other = r && r.key === 'other';
     return '<div class="work idle-line" data-i="' + i + '"><div class="lhead">' + picSpan('idle', r && r.key) + '<b>' + esc(r ? L(r.labels, r.key) : t('idle_no_reason')) + '</b></div><div class="row">' +
+      // build 4.3: whose time was lost (e.g. the steel fixers waiting for rebar, not the carpenters)
+      '<div style="flex:2 1 160px"><label class="f">' + esc(t('idle_trade')) + ' *</label><select data-k="trade_id">' + idleTradeOptions(e, x) + '</select></div>' +
       '<div style="flex:1 1 90px"><label class="f">' + esc(t('idle_workers')) + '</label><input type="number" inputmode="numeric" min="0" data-k="workers" value="' + esc(x.workers ?? '') + '"></div>' +
       '<div style="flex:1 1 90px"><label class="f">' + esc(t('idle_hours')) + '</label><input type="number" inputmode="decimal" min="0" step="0.5" data-k="hours" placeholder="' + esc(num(hrs, 1)) + '" value="' + esc(x.hours ?? '') + '"></div>' +
       '<div style="flex:2 1 180px"><label class="f">' + esc(other ? t('other_reason') + ' *' : t('idle_note')) + '</label><input maxlength="200" data-k="note" placeholder="' + esc(other ? t('other_reason_eg') : t('idle_note_eg')) + '" value="' + esc(x.note || '') + '"></div></div>' +
@@ -1425,6 +1500,19 @@ function drawIdle(){
   }).join('');
 }
 const idleLine = (x) => (+x.workers > 0 && +x.hours > 0) ? esc(t('lost_mh', { n: num(x.workers * x.hours, 1) })) : '';
+// build 4.3: the crew's trades for an idle line; with one trade in the crew it is chosen already
+function idleTradeOptions(e, x){
+  const tr = (id) => (state.data.trades || []).find((y) => y.id === id) || {}, list = crewTradeList(e);
+  if(!x.trade_id && list.length === 1) x.trade_id = list[0][0];
+  if(x.trade_id && !list.some(([id]) => id === x.trade_id)) list.push([x.trade_id, 0]);
+  return '<option value="">' + esc(list.length ? t('late_pick_trade') : t('late_add_crew_first')) + '</option>' +
+    list.map(([id, v]) => '<option value="' + id + '"' + (id === x.trade_id ? ' selected' : '') + '>' + esc(L(tr(id).labels, tr(id).key) + ' (' + v + ')') + '</option>').join('');
+}
+function refreshIdleTrades(){
+  const e = entry; if(!e) return;
+  $$('#eIdleLines .idle-line').forEach((el) => { const sel = $('select[data-k=trade_id]', el), x = (e.idle || [])[+el.dataset.i]; if(!sel || !x || document.activeElement === sel) return;
+    const html = idleTradeOptions(e, x); if(sel.dataset.sig !== html){ sel.innerHTML = html; sel.dataset.sig = html; } });
+}
 function drawEquip(){
   const e = entry;
   $('#eEquip').innerHTML = e.equipment.map((x, i) => {
@@ -1466,7 +1554,8 @@ function drawPhotos(){
   $('#eFiles').innerHTML = all.map((p, i) => isPh(p) ? '' : '<div class="file"><span class="fi" aria-hidden="true">' + fileIcon(p.type, p.name) + '</span><span class="fn">' + esc(p.name) + '</span><span class="mute">' + esc(fileSize(p.size)) + '</span><button type="button" class="x" data-i="' + i + '" aria-label="' + esc(t('remove')) + ' ' + esc(p.name) + '">×</button></div>').join('');
 }
 function updateSum(){
-  refreshLateTrades();
+  refreshLateTrades(); refreshIdleTrades();
+  { const tab = entry && $('#eGroup [data-gk="' + dKey(entry) + '"] .num'); if(tab) tab.textContent = '(' + menOf(entry) + ')'; }
   const c = calcEntry(entry);
   $('#eSum').innerHTML = '<b class="num">' + num(c.workers) + '</b> ' + esc(t('workers')) + ' · <b class="num">' + num(c.mh, 1) + '</b> ' + esc(t('manhrs')) + '<br>' +
     (c.eff != null ? effBadge(c.eff) : '<span class="mute">' + esc(entry.work.length ? (c.pending ? t('norm_pending') : t('enter_quantities')) : t('no_work_yet')) + '</span>');
@@ -1480,7 +1569,7 @@ function bindEntry(){
   $('#eDate').addEventListener('change', (ev) => { e.report_date = ev.target.value; if(e.report_date !== todayStr()) e.weather = null; drawBreak(); drawWeather(); changed(); });
   $('#eShift').addEventListener('click', (ev) => { const b = ev.target.closest('[data-v]'); if(!b) return; e.shift = b.dataset.v; $$('#eShift button').forEach((x) => x.setAttribute('aria-pressed', x === b)); drawBreak(); changed(); });
   const loc = $('#eLoc'); if(loc) loc.addEventListener('change', (ev) => { e.location_id = ev.target.value; e.floor = ''; e.floorNew = false; drawFloor(); changed(); });
-  $('#eAg').addEventListener('change', (ev) => { e.agency_id = ev.target.value; saveDraft(); });
+  $('#eAg').addEventListener('change', (ev) => { e.agency_id = ev.target.value; saveDraft(); drawGroupStrip(); });
   $('#eNh').addEventListener('input', (ev) => { e.normal_hours = ev.target.value; changed(); });
   $('#eOt').addEventListener('input', (ev) => { e.ot_hours = ev.target.value; changed(); });
   $('#eNh').addEventListener('change', () => { drawWork(); drawIdle(); updateSum(); });
@@ -1580,21 +1669,22 @@ function bindEntry(){
   const delFile = (ev) => { const b = ev.target.closest('[data-i]'); if(!b) return; e.photos.splice(+b.dataset.i, 1); saveDraft(); drawPhotos(); };
   $('#ePhotos').addEventListener('click', delFile); $('#eFiles').addEventListener('click', delFile);
   const copy = $('#eCopy'); if(copy) copy.addEventListener('click', copyYesterday);
-  const clr = $('#eClear'); if(clr) clr.addEventListener('click', async () => { if(await confirmBox(t('start_over_q'), t('start_over'))){ dropDraft(entry); entry = blankEntry(); entry.site_id = state.siteId; renderEntry(); } });
+  const clr = $('#eClear'); if(clr) clr.addEventListener('click', async () => { if(await confirmBox(t('start_over_q'), t('start_over'))){ groupMembers(entry).forEach(dropDraft); entry = blankEntry(); entry.site_id = state.siteId; renderEntry(); } });
   const cancel = $('#eCancel'); if(cancel) cancel.addEventListener('click', () => { dropDraft(entry); entry = null; go('reg'); });
-  bindDrafts();
+  bindDrafts(); bindGroup();
   $('#eSubmit').addEventListener('click', submitEntry);
 }
 async function copyYesterday(){
   try{
     const r = await rpc('my_last_report', { p_site: state.siteId, p_location: entry.location_id || null });
     if(!r){ toast(t('nothing_to_copy')); return; }
-    const p = r.report;
-    entry = Object.assign(blankEntry(), { location_id: p.location_id, floor: p.floor, agency_id: p.agency_id || '', shift: p.shift,
+    const p = r.report, keep = entry.group ? { client_id: entry.client_id, group: entry.group, gpos: entry.gpos } : {};
+    entry = Object.assign(blankEntry(), keep, { location_id: p.location_id, floor: p.floor, agency_id: p.agency_id || '', shift: p.shift,
       normal_hours: p.normal_hours, ot_hours: p.ot_hours, site_id: state.siteId,
       labour: Object.fromEntries(r.labour.map((l) => [l.trade_id, l.workers])),
       work: r.work.map((w) => ({ activity_id: w.activity_id, quantity: '', workers: w.workers, hours: w.own_hours ?? '' })),
       equipment: (r.equipment || []).map((q) => ({ equipment_id: q.equipment_id, units: q.units, hours_used: q.hours_used, hours_idle: '' })) });
+    if(keep.group) entry.agency_id = p.agency_id && !groupMembers(entry).some((x) => x !== entry && x.agency_id === p.agency_id) ? p.agency_id : '';
     saveDraft(); renderEntry(); toast(t('copied_from', { d: fmtDate(p.report_date) }));
   }catch(e){ toast(errText(e)); }
 }
@@ -1616,6 +1706,8 @@ function entryProblems(e){
   if(c.workMh > c.mh + 0.01) return t('e_TOO_MANY_ON_WORK');
   if(e.idle.some((x) => (+x.workers || 0) > c.workers)) return t('e_TOO_MANY_IDLE');
   if(e.idle.some((x) => !(+x.workers > 0) || !(+x.hours >= 0.5) || +x.hours > c.maxH)) return t('e_IDLE_LINE_INCOMPLETE');
+  { const crew = Object.fromEntries(crewTradeList(e)), one = Object.keys(crew).length === 1 ? Object.keys(crew)[0] : null;
+    if(e.idle.some((x) => { const id = x.trade_id || one; return !id || !(+crew[id] > 0) || +x.workers > +crew[id]; })) return t('e_IDLE_TRADE'); }
   if(e.idle.some((x) => { const r = reasonById(x.reason_id); return r && r.key === 'other' && (x.note || '').trim().length < 3; })) return t('e_IDLE_OTHER_NEEDED');
   if(c.workMh + c.idleMh > c.mh + 0.01) return t('e_TOO_MANY_HOURS');
   if(c.gap > 0.05) return t('e_UNBOOKED_HOURS_N', { n: num(c.gap, 1) });
@@ -1633,17 +1725,37 @@ function entryPayload(e){
     remarks: e.remarks || '', attachments: (e.photos || []).length, signature: e.signature || '',
     labour: Object.entries(e.labour).filter(([, v]) => +v > 0).map(([trade_id, workers]) => ({ trade_id, workers: +workers })),
     work: e.work.map((w) => ({ activity_id: w.activity_id, quantity: +w.quantity, workers: +w.workers, hours: +w.hours > 0 ? +w.hours : null })),
-    idle: e.idle.map((x) => ({ reason_id: x.reason_id || null, workers: +x.workers, hours: +x.hours, note: (x.note || '').trim() })),
+    idle: e.idle.map((x) => { const crew = crewTradeList(e); return { reason_id: x.reason_id || null, trade_id: x.trade_id || (crew.length === 1 ? crew[0][0] : null), workers: +x.workers, hours: +x.hours, note: (x.note || '').trim() }; }),
     equipment: e.equipment.map((x) => ({ equipment_id: x.equipment_id, units: +x.units || 1, hours_used: +x.hours_used || 0, hours_idle: +x.hours_idle || 0 })) };
   // build 3.7: the plant team counts plant trades and machines on this site
   if(siteSettings().plant_team){ const pt = new Set((state.data.trades || []).filter((x) => x.plant).map((x) => x.id)); p.labour = p.labour.filter((l) => !pt.has(l.trade_id)); p.equipment = []; }
   if(e.weather) p.weather = e.weather;
   return p;
 }
+function showEntryProblem(e, problem, prefix){
+  const err = $('#eErr'); err.textContent = (prefix ? prefix + ' ' : '') + problem;
+  (problem === t('v_sign') && $('.c-sign') ? $('.c-sign') : calcEntry(e).gap > 0.05 && $('#eCrew') ? $('#eCrew') : err).scrollIntoView({ block: 'center' });
+}
 async function submitEntry(){
   const e = entry, err = $('#eErr'); err.textContent = '';
-  const problem = entryProblems(e);
-  if(problem){ err.textContent = problem; (problem === t('v_sign') && $('.c-sign') ? $('.c-sign') : calcEntry(e).gap > 0.05 && $('#eCrew') ? $('#eCrew') : err).scrollIntoView({ block: 'center' }); return; }
+  // build 4.3: every contractor on the form is checked first; nothing is sent until all are right
+  const group = e.mode === 'new' ? groupMembers(e) : [e];
+  if(group.length > 1){
+    group.forEach((x) => { x.signature = e.signature; });
+    const ags = group.map((x) => x.agency_id || '');
+    if(ags.some((a) => !a) || new Set(ags).size !== ags.length){
+      const bad = group.find((x, i) => !x.agency_id || ags.indexOf(x.agency_id) !== i);
+      if(bad !== e){ saveDraft(); entry = bad; renderEntry(); }
+      showEntryProblem(entry, t('e_GROUP_AGENCY')); const ag = $('#eAg'); if(ag) ag.scrollIntoView({ block: 'center' }); return;
+    }
+    for(const x of group){
+      const pr = entryProblems(x);
+      if(pr){ if(x !== e){ saveDraft(); entry = x; renderEntry(); } showEntryProblem(x, pr, t('group_problem', { n: agName(x) })); return; }
+    }
+  } else {
+    const problem = entryProblems(e);
+    if(problem){ showEntryProblem(e, problem); return; }
+  }
   const btn = $('#eSubmit'); btn.disabled = true;
   const payload = entryPayload(e);
   try{
@@ -1651,7 +1763,7 @@ async function submitEntry(){
       try{
         const others = await rpc('same_place_reports', { p_location: e.location_id, p_date: e.report_date, p_shift: e.shift, p_floor: payload.floor, p_exclude: e.client_id });
         if(others && others.length){
-          const mineActs = new Set(e.work.map((w) => w.activity_id));
+          const mineActs = new Set(group.flatMap((x) => x.work.map((w) => w.activity_id)));
           const same = others.filter((o) => (o.activity_ids || []).some((a) => mineActs.has(a)));
           const actNames = [...new Set(same.flatMap((o) => o.activity_ids.filter((a) => mineActs.has(a))))].map((a) => { const x = actById(a); return x ? L(x.labels, x.key) : ''; }).filter(Boolean).join(', ');
           const names = (same.length ? same : others).map((o) => o.author_name + (o.agency ? ' · ' + o.agency : '') + ' (' + o.workers + ')').join(', ');
@@ -1659,24 +1771,37 @@ async function submitEntry(){
         }
       }catch(x){ /* the warning is a help only */ }
     }
-    let sent = false, sentCode = '';
-    if(state.online){
-      try{
-        const res = await rpc('save_report', { p: payload }); sentCode = res.report_code || '';
-        try{ await uploadPhotos(res.id, state.siteId, e.photos || []); }catch(x){ toast(t('photos_later')); }
-        sent = true;
-      }catch(x){
-        if(errText(x) !== t('e_OFFLINE')) throw x;
+    // one report per contractor, sent one after the other; a section is taken off the form once it is sent
+    const codes = []; let allSent = true, cur = null;
+    for(const x of group){
+      cur = x;
+      const pl = x === e ? payload : entryPayload(x);
+      let sent = false;
+      if(state.online){
+        try{
+          const res = await rpc('save_report', { p: pl }); if(res.report_code) codes.push(res.report_code);
+          try{ await uploadPhotos(res.id, state.siteId, x.photos || []); }catch(y){ toast(t('photos_later')); }
+          sent = true;
+        }catch(y){
+          if(errText(y) !== t('e_OFFLINE')) throw y;
+        }
       }
+      if(!sent){ allSent = false; setQueue(queue().filter((q) => q.payload.client_id !== pl.client_id).concat({ payload: pl, photos: x.photos || [], at: Date.now() })); }
+      dropDraft(x);
     }
-    if(!sent){ setQueue(queue().filter((q) => q.payload.client_id !== payload.client_id).concat({ payload, photos: e.photos || [], at: Date.now() })); }
     const loc = (state.data.locations || []).find((l) => l.id === payload.location_id);
     if(loc && payload.floor && !(loc.floors || []).some((f) => f.toLowerCase() === payload.floor.toLowerCase())) loc.floors = (loc.floors || []).concat(payload.floor);
     store.set('wf-last-entry:' + state.siteId, { location_id: e.location_id, agency_id: e.agency_id, normal_hours: e.normal_hours, ot_hours: e.ot_hours });
-    dropDraft(e); entry = null;
-    toast(sent ? (sentCode ? t('sent_code', { code: sentCode }) : t('sent')) : t('saved_offline'), 3500);
+    entry = null;
+    toast(!allSent ? t('saved_offline') : group.length > 1 ? t('group_sent', { n: group.length, codes: codes.join(', ') }) : codes.length ? t('sent_code', { code: codes[0] }) : t('sent'), 4000);
     go('reg');
-  }catch(x){ err.textContent = errText(x); btn.disabled = false; }
+  }catch(x){
+    // the sections already sent are off the form; the one that failed is shown with the reason
+    const left = group.filter((y) => drafts()[dKey(y)]);
+    if(cur && left.includes(cur) && cur !== entry){ entry = cur; renderEntry(); }
+    const er = $('#eErr'); if(er) er.textContent = (group.length > 1 && cur ? t('group_problem', { n: agName(cur) }) + ' ' : '') + errText(x);
+    const b2 = $('#eSubmit'); if(b2) b2.disabled = false;
+  }
 }
 
 /* ============================================================= REGISTER */
@@ -1751,7 +1876,7 @@ async function renderRegister(append){
   try{ res = await rpc('list_reports', { p_site: state.siteId, f: fl, p_offset: f.offset, p_limit: 50 }); }
   catch(e){ $('#rBody').innerHTML = '<tr><td colspan="13" class="empty">' + esc(errText(e)) + '</td></tr>'; return; }
   if(state.view !== 'reg') return;
-  const rows = res.rows.map((r) => '<tr tabindex="0" data-id="' + r.id + '">' + (isAdmin() ? '<td class="sel desk-only"><input type="checkbox" aria-label="' + esc(t('select')) + ' ' + esc(r.report_code || '') + '"></td>' : '') + '<td class="num"><b>' + esc(r.report_code || '–') + '</b></td><td class="num">' + esc(fmtDate(r.report_date)) + '</td><td>' + esc(r.location) + '</td><td>' + esc(r.floor) + (r.files ? ' <span class="mute" title="' + esc(t('photos_files')) + '">📎' + r.files + '</span>' : '') + '</td><td class="n num">' + num(r.workers) + '</td><td>' + effBadge(r.eff, r.norm_pending) + '</td><td>' + statusBadge(r.status, true) + (r.late ? ' <span class="badge b-warn">' + esc(t('late')) + '</span>' : '') + '</td>' +
+  const rows = res.rows.map((r) => '<tr tabindex="0" data-id="' + r.id + '">' + (isAdmin() ? '<td class="sel desk-only"><input type="checkbox" aria-label="' + esc(t('select')) + ' ' + esc(r.report_code || '') + '"></td>' : '') + '<td class="num"><b>' + esc(r.report_code || '–') + '</b></td><td class="num">' + esc(fmtDate(r.report_date)) + '</td><td>' + esc(r.location) + '</td><td>' + esc(r.floor) + (r.files ? ' <span class="mute" title="' + esc(t('photos_files')) + '">📎' + r.files + '</span>' : '') + '</td><td class="n num">' + num(r.workers) + '</td><td>' + effBadge(r.eff, r.norm_pending) + '</td><td>' + statusBadge(r.status, true) + (r.late ? ' <span class="badge b-warn">' + esc(t('late')) + '</span>' : '') + (r.return_note ? '<br><small class="sent-back-sig">↩️ ' + esc(r.return_note) + '</small>' : '') + '</td>' +
     '<td class="wide">' + esc(t(r.shift)) + '</td><td class="n num wide">' + num(r.manhours, 1) + '</td><td class="n num wide">' + (r.lost ? num(r.lost, 1) : '') + '</td><td class="wide">' + esc(r.agency || '') + '</td><td class="wide">' + esc(r.author_name) + '</td></tr>').join('');
   if(append) $('#rBody').insertAdjacentHTML('beforeend', rows);
   else $('#rBody').innerHTML = rows || '<tr><td colspan="13" class="empty">' + esc(t('no_reports')) + '</td></tr>';
@@ -1808,6 +1933,7 @@ async function openReport(id){
     '<p class="contractor-line">👷 ' + esc(t('agency')) + ': <b>' + esc(r.agency || t('no_contractor')) + '</b></p>' +
     '<p class="mute">' + esc(t('reported_by')) + ': <b>' + esc(r.author_name) + '</b></p>' +
     // build 4.0: another report for the same place, day and floor claims the same activity
+    sentBackBanner(d.events, r.status) +
     ((d.same_work || []).length ? '<div class="banner" style="border-color:var(--rose)">⚠️ <b>' + esc(t('same_work_h')) + '</b> ' +
       d.same_work.map((o) => esc((o.code || '') + ' · ' + o.author + (o.agency ? ' · ' + o.agency : '') + ': ' + o.activity + ' ' + num(o.quantity, 1) + ' ' + (o.unit || ''))).join('; ') +
       '<br><span class="mute">' + esc(t('same_work_help')) + '</span></div>' : '') +
@@ -1824,14 +1950,14 @@ async function openReport(id){
       d.work.map((w) => '<tr><td>' + picSpan('activity', w.key) + esc(L(w.labels, w.key)) + '</td><td class="n num">' + num(w.quantity, 2) + ' ' + esc(w.unit) + '</td><td class="n num">' + num(w.workers) + '</td><td class="n num">' + num(w.hours, 1) + '</td>' + (seesNorms() ? '<td class="n num">' + (w.target == null ? '–' : num(w.target, 1)) + '</td>' : '') + '<td>' + effBadge(w.eff, w.rate == null) + '</td></tr>').join('') +
       '</tbody></table></div>' : '<p class="mute">' + esc(t('no_work_yet')) + '</p>') + '</div>' +
     '<div class="card"><h2>⏸️ ' + esc(t('step_idle_b3')) + '</h2>' + ((d.idle || []).length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('idle_cause')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('hours')) + '</th><th class="n">' + esc(t('lost_mh_short')) + '</th></tr></thead><tbody>' +
-        d.idle.map((x) => '<tr><td>' + picSpan('idle', x.key) + esc(x.key ? L(x.labels, x.key) : t('idle_no_reason')) + (x.note ? '<br><span class="mute">' + esc(x.note) + '</span>' : '') + '</td><td class="n num">' + num(x.workers) + '</td><td class="n num">' + num(x.hours, 1) + '</td><td class="n num"><b>' + num(x.lost, 1) + '</b></td></tr>').join('') +
+        d.idle.map((x) => '<tr><td>' + picSpan('idle', x.key) + esc(x.key ? L(x.labels, x.key) : t('idle_no_reason')) + (x.trade_key ? '<br><b>' + esc(L(x.trade_labels, x.trade_key)) + '</b>' : '') + (x.note ? '<br><span class="mute">' + esc(x.note) + '</span>' : '') + '</td><td class="n num">' + num(x.workers) + '</td><td class="n num">' + num(x.hours, 1) + '</td><td class="n num"><b>' + num(x.lost, 1) + '</b></td></tr>').join('') +
         '</tbody></table></div>' : '<p class="mute" style="margin:0">' + esc(t('no_idle')) + '</p>') + '</div>' +
     ((d.equipment || []).length ? '<div class="card"><h2>🏗️ ' + esc(t('step_equipment')) + '</h2><div class="scroll"><table><thead><tr><th>' + esc(t('equipment')) + '</th><th class="n">' + esc(t('units')) + '</th><th class="n">' + esc(t('hours_working')) + '</th><th class="n">' + esc(t('hours_standing')) + '</th></tr></thead><tbody>' +
         d.equipment.map((x) => '<tr><td>' + picSpan('equipment', x.key) + esc(L(x.labels, x.key)) + '</td><td class="n num">' + num(x.units) + '</td><td class="n num">' + num(x.hours_used, 1) + '</td><td class="n num">' + num(x.hours_idle, 1) + '</td></tr>').join('') + '</tbody></table></div></div>' : '') +
     '<div class="card"><h2>📝 ' + esc(t('step_notes')) + '</h2>' + (r.remarks ? '<p style="white-space:pre-wrap;margin:0">' + esc(r.remarks) + '</p>' : '<p class="mute" style="margin:0">' + esc(t('no_remarks')) + '</p>') +
       '<div class="photos" id="dPhotos" style="margin-top:8px"></div><div class="files" id="dFiles"></div></div>' +
     '<div class="card signoffs"><h2>' + esc(t('signoffs')) + '</h2><div class="scroll"><table><thead><tr><th>' + esc(t('step')) + '</th><th>' + esc(t('name')) + '</th><th>' + esc(t('signature')) + '</th><th>' + esc(t('date_time')) + '</th><th>' + esc(t('comment')) + '</th></tr></thead><tbody>' +
-      d.events.map((ev) => '<tr><td><b>' + esc(STEP[ev.action] || ev.action) + '</b></td><td>' + esc(ev.name) + '<br><span class="mute">' + esc(roleName(ev.role)) + '</span></td><td>' + (ev.signature && /^data:image\/png;base64,/.test(ev.signature) ? '<img src="' + ev.signature + '" alt="' + esc(t('signature_of', { n: ev.name })) + '">' : '<span class="mute">–</span>') + '</td><td class="num">' + esc(fmtTime(ev.at)) + '</td><td>' + esc(ev.comment) + '</td></tr>').join('') +
+      d.events.map((ev) => '<tr><td><b>' + esc(STEP[ev.action] || ev.action) + '</b></td><td>' + esc(ev.name) + '<br><span class="mute">' + esc(roleName(ev.role)) + '</span></td><td>' + sigCell(ev) + '</td><td class="num">' + esc(fmtTime(ev.at)) + '</td><td>' + esc(ev.comment) + '</td></tr>').join('') +
       '</tbody></table></div></div>' +
     '<div class="card" id="dCom"></div>' +
     '<div class="row noprint" style="margin-bottom:8px">' +
@@ -1876,7 +2002,7 @@ async function openReport(id){
       entry = { client_id: r.client_id, id: r.id, site_id: state.siteId, report_date: r.report_date, shift: r.shift, location_id: r.location_id, floor: r.floor,
         agency_id: r.agency_id || '', normal_hours: r.normal_hours, ot_hours: r.ot_hours, weather: r.weather || null,
         late: (d.late || []).map((x) => ({ trade_id: x.trade_id, dir: +x.hours < 0 ? 'less' : 'more', workers: x.workers, hours: Math.abs(x.hours) })),
-        idle: (d.idle || []).map((x) => ({ reason_id: x.reason_id || '', workers: x.workers, hours: x.hours, note: x.note || '' })),
+        idle: (d.idle || []).map((x) => ({ reason_id: x.reason_id || '', trade_id: x.trade_id || '', workers: x.workers, hours: x.hours, note: x.note || '' })),
         equipment: (d.equipment || []).map((x) => ({ equipment_id: x.equipment_id, units: x.units, hours_used: x.hours_used, hours_idle: x.hours_idle })),
         has_files: d.photos.length > 0, remarks: r.remarks, labour: Object.fromEntries(d.labour.map((l) => [l.trade_id, l.workers])),
         work: d.work.map((w) => ({ activity_id: w.activity_id, quantity: w.quantity, workers: w.workers, hours: w.own_hours ?? '' })), photos: [], mode: 'edit',
@@ -2432,7 +2558,11 @@ function listItemForm(kind, item){
   openModal('<div class="mhead"><h2>' + esc(item ? t('edit') : t('add')) + '</h2><button class="close" data-close>×</button></div>' +
     (isAg ? '<label class="f" for="liName">' + esc(t('name')) + '</label><input id="liName" value="' + esc(item ? item.name : '') + '">' +
       '<label class="f" for="liKind" style="margin-top:8px">' + esc(t('contractor_kind')) + helpBtn('h_contractor_kind') + '</label><select id="liKind">' + KINDS.map((k) => '<option value="' + k + '"' + ((item ? item.kind || 'sub' : 'sub') === k ? ' selected' : '') + '>' + KIND_IC[k] + ' ' + esc(t('kind_' + k)) + '</option>').join('') + '</select>' +
-      (canSetRates() ? '<h3 style="margin:14px 0 4px;font-size:15px">💰 ' + esc(t('contractor_rates_h')) + helpBtn('h_contractor_rates') + '</h3><p class="hint" style="margin:0 0 4px">' + esc(t('rate_own_hint')) + '</p><div id="liRates"><p class="mute">' + esc(t('loading')) + '</p></div>' + rateFromHtml('liFrom') : '')
+      (canSetRates() ? '<h3 style="margin:14px 0 4px;font-size:15px">💰 ' + esc(t('contractor_rates_h')) + helpBtn('h_contractor_rates') + '</h3><p class="hint" style="margin:0 0 4px">' + esc(t('rate_own_hint')) + '</p><div id="liRates"><p class="mute">' + esc(t('loading')) + '</p></div>' + rateFromHtml('liFrom') +
+        // build 4.3: a manpower supply firm may bill overtime or a day off at its plain rate
+        '<div class="row" style="margin-top:10px"><div class="grow"><label class="f" for="liOt">' + esc(t('ag_ot_factor')) + '</label><input id="liOt" type="number" inputmode="decimal" min="1" max="3" step="0.05" placeholder="' + esc(num(siteSettings().ot_factor ?? 1.25, 2)) + '" value="' + esc(item && item.ot_factor != null ? item.ot_factor : '') + '"></div>' +
+        '<div class="grow"><label class="f" for="liOff">' + esc(t('ag_offday_factor')) + '</label><input id="liOff" type="number" inputmode="decimal" min="1" max="3" step="0.05" placeholder="' + esc(num(siteSettings().offday_factor ?? 1.5, 2)) + '" value="' + esc(item && item.offday_factor != null ? item.offday_factor : '') + '"></div></div>' +
+        '<p class="hint" style="margin:2px 0 0">' + esc(t('ag_factor_hint')) + '</p>' : '')
           : LANGS.map(([k, n]) => '<label class="f" for="li_' + k + '" style="margin-top:6px">' + esc(n) + '</label><input id="li_' + k + '" dir="' + (k === 'ur' || k === 'ar' ? 'rtl' : 'ltr') + '" value="' + esc(lab[k] || '') + '">').join('')) +
     (isAct ? '<div class="row" style="margin-top:8px"><div class="grow"><label class="f" for="liUnit">' + esc(t('unit')) + '</label><input id="liUnit" maxlength="12" value="' + esc(item ? item.unit : '') + '" placeholder="m², kg, m³"></div>' +
       '<div class="grow"><label class="f" for="liTrade">' + esc(t('main_trade')) + '</label><select id="liTrade"><option value="">–</option>' + adminData.trades.map((tr) => '<option value="' + esc(tr.key) + '"' + (item && item.main_trade_key === tr.key ? ' selected' : '') + '>' + esc(L(tr.labels, tr.key)) + '</option>').join('') + '</select></div></div>' : '') +
@@ -2444,7 +2574,10 @@ function listItemForm(kind, item){
       try{
         const act = $('#liActive', box) ? $('#liActive', box).checked : true;
         if(isAg){
-          const agId = await rpc('admin_save_agency', { p_site: state.siteId, p: { id: item ? item.id : null, name: $('#liName', box).value, kind: $('#liKind', box).value, active: act } });
+          const ap = { id: item ? item.id : null, name: $('#liName', box).value, kind: $('#liKind', box).value, active: act };
+          if($('#liOt', box)){ ap.ot_factor = $('#liOt', box).value.trim(); ap.offday_factor = $('#liOff', box).value.trim();
+            if([ap.ot_factor, ap.offday_factor].some((v) => v !== '' && !(+v >= 1 && +v <= 3))) throw new Error('BAD_FACTOR'); }
+          const agId = await rpc('admin_save_agency', { p_site: state.siteId, p: ap });
           if($('#liRates [data-rt], #liRates [data-sr]', box)) await saveRateRows($('#liRates', box), agId, $('#liFrom', box).value);
         }
         else{

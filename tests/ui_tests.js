@@ -305,6 +305,12 @@ async function newPage(){
     await shot(page, '10-idle-tiles'); await fits(page, 'idle tiles');
     await page.click('.tile[data-id="' + other + '"]');
     await page.fill('.idle-line [data-k=workers]', '4'); await page.fill('.idle-line [data-k=hours]', '2');
+    // 4.3: whose time was lost: the crew's trades are listed; nothing is picked while the crew has two trades
+    ok('4.3: the idle line lists the crew\'s two trades to pick from', (await page.$$eval('.idle-line [data-k=trade_id] option', (os) => os.filter((o) => o.value).length)) === 2
+      && await page.$eval('.idle-line [data-k=trade_id]', (x) => x.value === ''));
+    await sign(page, '#ePad'); await page.click('#eSubmit');
+    ok('4.3: an idle line with no trade is stopped', (await text(page, '#eErr')).includes('pick the trade'), await text(page, '#eErr'));
+    await page.selectOption('.idle-line [data-k=trade_id]', await page.evaluate(() => state.data.trades[0].id));
     ok('the idle line shows the lost man-hours', (await text(page, '.idle-line')).includes('8'));
     await sign(page, '#ePad'); await page.click('#eSubmit');
     ok('Other with nothing typed is stopped', (await text(page, '#eErr')).includes('type the reason'), await text(page, '#eErr'));
@@ -464,7 +470,12 @@ async function newPage(){
     await page.waitForSelector('#hTiles .htile');
     ok('Home shows one report sent back', (await text(page, '#hTiles')).includes('Sent back to me'));
     await page.click('nav:visible [data-v=reg]'); await page.selectOption('#rQuick', 'returned');
-    await page.waitForSelector('#rBody tr[data-id]'); await page.click('#rBody tr[data-id]');
+    await page.waitForSelector('#rBody tr[data-id]');
+    ok('4.3: the register row shows why it was sent back', (await text(page, '#rBody')).includes('Quantity looks high'));
+    await page.click('#rBody tr[data-id]');
+    await page.waitForSelector('#sentBack');
+    ok('4.3: the returned report says who sent it back and why, at the top', (await text(page, '#sentBack')).includes('Quantity looks high'));
+    ok('4.3: the reason also sits where the checker signs', (await text(page, '.modal .signoffs')).includes('Quantity looks high'));
     await page.click('[data-act=edit]'); await page.waitForSelector('#eSubmit');
     ok('a returned report can be fixed, with the engineer\'s comment', (await text(page, '#view')).includes('Quantity looks high'));
     await page.fill('#eWork [data-k=quantity]', '120');
@@ -614,7 +625,7 @@ async function newPage(){
     ok('he sets a machine rate per working, standing and overtime hour', (await A('select rate::float r, idle_rate::float i, ot_rate::float o from public.plant_rates'))[0]?.o === 300);
     await shot(page, '40-plant-rates');
     await page.click('#plTabs [data-t=today]'); await page.waitForSelector('[data-log]');
-    ok('a machine with no log is flagged', (await text(page, '#plBody')).includes('no log'));
+    ok('a machine with no log is flagged', /no log/i.test(await text(page, '#plBody')));
     await signOutUI(page);
     await signIn(page, 's800'); await page.waitForSelector('nav:visible [data-v=plant]');
     await page.waitForSelector('#hPlantGo'); ok('Home shows the plant card', (await text(page, '#hPlantGo')).includes('0 / 1'));
@@ -800,6 +811,41 @@ async function newPage(){
     ok('4.2: the lines are kept in the report in progress', (await page.$$('#eLate .late-line')).length === 2);
     await page.evaluate(() => scrollTo(0, 0)); await page.waitForTimeout(500); await page.click('nav:visible [data-v=home]'); await page.waitForSelector('#drafts');
     await page.click('#drafts [data-ddel]'); await page.click('#cOk'); await page.waitForTimeout(300);
+    await ctx.close();
+    // ------------------------------------------- build 4.3: one form for several contractors, one signature, one Send
+    ({ page, ctx } = await newPage());
+    await signIn(page, 'F100'); await page.waitForSelector('#hNew');
+    await page.click('#hNew'); await page.waitForSelector('#eTrades');
+    const g0 = (await A("select count(*)::int n from public.reports"))[0].n;
+    const gShut = await id("select id from public.activities where key = 'shuttering'");
+    if(await page.$('#eLoc')){ const lv = await page.$eval('#eLoc', (s) => [...s.options].map((o) => o.value).filter(Boolean)[0]); await page.selectOption('#eLoc', lv); }
+    await page.selectOption('#eAg', { label: 'Al Noor Contracting' });
+    ok('4.3: a single contractor shows no contractor tabs, only the button to add one', !(await page.$('#eGroup')) && !!(await page.$('#eGroupAdd')));
+    await (await (await trade(page, 0)).$('input')).fill('4');
+    await page.click('#eAddWork'); await page.selectOption('#eWork select', gShut);
+    await page.fill('#eWork [data-k=quantity]', '20'); await page.fill('#eWork [data-k=workers]', '4');
+    const gLoc = await page.evaluate(() => entry.location_id);
+    await page.click('#eGroupAdd'); await page.waitForSelector('#eGroup');
+    ok('4.3: the second contractor opens on the same form: same place, its own empty crew and work', await page.evaluate((l) => entry.location_id === l && !Object.values(entry.labour).some((v) => +v > 0) && !entry.work.length && !entry.agency_id, gLoc));
+    const gOther = await page.$eval('#eAg', (s) => [...s.options].find((o) => o.value && !o.text.includes('Al Noor')).value);
+    await page.selectOption('#eAg', gOther);
+    await (await (await trade(page, 1)).$('input')).fill('2');
+    await page.click('#eAddWork'); await page.selectOption('#eWork select', gShut);
+    await page.fill('#eWork [data-k=quantity]', '8'); await page.fill('#eWork [data-k=workers]', '2');
+    await page.waitForTimeout(200);
+    const gt = await text(page, '#eGroup');
+    ok('4.3: the tabs show both contractors with their crews', gt.includes('Al Noor') && gt.includes('(4)') && gt.includes('(2)'), gt);
+    await shot(page, '56-one-form-two-contractors'); await fits(page, 'one form, two contractors');
+    await page.click('#eGroup [data-gk]:nth-child(1)'); await page.waitForSelector('#eGroup');
+    ok('4.3: tapping a contractor shows its own crew and work', (await page.$eval('#eAg', (x) => x.options[x.selectedIndex].text)).includes('Al Noor') && await page.evaluate(() => menOf(entry) === 4 && entry.work.length === 1));
+    await page.evaluate(() => scrollTo(0, 0)); await page.waitForTimeout(400); await page.click('nav:visible [data-v=home]'); await page.waitForSelector('#drafts');
+    ok('4.3: Home lists the form once, with both contractors', (await page.$$('#drafts [data-dopen]')).length === 1 && (await text(page, '#drafts')).includes('Al Noor') && (await text(page, '#drafts')).includes(' + '));
+    await page.click('#drafts [data-dopen]'); await page.waitForSelector('#eGroup');
+    await submitEntry(page);
+    await page.waitForTimeout(800);
+    const g1 = await A("select count(*)::int n, count(distinct agency_id)::int a, count(distinct location_id)::int l from public.reports where created_at > now() - interval '2 minutes' and author_id = (select id from public.profiles where login_id = 'f100')");
+    ok('4.3: one signature and one Send made one report per contractor, at the same place', (await A("select count(*)::int n from public.reports"))[0].n === g0 + 2 && g1[0].a === 2 && g1[0].l === 1, JSON.stringify(g1));
+    ok('4.3: nothing is left in progress after sending', await page.evaluate(() => !draftList().length));
     await ctx.close();
     // ------------------------------------------- build 4.0: screen audit, the PM and executive at three widths
     for(const [w, h, tag] of [[1366, 860, 'desktop'], [820, 1100, 'tablet'], [390, 844, 'phone']]){
