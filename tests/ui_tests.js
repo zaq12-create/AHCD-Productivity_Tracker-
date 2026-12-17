@@ -129,6 +129,7 @@ async function newPage(){
     await page.click('#ssSave');
     await page.waitForFunction(() => document.querySelector('#toast').textContent === 'Saved');
     ok('site settings are saved', (await A("select project_code from public.sites where code = 'WF'"))[0].project_code === '18039');
+    await page.waitForSelector('#ssDaysOff [data-off="5"]', { state: 'attached' });
     ok('days off default to Friday', await page.$eval('#ssDaysOff [data-off="5"]', (b) => b.getAttribute('aria-pressed') === 'true'));
     const sx = (await A("select days_off, ot_factor from public.sites where code = 'WF'"))[0];
     ok('saving keeps Friday off and overtime at 1.25', JSON.stringify(sx.days_off) === '[5]' && +sx.ot_factor === 1.25, JSON.stringify(sx));
@@ -198,7 +199,9 @@ async function newPage(){
     const nperm = (await A('select count(*)::int n from public.permission_keys'))[0].n;
     ok('the ticks grid shows every permission for 9 roles', (await page.$$('.perm-grid input[type=checkbox]')).length === nperm * 9);
     ok('foremen and charge hands have no dashboard by default', (await A("select count(*)::int n from public.role_permissions rp join public.sites s on s.id = rp.site_id where s.code = 'WF' and rp.perm = 'loc_dashboard' and rp.role in ('chargehand','super_foreman') and rp.allowed"))[0].n === 0);
-    await page.click('#aTabs [data-tab=lists]'); await page.waitForSelector('[data-kind=agencies]');
+    await page.click('#aTabs [data-tab=lists]'); await page.waitForSelector('[data-fold=list-agencies]');
+    ok('4.0: admin lists start folded', !(await page.$eval('[data-fold=list-agencies]', (d) => d.open)));
+    await page.click('[data-fold=list-agencies] > summary'); await page.waitForSelector('[data-kind=agencies]');
     await page.click('[data-kind=agencies] [data-new]'); await page.fill('#liName', 'Al Noor Contracting'); await page.click('#liSave');
     await page.waitForFunction(() => (document.querySelector('[data-kind=agencies]') || { textContent: '' }).textContent.includes('Al Noor'));
     ok('admin adds an agency', true);
@@ -230,7 +233,7 @@ async function newPage(){
     await shot(page, '06-norms'); await fits(page, 'norms');
     // a second site copied from WF, then deleted and put back
     await page.click('nav:visible [data-v=more]'); await page.click('[data-go=admin]'); await page.waitForSelector('#aTabs [data-tab=sites]');
-    await page.click('#aTabs [data-tab=sites]'); await page.waitForSelector('#nsAdd');
+    await page.click('#aTabs [data-tab=sites]'); await page.click('[data-fold=addsite] > summary'); await page.waitForSelector('#nsAdd');
     await page.fill('#nsCode', 'WF2'); await page.fill('#nsName', 'Waterfront Phase 2'); await page.selectOption('#nsFrom', site);
     await page.click('#nsAdd');
     await page.waitForFunction(() => document.querySelector('#siteBtn').title.includes('Waterfront Phase 2') && document.querySelector('#siteBtn').textContent.includes('WF2'));
@@ -291,7 +294,7 @@ async function newPage(){
     await shot(page, '09-calculator'); await fits(page, 'calculator');
     await page.click('#cUse');
     ok('the calculator puts the answer in the quantity box', await page.$eval('#eWork [data-k=quantity]', (i) => i.value) === '140');
-    await page.fill('#eWork [data-k=workers]', '16'); await page.fill('#eWork [data-k=hours]', '8');
+    await page.fill('#eWork [data-k=workers]', '22'); await page.fill('#eWork [data-k=hours]', '8');   // 4.0: 22 x 8 + idle 4 x 2 = 184 = 23 x 8, every hour booked
     ok('the bar adds up workers', (await text(page, '#eSum')).includes('23'), await text(page, '#eSum'));
     ok('a foreman sees no norm figures on the form', !(await text(page, '#eWork')).includes('Norm pending'));
     // idle time with picture tiles
@@ -300,8 +303,8 @@ async function newPage(){
     ok('idle causes are big picture tiles', (await page.$$('.tiles .tile')).length >= 5);
     await shot(page, '10-idle-tiles'); await fits(page, 'idle tiles');
     await page.click('.tile[data-id="' + other + '"]');
-    await page.fill('.idle-line [data-k=workers]', '3'); await page.fill('.idle-line [data-k=hours]', '2');
-    ok('the idle line shows the lost man-hours', (await text(page, '.idle-line')).includes('6'));
+    await page.fill('.idle-line [data-k=workers]', '4'); await page.fill('.idle-line [data-k=hours]', '2');
+    ok('the idle line shows the lost man-hours', (await text(page, '.idle-line')).includes('8'));
     await sign(page, '#ePad'); await page.click('#eSubmit');
     ok('Other with nothing typed is stopped', (await text(page, '#eErr')).includes('type the reason'), await text(page, '#eErr'));
     await page.fill('.idle-line [data-k=note]', 'Waiting for the hoist');
@@ -337,11 +340,11 @@ async function newPage(){
     await page.click('nav:visible [data-v=new]'); await page.waitForSelector('#eCopy');
     await page.click('#eCopy'); await page.waitForFunction(() => document.querySelector('#eFloorSel').value === 'L14');
     ok('Copy yesterday fills floor, labour, crane, and leaves quantities empty', await page.$eval('#eWork [data-k=quantity]', (i) => i.value) === '' && (await text(page, '#eSum')).includes('23') && !!(await page.$('.eq-line')));
-    await page.fill('#eWork [data-k=quantity]', '150');
+    await page.fill('#eWork [data-k=quantity]', '150'); await page.fill('#eWork [data-k=workers]', '23');   // 4.0: all 184 man-hours on the work
     await sign(page, '#ePad'); await page.click('#eSubmit');
     await page.waitForFunction(() => document.querySelector('.modal') && document.querySelector('.modal').textContent.length > 10);
     let sawDup = false;
-    for(let i = 0; i < 3 && await page.$('#cOk'); i++){ if((await text(page, '.modal')).includes('Already reported')) sawDup = true; await page.click('#cOk'); await page.waitForTimeout(300); }
+    for(let i = 0; i < 3 && await page.$('#cOk'); i++){ if(/already reported/i.test(await text(page, '.modal'))) sawDup = true; await page.click('#cOk'); await page.waitForTimeout(300); }
     ok('a second report for the same place and day gives a warning', sawDup);
     await page.waitForFunction(() => document.querySelectorAll('#rBody tr[data-id]').length === 2);
     // no signal: saved on the phone, sent later
@@ -351,6 +354,9 @@ async function newPage(){
     await page.selectOption('#eFloorSel', 'L15');
     ok('the trades used last time come back on their own', (await page.$$('#eTrades [data-trade]')).length >= 1);
     await (await (await trade(page, 0)).$('input')).fill('5');
+    // 4.0: every paid hour is booked, so the 5 carpenters' day goes on a work line
+    await page.click('#eAddWork'); await page.selectOption('#eWork select', await id("select id from public.activities where key = 'shuttering'"));
+    await page.fill('#eWork [data-k=quantity]', '40'); await page.fill('#eWork [data-k=workers]', '5');
     await sign(page, '#ePad'); await page.click('#eSubmit');
     for(let i = 0; i < 3; i++){ const c = await page.waitForSelector('#cOk', { timeout: 1500 }).catch(() => null); if(!c) break; await page.click('#cOk'); }
     await page.waitForSelector('#queued');
@@ -480,6 +486,8 @@ async function newPage(){
     if(await page.$('#eLoc')){ const lv = await page.$eval('#eLoc', (s) => [...s.options].map((o) => o.value).filter(Boolean)[0]); await page.selectOption('#eLoc', lv); }
     if(await page.$('#eFloorSel')) await page.selectOption('#eFloorSel', { index: 1 });
     await (await (await trade(page, 1)).$('input')).fill('6');
+    await page.click('#eAddWork'); await page.selectOption('#eWork select', await id("select id from public.activities where key = 'shuttering'"));
+    await page.fill('#eWork [data-k=quantity]', '30'); await page.fill('#eWork [data-k=workers]', await page.$eval('#eSum b', (b) => b.textContent.trim()));   // 4.0: the whole crew on the work
     await submitEntry(page);
     await page.waitForTimeout(700);
     ok('the manager\'s own crew report is approved when sent', (await A("select count(*)::int n from public.reports r join public.profiles p on p.id = r.author_id where p.role = 'manager' and r.status = 'approved' and r.self_approved"))[0].n === 1);
@@ -492,9 +500,14 @@ async function newPage(){
     ok('the manager sends it with his own report in it', (await A("select count(*)::int n from public.rollups where level = 'manager' and cardinality(report_ids) >= 1"))[0].n >= 1);
     await page.evaluate(() => document.querySelectorAll('#modals .modal').forEach((m) => m.remove()));
     // rates with a start date, on their own screen
+    await page.click('nav:visible [data-v=more]'); await page.waitForSelector('#view [data-go]');
+    ok('4.0: a construction manager does not set rates by default (the QS does)', !(await page.$('[data-go=rates]')));
+    // this site's admin ticks rates for the construction manager, so the rest of the test runs as before
+    await A("update public.role_permissions set allowed = true where role = 'manager' and perm in ('see_costs', 'set_rates')");
+    await page.reload(); await page.waitForSelector('nav:visible [data-v=more]');
     await page.click('nav:visible [data-v=more]'); await page.waitForSelector('[data-go=rates]');
     await page.click('[data-go=rates]'); await page.waitForSelector('#rates [data-rag]');
-    ok('Labour rates opens with the general rates first', !!(await page.$('#rates .card:first-child [data-rt]')) && (await text(page, '#rates')).includes('General rates'));
+    ok('Labour rates opens with the general rates first', !!(await page.$('#rates [data-fold=rates-general] [data-rt]')) && (await text(page, '#rates')).includes('General rates'));
     await shot(page, '38-rates-screen');
     const agv = (await A("select id from public.agencies where kind <> 'sub' and active order by name limit 1"))[0]?.id;
     await page.click('[data-rag="' + agv + '"]'); await page.waitForSelector('#crBody [data-rt]');
@@ -591,6 +604,10 @@ async function newPage(){
     await page.selectOption('#mcType', { index: 0 }); await page.fill('#mcCode', 'tc-01'); await page.click('#mcSave');
     await page.waitForSelector('[data-mc]');
     ok('the plant manager adds a machine', (await A("select code from public.machines"))[0]?.code === 'TC-01');
+    ok('4.0: the plant manager does not set machine rates by default (the QS does)', !(await page.$('#plTabs [data-t=rates]')));
+    await A("update public.role_permissions set allowed = true where role = 'plant_manager' and perm in ('see_costs', 'set_rates')");   // ticked by the admin
+    await page.reload(); await page.waitForSelector('nav:visible [data-v=plant]');
+    await page.click('nav:visible [data-v=plant]'); await page.waitForSelector('#plTabs [data-t=rates]');
     await page.click('#plTabs [data-t=rates]'); await page.waitForSelector('[data-pw]');
     await page.fill('[data-pw]', '200'); await page.fill('[data-pi]', '150'); await page.fill('[data-po]', '300'); await page.click('#prSave'); await page.waitForTimeout(700);
     ok('he sets a machine rate per working, standing and overtime hour', (await A('select rate::float r, idle_rate::float i, ot_rate::float o from public.plant_rates'))[0]?.o === 300);
@@ -604,18 +621,16 @@ async function newPage(){
     await page.click('[data-log]'); await page.waitForSelector('#plPlace');
     ok('the plant log has no location to pick, only a note of where it worked', !(await page.$('#plLoc')));
     await page.fill('#plPlace', 'Tower A north side');
-    await page.selectOption('#plWork select[data-wi="0"]', { index: 1 }); await page.fill('#plWork input[data-wi="0"]', '4');
-    await page.click('#plAddWork'); await page.waitForSelector('#plWork select[data-wi="1"]');
-    await page.selectOption('#plWork select[data-wi="1"]', { index: 2 }); await page.fill('#plWork input[data-wi="1"]', '2');
-    ok('working hours add up from the activity lines', (await text(page, '#plWTot')).trim() === '6');
+    ok('4.0: a machine log asks for its hours only, not the activities it served', !(await page.$('#plWork')) && !!(await page.$('#plW')));
+    await page.fill('#plW', '6');
     await page.fill('#plI', '2'); await page.selectOption('#plWhy', { index: 1 });
     await page.selectOption('#plAddCrew', { index: 1 });
     ok('crew are picked from the plant trades only', (await page.$$eval('#plAddCrew option', (o) => o.map((x) => x.textContent))).every((x) => !/Carpenter|Mason/.test(x)));
     await shot(page, '41-plant-log');
     await page.click('#plSave'); await page.waitForSelector('.plcard .hrow');
     ok('the plant supervisor logs the machine; it waits for a check', (await A("select status from public.plant_logs"))[0]?.status === 'sent');
-    ok('the log keeps the place and the hours split over two activities', (await A("select l.place, l.hours_working::float w, (select count(*)::int from public.plant_log_work x where x.log_id = l.id) n from public.plant_logs l"))
-      .every((r) => r.place === 'Tower A north side' && r.w === 6 && r.n === 2));
+    ok('the log keeps the place and the working hours', (await A("select l.place, l.hours_working::float w from public.plant_logs l"))
+      .every((r) => r.place === 'Tower A north side' && r.w === 6));
     ok('today shows where it worked', (await text(page, '#plBody')).includes('Tower A north side'));
     await shot(page, '42-plant-today');
     await signOutUI(page);

@@ -58,6 +58,7 @@ header.top .logo{height:30px;width:auto;max-width:96px;object-fit:contain;backgr
 .file .fi{font-size:22px}
 .file .fn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .file button,.file a{flex:none}
+.contractor-line{font-size:17px;margin:2px 0 4px}
 .banner{border:1px solid #e9c46a;background:#fff8e6;border-radius:12px;padding:10px 12px;margin-bottom:12px}
 .banner b{color:#7a4f00}
 .banner.stopban{border-color:#8aa4c8;background:#eef3fa}.banner.stopban b{color:#1f3b63}.stopcard{border-color:#8aa4c8}
@@ -81,6 +82,15 @@ details.sg[open]>summary{margin-bottom:8px}
 .sumtbl{width:100%;border-collapse:collapse;font-size:13px}
 .sumtbl th,.sumtbl td{border:1px solid #ccc;padding:5px 6px;text-align:start}
 .sumtbl th{background:#f3eeea}
+.admin-head{position:sticky;top:calc(58px + env(safe-area-inset-top));z-index:12;background:var(--paper);padding:6px 0 4px;margin-top:-6px;border-bottom:1px solid var(--line);margin-bottom:10px}
+.admin-head .tabs{margin-bottom:4px}
+.perm-grid thead th{position:sticky;top:0;z-index:2;background:#fff;box-shadow:0 1px 0 var(--line)}
+.perm-grid td:first-child,.perm-grid th:first-child{position:sticky;inset-inline-start:0;background:#fff;z-index:1}
+.perm-grid thead th:first-child{z-index:3}
+details.sg>.card{margin-top:0}
+details.late-box{margin:0 0 8px;border:1px dashed var(--line);border-radius:10px;padding:4px 10px}
+details.late-box>summary{cursor:pointer;min-height:40px;display:flex;align-items:center;font-weight:600;color:var(--red)}
+.madeline{margin-top:16px;padding-top:8px;border-top:1px solid var(--line);font-size:13px}
 .signrow{display:flex;gap:16px;margin-top:22px}
 .signrow div{flex:1;border-top:1px solid #333;padding-top:4px;font-size:12px;min-height:50px}
 header.top .brand b{font-size:16px}

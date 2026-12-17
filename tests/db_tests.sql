@@ -72,6 +72,9 @@ do $$ begin perform public.save_report(t.report(t.id('c1'), t.id('loc_ta'))); pe
 select t.fails('a foreman cannot change his report before it is checked (default)', $q$ select public.save_report(t.report(t.id('c1'), t.id('loc_ta'), 12)) $q$, 'NOT_ALLOWED_EDIT');
 select t.logout();
 update public.role_permissions set allowed = true where perm = 'edit_own' and role = 'super_foreman' and site_id = t.id('wf');   -- as an admin would tick it
+-- build 4.0: by default only the QS, PM and executives see cost and only the QS sets rates; these tests tick both for the
+-- construction manager, as an admin can, so the older cost checks still run as him
+update public.role_permissions set allowed = true where perm in ('see_costs', 'set_rates') and role = 'manager' and site_id = t.id('wf');
 select t.login(t.id('f1'));
 do $$ begin perform public.save_report(t.report(t.id('c1'), t.id('loc_ta'), 12)); perform t.ok('sending the same report again changes it, not a second copy', (select count(*) from public.reports where client_id = t.id('c1')) = 1 and (select workers from public.reports where client_id = t.id('c1')) = 16); end $$;
 select t.fails('foreman cannot report for a location he is not on', $q$ select public.save_report(t.report(t.id('c2'), t.id('loc_tb'))) $q$, 'LOCATION_NOT_YOURS');
@@ -333,7 +336,8 @@ insert into t.ids select 'idle_mat', id from public.idle_reasons where key = 'ma
 insert into t.ids select 'eq_crane', id from public.equipment_types where key = 'tower_crane';
 create or replace function t.report3(p_client uuid, p_extra jsonb default '{}') returns jsonb language sql as $$
   select (t.report(p_client, t.id('loc_ta')) - 'idle_workers') || jsonb_build_object('attachments', 1, 'remarks', 'Build 3 test', 'floor', 'Roof deck',
-    'work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 100, 'workers', 8, 'hours', 5)),
+    'work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 100, 'workers', 8, 'hours', 5),
+                              jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 170, 'workers', 12, 'hours', 7)),
     'idle', jsonb_build_array(jsonb_build_object('reason_id', t.id('idle_mat'), 'workers', 4, 'hours', 3),
                               jsonb_build_object('reason_id', t.id('idle_other'), 'workers', 2, 'hours', 2, 'note', 'Crane broke down')),
     'equipment', jsonb_build_array(jsonb_build_object('equipment_id', t.id('eq_crane'), 'units', 1, 'hours_used', 6, 'hours_idle', 2)),
@@ -355,6 +359,8 @@ do $$ declare r jsonb; v uuid; begin
   perform t.ok('the report shows idle lines, machines and line hours', jsonb_array_length(public.get_report(v) -> 'idle') = 2
     and public.get_report(v) -> 'equipment' -> 0 ->> 'key' = 'tower_crane' and (public.get_report(v) -> 'work' -> 0 ->> 'own_hours')::numeric = 5);
 end $$;
+select t.fails('build 4.0: paid hours left on no work line and no idle line are refused', $q$ select public.save_report(t.report3(t.id('c8'),
+  jsonb_build_object('work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 10, 'workers', 8, 'hours', 5))))) $q$, 'UNBOOKED_HOURS');
 select t.fails('more man-hours on work and idle than worked is refused', $q$ select public.save_report(t.report3(t.id('c8'),
   jsonb_build_object('work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 10, 'workers', 14))))) $q$, 'TOO_MANY_HOURS');
 select t.fails('hours on a line cannot be more than the day', $q$ select public.save_report(t.report3(t.id('c8'),
@@ -365,7 +371,7 @@ select t.fails('a machine cannot run more than 24 hours', $q$ select public.save
   jsonb_build_object('equipment', jsonb_build_array(jsonb_build_object('equipment_id', t.id('eq_crane'), 'hours_used', 20, 'hours_idle', 10))))) $q$, 'EQUIP_HOURS');
 do $$ begin
   perform public.save_report(t.report3(t.id('c8'), jsonb_build_object('idle', '[]'::jsonb, 'equipment', '[]'::jsonb,
-    'work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 10, 'workers', 8)))));
+    'work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 10, 'workers', 14)))));
   perform t.ok('a slow report is saved', true);
 end $$;
 select t.ok('an older phone''s single idle reason becomes an idle line', (select note from public.report_idle where report_id = t.id('r5')) = 'Waiting for the hoist');
@@ -382,8 +388,8 @@ do $$ declare p jsonb; begin
   perform public.admin_save_plan(t.id('wf'), jsonb_build_object('activity_id', t.id('act_shut'), 'location_id', t.id('loc_ta'), 'planned_qty', 1000,
     'finish_date', (now() at time zone 'Asia/Dubai')::date + 30));
   p := public.plans(t.id('wf')) -> 0;
-  perform t.ok('engineer sets a planned quantity; % complete counts reports not returned', (p ->> 'done')::numeric >= 110 and (p ->> 'pct')::numeric > 0.1
-    and p ->> 'forecast' is not null);
+  perform t.ok('engineer sets a planned quantity; % complete counts approved work, the rest shows as pending', (p ->> 'done')::numeric + (p ->> 'pending')::numeric >= 110
+    and (p ->> 'pending')::numeric > 0);
   perform public.admin_save_plan(t.id('wf'), jsonb_build_object('activity_id', t.id('act_shut'), 'location_id', t.id('loc_ta'), 'planned_qty', 2000));
   perform t.ok('saving the same plan again changes it', (select count(*) from public.activity_plans) = 1 and (select planned_qty from public.activity_plans) = 2000);
 end $$;
@@ -1055,8 +1061,9 @@ select t.ok('the old rate applies before the start date, the new one from it',
 select t.ok('a contractor with no own rate uses the general rate', private.rate_on(t.id('wf'), t.id('trade_carp'), t.id('ag_plant'), (now() at time zone 'Asia/Dubai')::date)
   = private.rate_on(t.id('wf'), t.id('trade_carp'), null, (now() at time zone 'Asia/Dubai')::date));
 select t.ok('setting a rate is kept in the log', exists (select 1 from public.admin_log where action = 'rate_set'));
-select t.ok('Set labour rates is on for managers, project managers and QS by default',
-  (select bool_and(allowed) from public.role_permissions where site_id = t.id('wf') and perm = 'set_rates' and role in ('manager', 'project_manager', 'quantity_surveyor'))
+select t.ok('build 4.0: Set labour rates is on for the QS only by default',
+  (select bool_and(allowed) from public.role_permissions where site_id = t.id('wf') and perm = 'set_rates' and role = 'quantity_surveyor')
+  and not exists (select 1 from public.role_permissions where site_id = t.id('wf') and perm = 'set_rates' and role in ('project_manager', 'executive', 'plant_manager', 'engineer') and allowed)
   and not exists (select 1 from public.role_permissions where site_id = t.id('wf') and perm = 'set_rates' and role in ('foreman', 'super_foreman', 'charge_hand') and allowed));
 -- Set labour rates brings See costs with it
 update public.role_permissions set allowed = false where site_id = t.id('wf') and role = 'engineer' and perm in ('see_costs', 'set_rates');
@@ -1097,7 +1104,9 @@ insert into t.ids select 'eq_tc', id from public.equipment_types where key = 'to
 insert into t.ids select 'eq_mc', id from public.equipment_types where key = 'mobile_crane' and site_id is null;
 select t.ok('plant trades: operator, rigger, flagman, signalman', (select count(*) from public.trades where plant and site_id is null) = 4);
 select t.ok('the two plant roles get their ticks', (select bool_and(allowed) from public.role_permissions where site_id = t.id('wf')
-  and ((role = 'plant_supervisor' and perm = 'plant_log') or (role = 'plant_manager' and perm in ('plant_check', 'plant_report', 'see_costs', 'set_rates', 'all_locations')))));
+  and ((role = 'plant_supervisor' and perm = 'plant_log') or (role = 'plant_manager' and perm in ('plant_check', 'plant_report', 'all_locations')))));
+-- build 4.0: the plant manager does not see cost by default; this test ticks it, as an admin can, to check the plant cost figures
+update public.role_permissions set allowed = true where site_id = t.id('wf') and role = 'plant_manager' and perm in ('see_costs', 'set_rates');
 select t.ok('a foreman has no plant ticks', not exists (select 1 from public.role_permissions where site_id = t.id('wf') and role = 'super_foreman' and perm like 'plant%' and allowed));
 
 -- the admin turns the plant team on: foremen stop counting plant trades and machines
@@ -1131,8 +1140,6 @@ select t.login(t.id('pls'));
 select t.fails('a plant supervisor cannot add machines', $q$ select public.save_machine(t.id('wf'), jsonb_build_object('equipment_id', t.id('eq_mc'), 'code', 'X-9')) $q$, 'NOT_ALLOWED');
 select t.fails('a machine log takes plant trades only', $q$ select public.save_plant_log(t.id('wf'), jsonb_build_object('machine_id', t.id('m_tc'), 'log_date', (now() at time zone 'Asia/Dubai')::date,
   'hours_working', 8, 'activity_id', t.id('act_shut'), 'crew', jsonb_build_array(jsonb_build_object('trade_id', t.id('trade_carp'), 'workers', 1, 'hours', 8)))) $q$, 'PLANT_TRADE_ONLY');
-select t.fails('working hours need the activity served', $q$ select public.save_plant_log(t.id('wf'), jsonb_build_object('machine_id', t.id('m_tc'), 'log_date', (now() at time zone 'Asia/Dubai')::date,
-  'hours_working', 8)) $q$, 'ACTIVITY_NEEDED');
 select t.fails('standing hours need a reason', $q$ select public.save_plant_log(t.id('wf'), jsonb_build_object('machine_id', t.id('m_tc'), 'log_date', (now() at time zone 'Asia/Dubai')::date,
   'hours_working', 6, 'activity_id', t.id('act_shut'), 'hours_idle', 2)) $q$, 'IDLE_REASON_NEEDED');
 select t.fails('a machine off hire cannot be logged', $q$ select public.save_plant_log(t.id('wf'), jsonb_build_object('machine_id', t.id('m_tc'), 'log_date', (now() at time zone 'Asia/Dubai')::date - 20,
@@ -1194,13 +1201,12 @@ select t.login(t.id('mgr'));
 select t.fails('a construction manager cannot accept a plant report sent to the project manager', $q$ select public.review_plant_report(t.id('pr1'), 'accept', '') $q$, 'NOT_ALLOWED');
 select t.logout();
 
--- cost per unit splits into labour and plant; the plant cost lands on the activity served
+-- 4.0: cost per unit is labour only; plant is a site total of machine hours x rate
 select t.login(t.id('exe'));
 do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; c jsonb; a jsonb; begin
   c := public.cost_summary(t.id('wf'), jsonb_build_object('from', d, 'to', d));
   select x into a from jsonb_array_elements(c -> 'by_activity') x where x ->> 'label' = (select labels ->> 'en' from public.activities where id = t.id('act_shut'));
-  perform t.ok('shuttering carries the crane''s working cost (1,200 machine + 300 crew)', (a ->> 'plant_cost')::numeric = 1500);
-  perform t.ok('cost per unit = labour per unit + plant per unit', abs((a ->> 'total_per_unit')::numeric - (a ->> 'per_unit')::numeric - (a ->> 'plant_per_unit')::numeric) < 0.02);
+  perform t.ok('4.0: an activity carries labour cost only, no plant share', not (a ? 'plant_cost') and (a ->> 'per_unit')::numeric = round((a ->> 'cost')::numeric / (a ->> 'quantity')::numeric, 2));
   perform t.ok('the plant idle loss is shown apart', (c -> 'plant' ->> 'idle_loss')::numeric = 400 and (c -> 'plant' ->> 'cost')::numeric = 1900);
   perform t.ok('site total = labour + plant', (c ->> 'site_total')::numeric = (c ->> 'total')::numeric + 1900);
 end $$;
@@ -1403,7 +1409,7 @@ do $$ declare d date := (now() at time zone 'Asia/Dubai')::date - 3; c jsonb; a1
   c := public.cost_summary(t.id('wf'), jsonb_build_object('from', d, 'to', d));
   select (x ->> 'plant_cost')::numeric into a1 from jsonb_array_elements(c -> 'by_activity') x where x ->> 'label' = (select labels ->> 'en' from public.activities where id = t.id('act_shut'));
   select (x ->> 'plant_cost')::numeric into a2 from jsonb_array_elements(c -> 'by_activity') x where x ->> 'label' = (select labels ->> 'en' from public.activities where id = t.id('act2'));
-  perform t.ok('the machine cost is shared by hours: 3 h × 120 to shuttering, 2 h × 120 to the other activity', a1 = 360 and a2 = 240);
+  perform t.ok('4.0: a 3.9 log split over two activities still totals its 5 h x 120 in plant cost, none of it on activities', a1 is null and a2 is null);
   perform t.ok('plant cost stays out of the crews'' labour cost', (c -> 'plant' ->> 'cost')::numeric = 600 and (c ->> 'site_total')::numeric = (c ->> 'total')::numeric + 600);
   c := public.cost_summary(t.id('wf'), jsonb_build_object('from', d, 'to', d, 'locations', jsonb_build_array(t.id('loc_ta'))));
   perform t.ok('filtered by a tower, plant (counted for the whole site) is left out and the screen says so', (c -> 'plant' ->> 'cost')::numeric = 0 and (c ->> 'plant_site_only')::boolean);
@@ -1433,4 +1439,128 @@ do $$ declare d date := (select d from b39); c jsonb; begin
   perform t.ok('the dashboard shows it as plant cost and in the site total', (c -> 'plant' ->> 'crew_on_reports')::numeric > 0
     and abs((c ->> 'site_total')::numeric - (c ->> 'total')::numeric - (c -> 'plant' ->> 'cost')::numeric) < 0.05);
 end $$;
+select t.logout();
+
+-- ================================================================ build 4.0: correct and clear figures
+select t.ok('4.0: a new site: only the QS sets rates and edits the QS screen; QS, PM and executives see cost',
+  (select bool_and(private.default_allowed(r, 'see_costs') = (r in ('project_manager', 'executive', 'quantity_surveyor')))
+     from unnest(array['chargehand','super_foreman','engineer','manager','project_manager','executive','quantity_surveyor','plant_manager','plant_supervisor']) r)
+  and private.default_allowed('quantity_surveyor', 'set_rates') and not private.default_allowed('project_manager', 'set_rates')
+  and private.default_allowed('quantity_surveyor', 'qs_edit') and not private.default_allowed('project_manager', 'qs_edit')
+  and private.default_allowed('project_manager', 'qs_approve') and private.default_allowed('quantity_surveyor', 'set_norms')
+  and not private.default_allowed('project_manager', 'set_norms') and private.default_allowed('project_manager', 'approve_norms'));
+-- a returned report counts nowhere, and is listed apart
+select t.login(t.id('f1'));
+do $$ declare r jsonb; begin
+  r := public.save_report(t.report3(gen_random_uuid(), jsonb_build_object('equipment', '[]'::jsonb, 'floor', 'L40')));
+  insert into t.ids values ('r40', (r ->> 'id')::uuid);
+  r := public.save_report(t.report3(gen_random_uuid(), jsonb_build_object('equipment', '[]'::jsonb, 'floor', 'L40')));
+  insert into t.ids values ('r41', (r ->> 'id')::uuid);
+end $$;
+select t.logout();
+select t.login(t.id('eng'));
+do $$ declare d jsonb; n1 int; n2 int; begin
+  perform t.ok('4.0: the checker sees the same work claimed twice (same place, day, floor and activity)',
+    jsonb_array_length(public.get_report(t.id('r40')) -> 'same_work') = 1 and public.get_report(t.id('r40')) -> 'same_work' -> 0 ->> 'id' = t.id('r41')::text);
+  n1 := (public.dashboard(t.id('wf'), 'loc', jsonb_build_object('from', current_date, 'to', current_date)) -> 'kpi' ->> 'reports')::int;
+  perform public.review_report(t.id('r41'), 'return', '', 'Same shuttering as WF-TA report r40: whose is it?');
+  d := public.dashboard(t.id('wf'), 'loc', jsonb_build_object('from', current_date, 'to', current_date));
+  n2 := (d -> 'kpi' ->> 'reports')::int;
+  perform t.ok('4.0: a returned report leaves the dashboard totals and is listed apart', n2 = n1 - 1
+    and exists (select 1 from jsonb_array_elements(d -> 'returned') x where x ->> 'id' = t.id('r41')::text));
+  perform t.ok('4.0: once returned, the other report no longer shows a double claim', jsonb_array_length(public.get_report(t.id('r40')) -> 'same_work') = 0);
+end $$;
+select t.logout();
+select t.login(t.id('mgr'));
+do $$ declare s jsonb; begin
+  s := public.daily_summary(t.id('wf'), current_date);
+  perform t.ok('4.0: the daily summary leaves returned reports out and lists them apart',
+    not exists (select 1 from jsonb_array_elements(s -> 'reports') x where x ->> 'id' = t.id('r41')::text)
+    and exists (select 1 from jsonb_array_elements(s -> 'returned') x where x ->> 'id' = t.id('r41')::text));
+  perform t.ok('4.0: the summary has a table per contractor with trades, man-hours and work', jsonb_array_length(s -> 'by_contractor') >= 1
+    and (s -> 'by_contractor' -> 0 ->> 'manhours')::numeric > 0 and jsonb_array_length(s -> 'by_contractor' -> 0 -> 'trades') >= 1
+    and (select sum((x ->> 'workers')::numeric) from jsonb_array_elements(s -> 'by_contractor') x) = (s -> 'totals' ->> 'workers')::numeric);
+  perform t.ok('4.0: the summary says who made it and from how many reports', s -> 'made' ->> 'by' is not null and (s -> 'made' ->> 'reports')::int = (s -> 'totals' ->> 'reports')::int);
+  perform t.ok('4.0: missing people is a list', jsonb_typeof(s -> 'missing_people') = 'array');
+end $$;
+select t.logout();
+-- with a trade filter, man-hours follow the trade
+select t.login(t.id('mgr'));
+do $$ declare d jsonb; begin
+  d := public.dashboard(t.id('wf'), 'loc', jsonb_build_object('from', current_date, 'to', current_date, 'trade_id', t.id('trade_help')));
+  perform t.ok('4.0: with a trade filter, man-hours are that trade''s', (d -> 'kpi' ->> 'manhours')::numeric < (public.dashboard(t.id('wf'), 'loc',
+    jsonb_build_object('from', current_date, 'to', current_date)) -> 'kpi' ->> 'manhours')::numeric);
+end $$;
+select t.logout();
+-- QS statements: the QS signs, the PM approves; the PM cannot sign, the QS cannot approve
+update public.role_permissions set allowed = private.default_allowed(role, perm) where site_id = t.id('wf') and perm in ('qs_edit', 'qs_approve');
+select t.login(t.id('pm'));
+select t.fails('4.0: the PM cannot sign a QS statement', $q$ select public.qs_sign(t.id('wf'), jsonb_build_object('kind', 'manhours', 'from', current_date - 3, 'to', current_date, 'signature', t.sig())) $q$, 'NOT_ALLOWED');
+select t.fails('4.0: nor edit BOQ codes', $q$ select public.qs_save_boq(t.id('wf'), jsonb_build_object('activity_id', t.id('act_shut'), 'code', 'X1')) $q$, 'NOT_ALLOWED');
+select t.logout();
+select t.login(t.id('qs'));
+do $$ begin insert into t.ids values ('qs40', (public.qs_sign(t.id('wf'), jsonb_build_object('kind', 'manhours', 'from', current_date - 3, 'to', current_date, 'signature', t.sig())) ->> 'id')::uuid); end $$;
+select t.fails('4.0: the QS cannot approve a statement', $q$ select public.qs_review(t.id('qs40'), 'approve', t.sig(), '') $q$, 'NOT_ALLOWED');
+select t.logout();
+select t.login(t.id('pm'));
+select t.fails('4.0: returning a statement needs a comment', $q$ select public.qs_review(t.id('qs40'), 'return', t.sig(), '') $q$, 'COMMENT_NEEDED');
+do $$ begin perform public.qs_review(t.id('qs40'), 'approve', t.sig(), 'Checked');
+  perform t.ok('4.0: the PM approves the QS statement (signed)', (select status from public.qs_signoffs where id = t.id('qs40')) = 'approved'
+    and (select review_name from public.qs_signoffs where id = t.id('qs40')) = 'Project Manager P'); end $$;
+select t.logout();
+-- a signed combined report keeps the totals it was signed with
+select t.ok('4.0: a signed area report keeps its totals', (select count(*) from public.rollups where signed_totals is null) = 0 or not exists (select 1 from public.rollups));
+-- whose risk a delay was
+select t.login(t.id('qs'));
+do $$ declare q jsonb; begin
+  q := public.qs_delays(t.id('wf'), current_date - 30, current_date);
+  perform t.ok('4.0: delays are totalled by who carries them', jsonb_array_length(q -> 'by_party') >= 1
+    and exists (select 1 from jsonb_array_elements(q -> 'by_party') x where x ->> 'party' = 'us'));
+end $$;
+select t.logout();
+-- a machine's day and night logs come to 24 hours at most
+select t.login(t.id('pls'));
+select t.fails('4.0: day and night logs of one machine cannot pass 24 hours', $q$ select public.save_plant_log(t.id('wf'), jsonb_build_object('machine_id', t.id('m_mc'),
+  'log_date', (now() at time zone 'Asia/Dubai')::date - 3, 'shift', 'night', 'work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'hours', 20)))) $q$, 'DAY_OVER_24');
+select t.logout();
+-- 4.0: part of the crew stayed longer (10 carpenters 8 + 2 h, 4 of them stayed 4 more hours: 6 x 10 + 4 x 14 = 116 paid man-hours)
+create or replace function t.late(p_client uuid, p_extra jsonb default '{}') returns jsonb language sql as $$
+  select t.report3(p_client, jsonb_build_object('idle', '[]'::jsonb, 'equipment', '[]'::jsonb, 'late_workers', 4, 'late_hours', 4,
+    'labour', jsonb_build_array(jsonb_build_object('trade_id', t.id('trade_carp'), 'workers', 10)),
+    'work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 40, 'workers', 10, 'hours', 9),
+                              jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 2, 'workers', 10, 'hours', 1),
+                              jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 8, 'workers', 4, 'hours', 4))) || p_extra)
+$$;
+grant execute on all functions in schema t to authenticated, anon;
+insert into t.ids values ('c_late', gen_random_uuid());
+select t.login(t.id('f1'));
+select t.fails('4.0: the evening hours of those who stayed must be booked too', $q$ select public.save_report(t.late(gen_random_uuid(),
+  jsonb_build_object('work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 40, 'workers', 10))))) $q$, 'UNBOOKED_HOURS');
+select t.fails('4.0: more stayed longer than were in the crew', $q$ select public.save_report(t.late(gen_random_uuid(), jsonb_build_object('late_workers', 11))) $q$, 'BAD_LATE');
+select t.fails('4.0: a line cannot pass the longest day (10 + 4 h)', $q$ select public.save_report(t.late(gen_random_uuid(),
+  jsonb_build_object('work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 40, 'workers', 4, 'hours', 15))))) $q$, 'WORK_HOURS');
+do $$ declare v uuid; begin
+  v := (public.save_report(t.late(t.id('c_late'))) ->> 'id')::uuid; insert into t.ids values ('r_late', v);
+  perform t.ok('4.0: paid man-hours are 6 x 10 + 4 x 14 = 116, not 10 x 14', (select paid_mh from public.reports where id = v) = 116);
+  perform t.ok('4.0: the report keeps who stayed longer', (select late_workers from public.reports where id = v) = 4 and (select late_hours from public.reports where id = v) = 4);
+end $$;
+select t.logout();
+-- 4.0: a machine log needs only its hours (no activity)
+select t.login(t.id('pls'));
+do $$ declare r jsonb; begin
+  r := public.save_plant_log(t.id('wf'), jsonb_build_object('machine_id', t.id('m_mc'), 'log_date', (now() at time zone 'Asia/Dubai')::date - 5, 'hours_working', 16, 'place', 'Served 7 crews'));
+  perform t.ok('4.0: a machine log of 16 working hours saves without an activity', (select hours_working from public.plant_logs where id = (r ->> 'id')::uuid) = 16);
+end $$;
+select t.logout();
+-- 4.0: backup for analysts
+select t.login(t.id('admin'));
+do $$ declare b jsonb; begin
+  b := public.admin_backup(t.id('wf'));
+  perform t.ok('4.0: the backup has every table of the site', jsonb_array_length(b -> 'tables' -> 'reports') > 0 and b -> 'tables' ? 'plant_logs' and b -> 'tables' ? 'report_work'
+    and jsonb_array_length(b -> 'tables' -> 'sites') = 1);
+  perform t.ok('4.0: the backup leaves signatures and logos out', not (b -> 'tables' -> 'report_events' -> 0 ? 'signature') and not (b -> 'tables' -> 'sites' -> 0 ? 'logo'));
+end $$;
+select t.logout();
+select t.login(t.id('f1'));
+select t.fails('4.0: only a site admin can take a backup', $q$ select public.admin_backup(t.id('wf')) $q$, 'ADMINS_ONLY');
 select t.logout();

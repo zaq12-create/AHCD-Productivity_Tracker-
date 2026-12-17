@@ -723,6 +723,7 @@ function dashboardHtml(r, filt, mode){
   if(!oneDay) h += '<div class="card"><h2>' + esc(t('eff_trend')) + ' <small>' + esc(k.weekly ? t('by_week') : t('by_day')) + '</small></h2>' + trendSvg(r.trend || []) + '</div>';
   if(r.missing && r.missing.length) h += '<div class="card" style="border-color:var(--amber)"><h2>' + esc(t('missing_reports')) + ' <small>' + esc(fmtDate(r.missing_day)) + '</small></h2><div class="chips">' + r.missing.map((m) => '<span class="badge b-warn" style="font-size:14px">' + esc(m.name) + '</span>').join('') + '</div></div>';
   h += stopsCardHtml(r.stops);
+  h += missingPeopleHtml(r.missing_people) + returnedHtml(r.returned);
   h += unaccountedHtml(r.unaccounted, k.manhours);
   if(mode === 'exec'){
     h += '<div class="card"><h2>' + esc(t('location_comparison')) + '</h2><div class="scroll"><table><thead><tr><th>' + esc(t('location')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th class="n">' + esc(t('reports')) + '</th><th class="n">' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
@@ -743,7 +744,7 @@ function dashboardHtml(r, filt, mode){
   h += '<div class="grid2"><div class="card" id="dIdle"><h2>⏸️ ' + esc(t('lost_by_cause')) + helpBtn('h_lost') + '</h2>' +
       barsHtml((r.idle || []).map((x) => Object.assign({}, x, { label: pic('idle', x.key) + ' ' + x.label })), 'hours', 'label', true, (x) => num(x.hours, 1) + ' ' + t('h_short') + ' · ' + num(x.workers),
         (x) => reg({ extra: { idle: true, idle_reason_id: x.id || null }, extraLabel: x.label })) + '</div>' +
-    '<div class="card" id="dEquip"><h2>🏗️ ' + esc(t('machine_hours')) + '</h2>' +
+    '<div class="card" id="dEquip"><h2>🏗️ ' + esc(t('machine_hours')) + '</h2><p class="hint" style="margin-top:-4px">' + esc(t('machine_hours_note')) + '</p>' +
       ((r.equipment || []).length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('equipment')) + '</th><th class="n">' + esc(t('hours_working')) + '</th><th class="n">' + esc(t('hours_standing')) + '</th><th>' + esc(t('use_pct')) + '</th></tr></thead><tbody>' +
         r.equipment.map((q) => { const u = (+q.used + +q.idle) ? q.used / (+q.used + +q.idle) : null;
           return '<tr class="tap"' + tapAttr(reg({ extra: { equipment_id: q.id }, extraLabel: q.label }), q.label) + '><td>' + picSpan('equipment', q.key) + esc(q.label) + '</td><td class="n num">' + num(q.used, 1) + '</td><td class="n num">' + num(q.idle, 1) + '</td><td>' +
@@ -816,7 +817,7 @@ function plansHtml(plans, filt){
     return '<div class="plan tap"' + tapAttr({ reg: { from: addDays(today, -60), to: today, location: p.location_id || '', extra: { activity_id: p.activity_id }, extraLabel: p.activity } }, p.activity) + '>' +
       '<div class="plan-h">' + picSpan('activity', act && act.key) + '<b>' + esc(p.activity) + '</b><span class="mute">' + esc(p.location || t('whole_site')) + '</span><span class="badge ' + cls + '"><span class="num">' + pct(p.pct) + '</span></span></div>' +
       '<div class="trk big"><i class="c-' + cls + '" style="width:' + w.toFixed(1) + '%"></i></div>' +
-      '<div class="plan-f mute"><span><b class="num">' + num(p.done, 1) + '</b> / <span class="num">' + num(p.planned, 1) + '</span> ' + esc(p.unit) + '</span>' +
+      '<div class="plan-f mute"><span><b class="num">' + num(p.done, 1) + '</b> / <span class="num">' + num(p.planned, 1) + '</span> ' + esc(p.unit) + ' ' + esc(t('checked_word')) + (+p.pending ? ' · <span class="num">' + num(p.pending, 1) + '</span> ' + esc(t('pending_check')) : '') + '</span>' +
         '<span>' + esc(t('per_day', { n: num(p.per_day, 1), u: p.unit })) + '</span>' +
         '<span>' + (done ? '✓ ' + esc(t('plan_done')) : p.forecast ? esc(t('forecast')) + ' <b class="num">' + esc(fmtDate(p.forecast)) + '</b>' : esc(t('no_pace'))) +
         (p.finish_date ? ' · ' + esc(t('planned_finish')) + ' <span class="num">' + esc(fmtDate(p.finish_date)) + '</span>' + (late ? ' <b class="err-t">' + esc(t('behind', { n: dayDiff(p.finish_date, p.forecast) })) + '</b>' : '') : '') + '</span></div></div>';
@@ -865,6 +866,30 @@ async function showMissingBanner(r){
   $('#dMissing').innerHTML = '<div class="banner noprint tap"' + tapAttr({ dash: { range: 'yesterday' } }, t('missing_yesterday', { n: m.length })) + '><b>' + esc(t('missing_yesterday', { n: m.length })) + '</b> ' + esc(m.map((x) => x.name).join(', ')) + '</div>';
 }
 
+/* ----------------------------------------- build 4.0: parts every summary shares */
+// One row per contractor: workers and man-hours by trade, and the work it did.
+function contractorTableHtml(list, period){
+  if(!(list || []).length) return '';
+  const tw = list.reduce((a, x) => a + (+x.workers || 0), 0), tm = list.reduce((a, x) => a + (+x.manhours || 0), 0);
+  return '<h3 style="margin:12px 0 6px">' + esc(t('agencies')) + helpBtn('h_contractor_table') + '</h3><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('agency')) + '</th><th>' + esc(t('by_trade_short')) + '</th><th class="n">' + esc(t(period ? 'worker_days' : 'workers')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th>' + esc(t('work_done_short')) + '</th></tr></thead><tbody>' +
+    list.map((x) => '<tr><td><b>' + esc(x.name) + '</b>' + (x.kind ? '<br><span class="mute">' + esc(t('kind_' + x.kind)) + '</span>' : '') + '<br><span class="mute">' + esc(t('reports_count', { n: num(x.reports) })) + '</span></td>' +
+      '<td>' + (x.trades || []).map((y) => esc(y.label) + ' <b class="num">' + num(y.workers) + '</b>').join('<br>') + '</td>' +
+      '<td class="n num"><b>' + num(x.workers) + '</b></td><td class="n num">' + num(x.manhours, 1) + '</td>' +
+      '<td>' + ((x.work || []).length ? x.work.map((y) => esc(y.label) + ' <b class="num">' + num(y.quantity, 1) + '</b> ' + esc(y.unit)).join('<br>') : '<span class="mute">–</span>') + '</td></tr>').join('') +
+    '<tr><td><b>' + esc(t('total')) + '</b></td><td></td><td class="n num"><b>' + num(tw) + '</b></td><td class="n num"><b>' + num(tm, 1) + '</b></td><td></td></tr></tbody></table></div>';
+}
+// A summary is worked out from the reports, not signed: say who made it, when, and from how many reports.
+function madeLineHtml(m){
+  if(!m) return '';
+  return '<p class="madeline">' + esc(t('made_line', { by: m.by || '', at: fmtTime(m.at), n: num(m.reports), a: num(m.approved) })) + '<br><span class="mute">' + esc(t('made_note')) + '</span></p>';
+}
+function returnedHtml(list){
+  return (list || []).length ? '<div class="banner">↩️ <b>' + esc(t('returned_apart', { n: list.length })) + '</b> ' + list.map((x) => esc((x.code || '') + ' · ' + x.author)).join(', ') + '</div>' : '';
+}
+function missingPeopleHtml(list){
+  return (list || []).length ? '<div class="banner">👤 <b>' + esc(t('missing_people', { n: list.length })) + '</b> ' + list.map((x) => esc(x.name + ' (' + x.location + ')')).join(', ') + '</div>' : '';
+}
+
 /* ------------------------------------------------ daily summary (build 2) */
 async function openDailySummary(day){
   const { box, close: dsClose } = openModal('<div class="mhead noprint"><h2>' + esc(t('summary')) + '</h2><button class="close" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
@@ -886,14 +911,16 @@ async function openDailySummary(day){
       '<div class="kpi"><span>' + esc(t('reports')) + '</span><b class="num">' + num(k.reports) + '</b><small>' + esc(t('approved_n', { n: num(k.approved) })) + (k.late ? ' · ' + esc(t('late_n', { n: num(k.late) })) : '') + '</small></div>' +
       '<div class="kpi"><span>' + esc(t('k_lost')) + '</span><b class="num">' + num(k.lost_hours, 1) + '</b></div></div>' +
       (r.missing && r.missing.length ? '<div class="banner"><b>' + esc(t('missing_reports')) + ':</b> ' + esc(r.missing.join(', ')) + '</div>' : '') +
+      missingPeopleHtml(r.missing_people) + returnedHtml(r.returned) +
       (r.stops || []).map((x) => '<div class="banner stopban">⛔ ' + esc(stopLine(x)) + '</div>').join('') +
       '<h3 style="margin:12px 0 6px">' + esc(t('by_location')) + '</h3><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('location')) + '</th><th class="wide">' + esc(t('reports')) + '</th><th>' + esc(t('workers')) + '</th><th class="wide">' + esc(t('k_manhours')) + '</th><th class="wide">' + esc(t('k_idle')) + '</th><th>' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
         r.by_location.map((l) => '<tr><td>' + esc(l.name) + '</td><td class="num wide">' + num(l.reports) + '</td><td class="num">' + num(l.workers) + '</td><td class="num wide">' + num(l.manhours, 1) + '</td><td class="num wide">' + num(l.idle) + '</td><td>' + pct(l.eff) + '</td></tr>').join('') + '</tbody></table></div>' +
-      (r.by_trade.length ? '<h3 style="margin:12px 0 6px">' + esc(t('labour_by_trade')) + '</h3><p>' + r.by_trade.map((x) => esc(x.label) + ' <b class="num">' + num(x.workers) + '</b>').join(' · ') + '</p>' : '') +
+      (r.by_trade.length ? '<h3 style="margin:12px 0 6px">' + esc(t('labour_by_trade')) + '</h3><p>' + r.by_trade.map((x) => esc(x.label) + ' <b class="num">' + num(x.workers) + '</b>').join(' · ') + ' · ' + esc(t('total')) + ' <b class="num">' + num(k.workers) + '</b> ' + esc(t('workers').toLowerCase()) + '</p>' : '') +
+      contractorTableHtml(r.by_contractor) +
       '<h3 style="margin:12px 0 6px">' + esc(t('reports')) + '</h3>' + (r.reports.length ? '<div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('report_no')) + '</th><th>' + esc(t('location')) + '</th><th class="wide">' + esc(t('floor_zone')) + '</th><th class="wide">' + esc(t('shift')) + '</th><th class="wide">' + esc(t('by')) + '</th><th>' + esc(t('workers')) + '</th><th>' + esc(t('k_eff')) + '</th><th class="wide">' + esc(t('k_idle')) + '</th><th>' + esc(t('status')) + '</th></tr></thead><tbody>' +
         r.reports.map((x) => '<tr class="tap"' + tapAttr({ report: x.id }, x.code) + '><td class="num">' + esc(x.code || '') + '</td><td>' + esc(x.location) + '</td><td class="wide">' + esc(x.floor) + '</td><td class="wide">' + esc(t(x.shift)) + '</td><td class="wide">' + esc(x.author) + '</td><td class="num">' + num(x.workers) + '</td><td>' + pct(x.eff) + '</td><td class="wide">' + (x.idle ? num(x.idle) + (x.idle_reason ? ' – ' + esc(x.idle_reason) : '') : '') + '</td><td>' + (ST_ICON[x.status] || '') + ' ' + esc(t('st_' + x.status)) + (x.late ? ' · ' + esc(t('late')) : '') + '</td></tr>').join('') + '</tbody></table></div>'
         : '<p class="mute">' + esc(t('no_data')) + '</p>') +
-      '<div class="signrow"><div>' + esc(t('prepared_by')) + '</div><div>' + esc(t('checked_by')) + '</div><div>' + esc(t('approved_by')) + '</div></div>';
+      madeLineHtml(r.made);
   };
   $('#dsDate', box).addEventListener('change', draw);
   $('#sumSeg', box).addEventListener('click', (e) => { const b = e.target.closest('[data-k]'); if(!b || b.dataset.k === 'day') return; const d = $('#dsDate', box).value || todayStr(); dsClose(); openPeriodSummary(b.dataset.k, d); });
@@ -1083,7 +1110,7 @@ function blankEntry(){
   const mine = (state.data.locations || []).filter((l) => l.mine);
   const last = store.get('wf-last-entry:' + state.siteId, {});
   return { client_id: uuid(), report_date: todayStr(), shift: 'day', location_id: mine.length === 1 ? mine[0].id : (last.location_id || ''),
-    floor: '', agency_id: last.agency_id || '', normal_hours: last.normal_hours ?? (siteSettings().default_hours || 8), ot_hours: last.ot_hours ?? 0, labour: {}, work: [],
+    floor: '', agency_id: last.agency_id || '', normal_hours: siteSettings().default_hours || 8, ot_hours: 0, labour: {}, work: [],
     idle: [], equipment: [], remarks: '', photos: [], mode: 'new' };
 }
 // Drafts and queued reports saved by build 2 had one idle reason: make it an idle line.
@@ -1111,8 +1138,14 @@ function calcEntry(e){
     return { a, target, eff: target ? q / target : null, h };
   });
   const idleMh = (e.idle || []).reduce((s, x) => s + (+x.workers || 0) * (+x.hours || 0), 0);
-  const mh = workers * hrs;
-  return { workers, hrs, mh, eff: spent ? earned / spent : null, lines, onWork, pending, workMh, idleMh, gap: Math.round((mh - workMh - idleMh) * 10) / 10 };
+  // build 4.0: part of the crew stayed longer; their extra hours are overtime
+  const lateW = +e.late_workers > 0 && +e.late_hours > 0 ? +e.late_workers : 0, lateH = lateW ? +e.late_hours : 0;
+  const mh = workers * hrs + lateW * lateH;
+  // build 4.0: operators, riggers, flagmen and signalmen are plant cost and are not booked on work lines
+  const plantIds = new Set((state.data.trades || []).filter((x) => x.plant).map((x) => x.id));
+  const plantW = Object.entries(e.labour).reduce((a, [id, v]) => a + (plantIds.has(id) ? (+v || 0) : 0), 0);
+  const bookMh = mh - plantW * hrs;
+  return { workers, hrs, maxH: hrs + lateH, lateW, lateH, mh, bookMh, plantW, eff: spent ? earned / spent : null, lines, onWork, pending, workMh, idleMh, gap: Math.round((bookMh - workMh - idleMh) * 10) / 10 };
 }
 function renderEntry(){
   if(!can('submit') && !(entry && entry.mode === 'edit')){ go('reg'); return; }
@@ -1147,6 +1180,11 @@ function renderEntry(){
       '<div class="row" style="margin-bottom:8px">' +
         '<div class="grow"><label class="f" for="eNh">' + esc(t('normal_hours')) + '</label><input type="number" inputmode="decimal" min="0" max="16" step="0.5" id="eNh" value="' + esc(e.normal_hours) + '"></div>' +
         '<div class="grow"><label class="f" for="eOt">' + esc(t('ot_hours')) + '</label><input type="number" inputmode="decimal" min="0" max="12" step="0.5" id="eOt" value="' + esc(e.ot_hours) + '"></div></div>' +
+      // build 4.0: some of the crew stayed longer than the rest
+      '<details class="late-box"' + (+e.late_workers > 0 ? ' open' : '') + '><summary>' + esc(t('late_q')) + '</summary>' +
+        '<p class="mute" style="margin:4px 0 6px;font-size:13px">' + esc(t('late_help')) + '</p><div class="row">' +
+        '<div class="grow"><label class="f" for="eLw">' + esc(t('late_workers')) + '</label><input type="number" inputmode="numeric" min="0" step="1" id="eLw" value="' + esc(e.late_workers || '') + '" placeholder="0"></div>' +
+        '<div class="grow"><label class="f" for="eLh">' + esc(t('late_hours')) + '</label><input type="number" inputmode="decimal" min="0" max="12" step="0.5" id="eLh" value="' + esc(e.late_hours || '') + '" placeholder="0"></div></div></details>' +
       '<div id="eBreak"></div>' +
       '<p class="mute" style="margin:0 0 4px">' + esc(t('add_trade_help')) + '</p>' +
       '<div id="eTrades"></div><div class="addtrade"><select id="eAddTrade" aria-label="' + esc(t('add_trade')) + '"></select></div></div>' +
@@ -1276,13 +1314,14 @@ function pickTiles(title, items, kind, done){
     (box, close) => box.addEventListener('click', (ev) => { const b = ev.target.closest('.tile'); if(!b) return; close(); done(b.dataset.id); }));
 }
 function crewHtml(c){
-  if(!c.workers || !c.hrs) return '';
-  const w = Math.min(100, 100 * c.workMh / c.mh), i = Math.min(100 - w, 100 * c.idleMh / c.mh);
+  if(!c.workers || !c.hrs || !c.bookMh) return '';
+  const w = Math.min(100, 100 * c.workMh / c.bookMh), i = Math.min(100 - w, 100 * c.idleMh / c.bookMh);
   const cls = c.gap < -0.05 ? 'bad' : c.gap > 0.05 ? 'warn' : 'good';
   return '<div class="lhead"><b>' + esc(t('crew_check')) + '</b>' + helpBtn('h_check') + '</div>' +
     '<div class="crewbar" aria-hidden="true"><i class="cw" style="width:' + w.toFixed(1) + '%"></i><i class="ci" style="width:' + i.toFixed(1) + '%"></i></div>' +
     '<p class="crew-' + cls + '">' + (cls === 'good' ? '✓ ' + esc(t('crew_ok')) : cls === 'warn' ? '⚠ ' + esc(t('crew_gap', { n: num(c.gap, 1) })) : '⛔ ' + esc(t('crew_over', { n: num(-c.gap, 1) }))) + '</p>' +
-    '<p class="legend"><span class="sw cw"></span>' + esc(t('on_work_mh', { n: num(c.workMh, 1) })) + ' <span class="sw ci"></span>' + esc(t('idle_mh', { n: num(c.idleMh, 1) })) + ' <span class="sw"></span>' + esc(t('total_mh', { n: num(c.mh, 1) })) + '</p>';
+    '<p class="legend"><span class="sw cw"></span>' + esc(t('on_work_mh', { n: num(c.workMh, 1) })) + ' <span class="sw ci"></span>' + esc(t('idle_mh', { n: num(c.idleMh, 1) })) + ' <span class="sw"></span>' + esc(t('total_mh', { n: num(c.bookMh, 1) })) + '</p>' +
+    (c.plantW ? '<p class="hint" style="margin:2px 0 0">🏗️ ' + esc(t('crew_plant_out', { n: num(c.plantW) })) + '</p>' : '');
 }
 const seesNorms = () => can('verify') || can('approve') || can('loc_dashboard') || can('exec_dashboard') || can('set_norms') || isAdmin();
 function workLine(ln){
@@ -1316,6 +1355,8 @@ function bindEntry(){
   $('#eOt').addEventListener('input', (ev) => { e.ot_hours = ev.target.value; changed(); });
   $('#eNh').addEventListener('change', () => { drawWork(); drawIdle(); updateSum(); });
   $('#eOt').addEventListener('change', () => { drawWork(); drawIdle(); updateSum(); });
+  $('#eLw').addEventListener('input', (ev) => { e.late_workers = ev.target.value; changed(); });
+  $('#eLh').addEventListener('input', (ev) => { e.late_hours = ev.target.value; changed(); });
   // build 3.6: only the trades on site today are listed; "+ Add trade" adds the next one. The trades used
   // last time come back on their own, empty, so a foreman's usual crew is one tap each.
   const tkey = 'wf-trades:' + state.me.id + ':' + state.siteId;
@@ -1425,12 +1466,14 @@ function entryProblems(e){
   if(c.hrs <= 0) return t('v_hours');
   if(c.workers < 1) return t('e_NO_WORKERS');
   if(e.work.some((w) => !w.activity_id || !(+w.quantity > 0) || !(+w.workers > 0))) return t('e_WORK_LINE_INCOMPLETE');
-  if(e.work.some((w) => w.hours !== '' && w.hours != null && (+w.hours < 0.5 || +w.hours > c.hrs))) return t('e_WORK_HOURS');
+  if(e.work.some((w) => w.hours !== '' && w.hours != null && (+w.hours < 0.5 || +w.hours > c.maxH))) return t('e_WORK_HOURS');
+  if(+e.late_workers > 0 && (+e.late_workers > c.workers - c.plantW || !(+e.late_hours >= 0.5) || +e.late_hours > 12 || c.hrs + (+e.late_hours) > 24)) return t('e_BAD_LATE');
   if(c.workMh > c.mh + 0.01) return t('e_TOO_MANY_ON_WORK');
   if(e.idle.some((x) => (+x.workers || 0) > c.workers)) return t('e_TOO_MANY_IDLE');
-  if(e.idle.some((x) => !(+x.workers > 0) || !(+x.hours >= 0.5) || +x.hours > c.hrs)) return t('e_IDLE_LINE_INCOMPLETE');
+  if(e.idle.some((x) => !(+x.workers > 0) || !(+x.hours >= 0.5) || +x.hours > c.maxH)) return t('e_IDLE_LINE_INCOMPLETE');
   if(e.idle.some((x) => { const r = reasonById(x.reason_id); return r && r.key === 'other' && (x.note || '').trim().length < 3; })) return t('e_IDLE_OTHER_NEEDED');
   if(c.workMh + c.idleMh > c.mh + 0.01) return t('e_TOO_MANY_HOURS');
+  if(c.gap > 0.05) return t('e_UNBOOKED_HOURS_N', { n: num(c.gap, 1) });
   if(e.equipment.some((x) => (+x.hours_used || 0) + (+x.hours_idle || 0) > 24 || !(+x.units >= 1))) return t('e_EQUIP_HOURS');
   const st = siteSettings();
   if(st.idle_remark_pct && c.mh && c.idleMh * 100 / c.mh > st.idle_remark_pct && (e.remarks || '').trim().length < 3) return t('e_REMARKS_NEEDED_IDLE');
@@ -1441,6 +1484,7 @@ function entryProblems(e){
 function entryPayload(e){
   const p = { client_id: e.client_id, id: e.id, site_id: state.siteId, report_date: e.report_date, shift: e.shift, location_id: e.location_id,
     floor: (e.floor || '').trim(), agency_id: e.agency_id || null, normal_hours: +e.normal_hours || 0, ot_hours: +e.ot_hours || 0,
+    late_workers: +e.late_hours > 0 ? (+e.late_workers || 0) : 0, late_hours: +e.late_workers > 0 ? (+e.late_hours || 0) : 0,
     remarks: e.remarks || '', attachments: (e.photos || []).length, signature: e.signature || '',
     labour: Object.entries(e.labour).filter(([, v]) => +v > 0).map(([trade_id, workers]) => ({ trade_id, workers: +workers })),
     work: e.work.map((w) => ({ activity_id: w.activity_id, quantity: +w.quantity, workers: +w.workers, hours: +w.hours > 0 ? +w.hours : null })),
@@ -1454,9 +1498,7 @@ function entryPayload(e){
 async function submitEntry(){
   const e = entry, err = $('#eErr'); err.textContent = '';
   const problem = entryProblems(e);
-  if(problem){ err.textContent = problem; (problem === t('v_sign') && $('.c-sign') ? $('.c-sign') : err).scrollIntoView({ block: 'center' }); return; }
-  const gap = calcEntry(e).gap;
-  if(gap > 0.05 && !await confirmBox(t('crew_gap_q', { n: num(gap, 1) }), t('send_anyway'))){ const cr = $('#eCrew'); if(cr) cr.scrollIntoView({ block: 'center' }); return; }
+  if(problem){ err.textContent = problem; (problem === t('v_sign') && $('.c-sign') ? $('.c-sign') : calcEntry(e).gap > 0.05 && $('#eCrew') ? $('#eCrew') : err).scrollIntoView({ block: 'center' }); return; }
   const btn = $('#eSubmit'); btn.disabled = true;
   const payload = entryPayload(e);
   try{
@@ -1464,8 +1506,11 @@ async function submitEntry(){
       try{
         const others = await rpc('same_place_reports', { p_location: e.location_id, p_date: e.report_date, p_shift: e.shift, p_floor: payload.floor, p_exclude: e.client_id });
         if(others && others.length){
-          const names = others.map((o) => o.author_name + ' (' + o.workers + ')').join(', ');
-          if(!await confirmBox(t('dup_warning', { names }), t('send_anyway'))){ btn.disabled = false; return; }
+          const mineActs = new Set(e.work.map((w) => w.activity_id));
+          const same = others.filter((o) => (o.activity_ids || []).some((a) => mineActs.has(a)));
+          const actNames = [...new Set(same.flatMap((o) => o.activity_ids.filter((a) => mineActs.has(a))))].map((a) => { const x = actById(a); return x ? L(x.labels, x.key) : ''; }).filter(Boolean).join(', ');
+          const names = (same.length ? same : others).map((o) => o.author_name + (o.agency ? ' · ' + o.agency : '') + ' (' + o.workers + ')').join(', ');
+          if(!await confirmBox(same.length ? t('dup_work_warning', { names, acts: actNames }) : t('dup_warning', { names }), t('send_anyway'))){ btn.disabled = false; return; }
         }
       }catch(x){ /* the warning is a help only */ }
     }
@@ -1593,7 +1638,7 @@ function editQueued(clientId){
   const item = queue().find((x) => x.payload.client_id === clientId); if(!item) return;
   const p = item.payload;
   entry = normEntry({ client_id: p.client_id, id: p.id, site_id: state.siteId, report_date: p.report_date, shift: p.shift, location_id: p.location_id, floor: p.floor,
-    agency_id: p.agency_id || '', normal_hours: p.normal_hours, ot_hours: p.ot_hours, remarks: p.remarks, weather: p.weather || null,
+    agency_id: p.agency_id || '', normal_hours: p.normal_hours, ot_hours: p.ot_hours, late_workers: p.late_workers || '', late_hours: p.late_hours || '', remarks: p.remarks, weather: p.weather || null,
     idle: p.idle ? p.idle.map((x) => Object.assign({}, x, { reason_id: x.reason_id || '' })) : undefined,
     idle_workers: p.idle_workers, idle_reason_id: p.idle_reason_id || '', idle_other: p.idle_other || '',
     equipment: (p.equipment || []).map((x) => Object.assign({}, x)),
@@ -1614,13 +1659,20 @@ async function openReport(id){
     printHead(t('daily_report') + (r.report_code ? ' ' + r.report_code : ''), esc(r.location + (r.floor ? ' · ' + r.floor : '') + ' · ' + fmtDate(r.report_date) + ' · ' + t(r.shift)), t('location')) +
     '<div class="mhead"><h2>' + (r.report_code ? '<span class="num" style="color:var(--red)">' + esc(r.report_code) + '</span> ' : '') + esc(r.location) + (r.floor ? ' · ' + esc(r.floor) : '') + '</h2><button class="close noprint" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
     '<p style="margin:-4px 0 6px">' + esc(fmtDate(r.report_date)) + ' · ' + esc(t(r.shift)) + ' · ' + statusBadge(r.status) + (r.self_approved ? ' <span class="badge b-good" title="' + esc(t('h_self_approved')) + '">' + esc(t('self_approved')) + '</span>' : '') + (r.late ? ' <span class="badge b-warn">' + esc(t('late')) + '</span>' : '') + '</p>' + flowBar(r.status) +
-    '<p class="mute">' + esc(t('reported_by')) + ': <b>' + esc(r.author_name) + '</b>' + (r.agency ? ' · ' + esc(t('agency')) + ': ' + esc(r.agency) : '') + '</p>' +
+    '<p class="contractor-line">👷 ' + esc(t('agency')) + ': <b>' + esc(r.agency || t('no_contractor')) + '</b></p>' +
+    '<p class="mute">' + esc(t('reported_by')) + ': <b>' + esc(r.author_name) + '</b></p>' +
+    // build 4.0: another report for the same place, day and floor claims the same activity
+    ((d.same_work || []).length ? '<div class="banner" style="border-color:var(--rose)">⚠️ <b>' + esc(t('same_work_h')) + '</b> ' +
+      d.same_work.map((o) => esc((o.code || '') + ' · ' + o.author + (o.agency ? ' · ' + o.agency : '') + ': ' + o.activity + ' ' + num(o.quantity, 1) + ' ' + (o.unit || ''))).join('; ') +
+      '<br><span class="mute">' + esc(t('same_work_help')) + '</span></div>' : '') +
     (r.weather ? wxHtml(r.weather, true) : '') +
     '<div class="kpis">' +
       '<div class="kpi hero"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(d.eff) + '</b></div>' +
       '<div class="kpi"><span>' + esc(t('workers')) + '</span><b class="num">' + num(r.workers) + '</b></div>' +
-      '<div class="kpi"><span>' + esc(t('hours')) + '</span><b class="num">' + num(r.normal_hours, 1) + (+r.ot_hours ? ' + ' + num(r.ot_hours, 1) : '') + '</b><small>' + esc(t('normal_plus_ot')) + '</small></div>' +
-      '<div class="kpi"><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(r.workers * hrs, 1) + '</b></div></div>' +
+      '<div class="kpi"><span>' + esc(t('hours')) + '</span><b class="num">' + num(r.normal_hours, 1) + (+r.ot_hours ? ' + ' + num(r.ot_hours, 1) : '') + '</b><small>' + esc(t('normal_plus_ot')) + '</small>' +
+        (+r.late_workers ? '<small>' + esc(t('late_line', { n: num(r.late_workers), h: num(r.late_hours, 1) })) + '</small>' : '') + '</div>' +
+      '<div class="kpi"><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(r.paid_mh != null ? +r.paid_mh : r.workers * hrs, 1) + '</b>' +
+        (+r.late_workers ? '<small>' + esc(num(r.workers) + ' × ' + num(hrs, 1) + ' + ' + num(r.late_workers) + ' × ' + num(r.late_hours, 1)) + '</small>' : '') + '</div></div>' +
     '<div class="card"><h2>' + esc(t('step_labour')) + '</h2><table><tbody>' + d.labour.map((l) => '<tr><td>' + picSpan('trade', l.key) + esc(L(l.labels, l.key)) + '</td><td class="n num">' + num(l.workers) + '</td></tr>').join('') + '</tbody></table></div>' +
     '<div class="card"><h2>' + esc(t('step_work')) + '</h2>' + (d.work.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('quantity')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('hours')) + '</th>' + (seesNorms() ? '<th class="n">' + esc(t('target')) + '</th>' : '') + '<th>' + esc(t('eff_short')) + '</th></tr></thead><tbody>' +
       d.work.map((w) => '<tr><td>' + picSpan('activity', w.key) + esc(L(w.labels, w.key)) + '</td><td class="n num">' + num(w.quantity, 2) + ' ' + esc(w.unit) + '</td><td class="n num">' + num(w.workers) + '</td><td class="n num">' + num(w.hours, 1) + '</td>' + (seesNorms() ? '<td class="n num">' + (w.target == null ? '–' : num(w.target, 1)) + '</td>' : '') + '<td>' + effBadge(w.eff, w.rate == null) + '</td></tr>').join('') +
@@ -1642,6 +1694,7 @@ async function openReport(id){
       (can_.return ? '<button class="btn d grow" data-act="return">↩ ' + esc(t('return')) + '</button>' : '') +
       (can_.reopen ? '<button class="btn d grow" data-act="reopen">' + esc(t('reopen')) + '</button>' : '') +
       (can_.edit ? '<button class="btn grow" data-act="edit">✎ ' + esc(t('edit')) + '</button>' : '') +
+      (r.author_id === state.me.id && can('submit') && r.report_date >= addDays(todayStr(), -1) ? '<button class="btn grow" data-act="another">➕ ' + esc(t('another_contractor')) + '</button>' : '') +
       '<button class="btn grow" data-act="print">🖨 ' + esc(t('print_pdf')) + '</button>' +
       (isAdmin() ? '<button class="btn d grow" data-act="delete">🗑 ' + esc(t('delete')) + '</button>' : '') + '</div>';
   drawComments($('#dCom', m.box), { report_id: r.id });
@@ -1666,10 +1719,17 @@ async function openReport(id){
       catch(x){ toast(errText(x)); }
       return;
     }
+    // build 4.0: one report per contractor; the next contractor's report starts at the same place, day, shift and hours
+    if(a === 'another'){
+      entry = Object.assign(blankEntry(), { report_date: r.report_date, shift: r.shift, location_id: r.location_id, floor: r.floor || '',
+        normal_hours: r.normal_hours, ot_hours: r.ot_hours, weather: r.weather || null, agency_id: '' });
+      entry.site_id = state.siteId; saveDraft(); m.close(); go('new'); toast(t('another_contractor_toast')); return;
+    }
     if(a === 'edit'){
       const ret = [...d.events].reverse().find((ev) => ev.action === 'return' || ev.action === 'reopen');
       entry = { client_id: r.client_id, id: r.id, site_id: state.siteId, report_date: r.report_date, shift: r.shift, location_id: r.location_id, floor: r.floor,
         agency_id: r.agency_id || '', normal_hours: r.normal_hours, ot_hours: r.ot_hours, weather: r.weather || null,
+        late_workers: +r.late_workers || '', late_hours: +r.late_workers ? r.late_hours : '',
         idle: (d.idle || []).map((x) => ({ reason_id: x.reason_id || '', workers: x.workers, hours: x.hours, note: x.note || '' })),
         equipment: (d.equipment || []).map((x) => ({ equipment_id: x.equipment_id, units: x.units, hours_used: x.hours_used, hours_idle: x.hours_idle })),
         has_files: d.photos.length > 0, remarks: r.remarks, labour: Object.fromEntries(d.labour.map((l) => [l.trade_id, l.workers])),
@@ -1758,7 +1818,7 @@ async function renderNorms(){
       '<p style="margin:0 0 6px">' + (a.rate ? esc(t('approved_norm')) + ': <b class="num">' + num(a.rate, 3) + '</b>' + (cur ? ' <span class="mute">' + esc(t('from')) + ' ' + esc(fmtDate(cur.from)) + ' · ' + esc(cur.by || '') + '</span>' : '')
                                          : '<span class="badge b-warn">' + esc(t('norm_pending')) + '</span> <span class="mute">' + esc(t('norm_pending_eff')) + '</span>') + '</p>' +
       '<p class="mute" style="margin:0 0 8px">' + (a.reference_rate ? esc(t('reference_figure')) + ': <span class="num">' + num(a.reference_rate, 3) + '</span>' : '') +
-        (s ? ' · ' + esc(t('suggested')) + ': <b class="num">' + num(s.median, 3) + '</b> ' + esc(t('from_n_lines', { n: s.lines })) : '') + '</p>' +
+        (s ? ' · ' + esc(t('norm_actual_28')) + ': <b class="num">' + num(s.median, 3) + '</b> ' + esc(t('from_n_lines', { n: s.lines })) : '') + '</p>' +
       (o ? '<div class="nrev"><p style="margin:0 0 4px"><span class="badge b-warn">⏳ ' + esc(t(o.kind === 'new' ? 'norm_proposed' : 'norm_under_review')) + '</span> <b class="num">' + num(o.rate, 3) + '</b></p>' +
           '<p style="margin:0 0 4px">' + who(o) + ': ' + esc(o.reason) + ' <span class="mute num">' + esc(fmtTime(o.at)) + '</span></p>' +
           (o.thread || []).map((x) => '<p style="margin:0 0 4px">' + who(x) + ': <b class="num">' + (x.rate != null ? num(x.rate, 3) : '') + '</b> ' + esc(x.note || '') + ' <span class="mute num">' + esc(fmtTime(x.at)) + '</span></p>').join('') +
@@ -1769,7 +1829,7 @@ async function renderNorms(){
           '<div class="row" style="margin-top:8px">' + (appr ? '<button class="btn p" data-act="approve">✓ ' + esc(t('norm_approve')) + '</button>' : '') +
             '<button class="btn" data-act="counter">↔ ' + esc(t('norm_counter')) + '</button>' +
             (appr || o.by_id === np.me ? '<button class="btn s" data-act="withdraw">' + esc(t('norm_withdraw')) + '</button>' : '') + '</div></div>'
-        : '<div class="row"><div class="grow"><label class="f">' + esc(t(appr ? 'new_norm' : a.rate ? 'norm_ask_review' : 'norm_propose')) + '</label><input type="number" inputmode="decimal" min="0" step="any" data-k="rate" value="' + (s ? esc(s.median) : '') + '" placeholder="' + esc(a.rate || a.reference_rate || '') + '"></div>' +
+        : '<div class="row"><div class="grow"><label class="f">' + esc(t(appr ? 'new_norm' : a.rate ? 'norm_ask_review' : 'norm_propose')) + '</label><input type="number" inputmode="decimal" min="0" step="any" data-k="rate" value="" placeholder="' + esc(a.rate || a.reference_rate || '') + '"></div>' +
             (appr ? '<div class="grow"><label class="f">' + esc(t('applies_from')) + '</label><input type="date" data-k="from" value="' + todayStr() + '"></div>' : '') +
             '<div class="grow" style="flex-basis:220px"><label class="f">' + esc(t('reason')) + '</label><input data-k="note" maxlength="300" placeholder="' + esc(t('norm_reason_eg')) + '"></div>' +
             '<button class="btn p" data-act="propose">' + esc(t(appr ? 'norm_set' : a.rate ? 'norm_send_review' : 'norm_send_proposal')) + '</button></div>') +
@@ -1981,18 +2041,25 @@ function renderMore(){ $('#view').innerHTML = moreHtml(); bindMore($('#view')); 
 /* ================================================================ ADMIN */
 const ROLES = ['chargehand', 'super_foreman', 'engineer', 'manager', 'project_manager', 'executive', 'quantity_surveyor', 'plant_manager', 'plant_supervisor'];
 let adminTab = 'settings', adminData = null, adminSeq = 0;
+// build 4.0: a folding section; the ones a person opened stay open when the page draws again
+const foldOpen = new Set();
+function foldSec(key, title, sub, inner, open){
+  return '<details class="sg" data-fold="' + esc(key) + '"' + (foldOpen.has(key) || (open && !foldOpen.has('-' + key)) ? ' open' : '') + '><summary><span class="sg-title">' + esc(title) + '</span>' + (sub ? '<span class="sg-sub">' + esc(sub) + '</span>' : '') + '</summary>' + inner + '</details>';
+}
+document.addEventListener('toggle', (e) => { const d = e.target; if(!d || !d.dataset || !d.dataset.fold) return; const k = d.dataset.fold;
+  if(d.open){ foldOpen.add(k); foldOpen.delete('-' + k); } else { foldOpen.delete(k); foldOpen.add('-' + k); } }, true);
 async function renderAdmin(){
   const my = ++adminSeq;
   if(!isAdmin()){ go('more'); return; }
-  $('#view').innerHTML = '<button class="btn s" id="aBack" style="margin-bottom:10px">← ' + esc(t('back')) + '</button>' +
-    '<h1 style="font-size:20px;margin-bottom:8px">' + esc(t('admin')) + ': ' + esc(site().name) + '</h1>' +
-    '<div class="tabs" id="aTabs">' + [['settings', t('site_settings')], ['people', t('people')], ['ticks', t('permissions')], ['locations', t('locations')], ['lists', t('lists')]].concat(state.me.is_main_admin ? [['sites', t('sites')]] : []).concat([['bin', '🗑 ' + t('recently_deleted')]])
-      .map(([k, n]) => '<button class="chip" data-tab="' + k + '" aria-pressed="' + (adminTab === k) + '">' + esc(n) + '</button>').join('') + '</div><div id="aBody"><p class="empty">' + esc(t('loading')) + '</p></div>';
+  $('#view').innerHTML = '<div class="admin-head"><div class="row" style="align-items:center;gap:10px;margin-bottom:6px"><button class="btn s" id="aBack">← ' + esc(t('back')) + '</button>' +
+    '<h1 style="font-size:20px;margin:0">' + esc(t('admin')) + ': ' + esc(site().name) + '</h1></div>' +
+    '<div class="tabs" id="aTabs">' + [['settings', t('site_settings')], ['people', t('people')], ['ticks', t('permissions')], ['locations', t('locations')], ['lists', t('lists')]].concat(state.me.is_main_admin ? [['sites', t('sites')]] : []).concat([['backup', '💾 ' + t('backup')], ['bin', '🗑 ' + t('recently_deleted')]])
+      .map(([k, n]) => '<button class="chip" data-tab="' + k + '" aria-pressed="' + (adminTab === k) + '">' + esc(n) + '</button>').join('') + '</div></div><div id="aBody"><p class="empty">' + esc(t('loading')) + '</p></div>';
   $('#aBack').addEventListener('click', () => go('more'));
   $('#aTabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if(!b) return; adminTab = b.dataset.tab; renderAdmin(); });
   try{ adminData = await rpc('admin_site', { p_site: state.siteId }); }catch(e){ $('#aBody').innerHTML = '<p class="err">' + esc(errText(e)) + '</p>'; return; }
   if(state.view !== 'admin' || my !== adminSeq) return;   // a newer render has started: let it finish alone
-  ({ settings: adminSettings, people: adminPeople, ticks: adminTicks, locations: adminLocations, lists: adminLists, sites: adminSites, bin: adminBin }[adminTab] || adminSettings)($('#aBody'));
+  ({ settings: adminSettings, people: adminPeople, ticks: adminTicks, locations: adminLocations, lists: adminLists, sites: adminSites, backup: adminBackup, bin: adminBin }[adminTab] || adminSettings)($('#aBody'));
 }
 const reloadAdmin = async () => { await loadSite().catch(() => {}); render(); };   // render() also updates the site name in the header
 // Adding people, passwords and switching off all run as database functions: no Edge Function to set up.
@@ -2144,7 +2211,7 @@ function personForm(p){
 }
 function adminTicks(el){
   const A = adminData;
-  el.innerHTML = '<p class="mute" style="margin-top:0">' + esc(t('ticks_help')) + '</p><p class="phone-only hint">💻 ' + esc(t('ticks_on_computer')) + '</p><div class="sheet" style="max-height:none"><table class="perm-grid" style="min-width:860px"><thead><tr><th>' + esc(t('permission')) + '</th>' + ROLES.map((r) => '<th>' + esc(roleName(r)) + '</th>').join('') + '</tr></thead><tbody>' +
+  el.innerHTML = '<p class="mute" style="margin-top:0">' + esc(t('ticks_help')) + '</p><p class="phone-only hint">💻 ' + esc(t('ticks_on_computer')) + '</p><div class="sheet"><table class="perm-grid" style="min-width:860px"><thead><tr><th>' + esc(t('permission')) + '</th>' + ROLES.map((r) => '<th>' + esc(roleName(r)) + '</th>').join('') + '</tr></thead><tbody>' +
     A.permission_keys.map((k) => '<tr><td>' + esc(t('perm_' + k.key)) + '</td>' + ROLES.map((r) => '<td><input type="checkbox" aria-label="' + esc(roleName(r) + ': ' + t('perm_' + k.key)) + '" data-role="' + r + '" data-perm="' + k.key + '"' + (A.role_permissions[r + ':' + k.key] ? ' checked' : '') + '></td>').join('') + '</tr>').join('') +
     '</tbody></table></div>';
   el.addEventListener('change', async (e) => {
@@ -2159,8 +2226,8 @@ function adminLocations(el){
   const rowH = (l) => '<tr data-id="' + (l.id || '') + '"><td><input data-k="code" value="' + esc(l.code || '') + '" maxlength="12" style="width:90px" aria-label="' + esc(t('code')) + '"></td><td><input data-k="name" value="' + esc(l.name || '') + '" maxlength="60" aria-label="' + esc(t('name')) + '"></td>' +
     '<td><input data-k="sort_order" type="number" value="' + esc(l.sort_order ?? 0) + '" style="width:80px" aria-label="' + esc(t('order')) + '"></td><td><input type="checkbox" data-k="active"' + (l.active !== false ? ' checked' : '') + ' aria-label="' + esc(t('active')) + '"></td><td><button class="btn s" data-save>' + esc(t('save')) + '</button>' +
     (l.id ? ' <button class="btn s" data-floors>🏢 ' + esc(t('floors_n', { n: (l.floors || []).length })) + '</button> <button class="btn s d" data-rmloc aria-label="' + esc(t('remove')) + ' ' + esc(l.name) + '">🗑</button>' : '') + '</td></tr>';
-  el.innerHTML = '<p class="mute" style="margin-top:0">' + esc(t('locations_help')) + '</p><div class="scroll"><table><thead><tr><th>' + esc(t('code')) + '</th><th>' + esc(t('name')) + '</th><th>' + esc(t('order')) + '</th><th>' + esc(t('active')) + '</th><th></th></tr></thead><tbody>' +
-    A.locations.map(rowH).join('') + rowH({ sort_order: A.locations.length + 1 }) + '</tbody></table></div>';
+  el.innerHTML = '<p class="mute" style="margin-top:0">' + esc(t('locations_help')) + '</p>' + foldSec('locs', t('locations'), t('n_items', { n: A.locations.length }), '<div class="card"><div class="scroll"><table><thead><tr><th>' + esc(t('code')) + '</th><th>' + esc(t('name')) + '</th><th>' + esc(t('order')) + '</th><th>' + esc(t('active')) + '</th><th></th></tr></thead><tbody>' +
+    A.locations.map(rowH).join('') + rowH({ sort_order: A.locations.length + 1 }) + '</tbody></table></div></div>', true);
   el.addEventListener('click', async (e) => {
     const fb = e.target.closest('[data-floors]');
     if(fb){ const l = A.locations.find((x) => x.id === fb.closest('tr').dataset.id); if(l) floorsForm(l); return; }
@@ -2195,10 +2262,10 @@ function floorsForm(l){
 }
 function adminLists(el){
   const A = adminData;
-  const listBlock = (kind, title, items, extra) => '<div class="card" data-kind="' + kind + '"><h2>' + esc(title) + '</h2><div class="scroll"><table><tbody>' +
-    items.map((x) => '<tr data-id="' + x.id + '"><td>' + (PICK_KIND[kind] ? picSpan(PICK_KIND[kind], x.key) : '') + esc(kind === 'agencies' ? x.name : L(x.labels, x.key)) + (kind === 'agencies' && x.kind ? ' <span class="badge b-none">' + esc(t('kind_' + x.kind)) + '</span>' : '') + (x.unit ? ' <span class="mute">(' + esc(x.unit) + ')</span>' : '') + (x.shared ? ' <span class="badge b-none">' + esc(t('shared')) + '</span>' : '') + '</td>' +
+  const listBlock = (kind, title, items, extra) => foldSec('list-' + kind, title, t('n_items', { n: items.length }), '<div class="card" data-kind="' + kind + '"><div class="scroll"><table><tbody>' +
+    items.map((x) => '<tr data-id="' + x.id + '"><td>' + (PICK_KIND[kind] ? picSpan(PICK_KIND[kind], x.key) : '') + esc(kind === 'agencies' ? x.name : L(x.labels, x.key)) + (kind === 'agencies' && x.kind ? ' <span class="badge b-none">' + esc(t('kind_' + x.kind)) + '</span>' : '') + (x.unit ? ' <span class="mute">(' + esc(x.unit) + ')</span>' : '') + (x.shared ? ' <span class="badge b-none">' + esc(t('shared')) + '</span>' : '') + (kind === 'idle_reasons' && x.party ? ' <span class="badge">' + esc(t('party_' + x.party)) + '</span>' : '') + '</td>' +
       '<td style="width:1%"><button class="btn s" data-edit>' + esc(t('edit')) + '</button></td></tr>').join('') +
-    '</tbody></table></div><button class="btn ghost" data-new style="margin-top:8px">+ ' + esc(t('add')) + '</button>' + (extra || '') + '</div>';
+    '</tbody></table></div><button class="btn ghost" data-new style="margin-top:8px">+ ' + esc(t('add')) + '</button>' + (extra || '') + '</div>');
   el.innerHTML = listBlock('agencies', t('agencies'), A.agencies) + listBlock('trades', t('trades'), A.trades) + listBlock('activities', t('activities'), A.activities) + listBlock('idle_reasons', t('idle_reasons'), A.idle_reasons) + listBlock('equipment_types', t('equipment_list'), A.equipment_types || []) +
     '<p class="hint">' + esc(t('lists_help')) + '</p>';
   ratesCard(el);
@@ -2210,7 +2277,7 @@ function adminLists(el){
   });
 }
 function listItemForm(kind, item){
-  const isAg = kind === 'agencies', isAct = kind === 'activities';
+  const isAg = kind === 'agencies', isAct = kind === 'activities', isIdle = kind === 'idle_reasons';
   const lab = (item && item.labels) || {};
   openModal('<div class="mhead"><h2>' + esc(item ? t('edit') : t('add')) + '</h2><button class="close" data-close>×</button></div>' +
     (isAg ? '<label class="f" for="liName">' + esc(t('name')) + '</label><input id="liName" value="' + esc(item ? item.name : '') + '">' +
@@ -2219,6 +2286,7 @@ function listItemForm(kind, item){
           : LANGS.map(([k, n]) => '<label class="f" for="li_' + k + '" style="margin-top:6px">' + esc(n) + '</label><input id="li_' + k + '" dir="' + (k === 'ur' || k === 'ar' ? 'rtl' : 'ltr') + '" value="' + esc(lab[k] || '') + '">').join('')) +
     (isAct ? '<div class="row" style="margin-top:8px"><div class="grow"><label class="f" for="liUnit">' + esc(t('unit')) + '</label><input id="liUnit" maxlength="12" value="' + esc(item ? item.unit : '') + '" placeholder="m², kg, m³"></div>' +
       '<div class="grow"><label class="f" for="liTrade">' + esc(t('main_trade')) + '</label><select id="liTrade"><option value="">–</option>' + adminData.trades.map((tr) => '<option value="' + esc(tr.key) + '"' + (item && item.main_trade_key === tr.key ? ' selected' : '') + '>' + esc(L(tr.labels, tr.key)) + '</option>').join('') + '</select></div></div>' : '') +
+    (isIdle ? '<label class="f" for="liParty" style="margin-top:8px">' + esc(t('party_h')) + '</label><select id="liParty">' + ['client', 'us', 'sub', 'neutral'].map((k) => '<option value="' + k + '"' + (((item && item.party) || 'us') === k ? ' selected' : '') + '>' + esc(t('party_' + k)) + '</option>').join('') + '</select>' : '') +
     (item ? '<label class="row" style="align-items:center;gap:8px;margin-top:10px;min-height:44px"><input type="checkbox" id="liActive"' + (item.active !== false ? ' checked' : '') + '> ' + esc(t('active')) + '</label>' : '') +
     (item && item.shared && !state.me.is_main_admin ? '<p class="hint">' + esc(t('shared_main_admin_only')) + '</p>' : '') +
     '<p class="err" id="liErr"></p><button class="btn p block" id="liSave">' + esc(t('save')) + '</button>',
@@ -2233,7 +2301,7 @@ function listItemForm(kind, item){
           const labels = Object.fromEntries(LANGS.map(([k]) => [k, $('#li_' + k, box).value.trim()]).filter(([, v]) => v));
           if(!labels.en) throw new Error('NAME_NEEDED');
           await rpc('admin_save_list_item', { p_site: state.siteId, p_kind: kind, p: { id: item ? item.id : null, labels, active: act,
-            unit: isAct ? $('#liUnit', box).value.trim() : null, main_trade_key: isAct ? $('#liTrade', box).value || null : null } });
+            unit: isAct ? $('#liUnit', box).value.trim() : null, main_trade_key: isAct ? $('#liTrade', box).value || null : null, party: isIdle ? $('#liParty', box).value : null } });
         }
         close(); toast(t('saved')); reloadAdmin();
       }catch(e){ $('#liErr', box).textContent = errText(e); }
@@ -2256,17 +2324,17 @@ async function fillAgRates(box, item){
 function adminSites(el){
   const C = adminData.company || {};
   let clogo = C.logo || '';
-  el.innerHTML = '<div class="card"><h2>' + esc(t('company')) + '</h2><p class="hint" style="margin-top:0">' + esc(t('company_help')) + '</p>' +
+  el.innerHTML = foldSec('company', t('company'), C.name || '', '<div class="card"><p class="hint" style="margin-top:0">' + esc(t('company_help')) + '</p>' +
     '<div class="logo-preview"><img id="coLogo" alt=""></div><div class="row"><label class="btn s">⬆ ' + esc(t('upload_logo')) + '<input type="file" accept="image/png,image/jpeg,image/webp" id="coLogoIn" hidden></label><button type="button" class="btn s" id="coLogoDel">' + esc(t('standard_logo')) + '</button></div>' +
-    '<div class="row" style="margin-top:8px"><div class="grow"><label class="f" for="coName">' + esc(t('company_name')) + '</label><input id="coName" maxlength="80" value="' + esc(C.name || '') + '"></div><button class="btn p" id="coSave">' + esc(t('save')) + '</button></div><p class="err" id="coErr"></p></div>' +
-    '<div class="card"><h2>' + esc(t('sites')) + '</h2><table><tbody>' + state.sites.map((s) => '<tr><td><b>' + esc(s.code) + '</b></td><td>' + esc(s.name) + '</td><td style="width:1%">' +
-      (state.sites.length > 1 ? '<button class="btn s d" data-delsite="' + s.id + '">🗑 ' + esc(t('delete')) + '</button>' : '') + '</td></tr>').join('') + '</tbody></table></div>' +
-    '<div class="card"><h2>' + esc(t('add_site')) + '</h2><div class="row"><div style="flex:0 1 120px"><label class="f" for="nsCode">' + esc(t('code')) + '</label><input id="nsCode" maxlength="12" placeholder="WF2"></div>' +
+    '<div class="row" style="margin-top:8px"><div class="grow"><label class="f" for="coName">' + esc(t('company_name')) + '</label><input id="coName" maxlength="80" value="' + esc(C.name || '') + '"></div><button class="btn p" id="coSave">' + esc(t('save')) + '</button></div><p class="err" id="coErr"></p></div>') +
+    foldSec('sites', t('sites'), t('n_items', { n: state.sites.length }), '<div class="card"><table><tbody>' + state.sites.map((s) => '<tr><td><b>' + esc(s.code) + '</b></td><td>' + esc(s.name) + '</td><td style="width:1%">' +
+      (state.sites.length > 1 ? '<button class="btn s d" data-delsite="' + s.id + '">🗑 ' + esc(t('delete')) + '</button>' : '') + '</td></tr>').join('') + '</tbody></table></div>', true) +
+    foldSec('addsite', t('add_site'), '', '<div class="card"><div class="row"><div style="flex:0 1 120px"><label class="f" for="nsCode">' + esc(t('code')) + '</label><input id="nsCode" maxlength="12" placeholder="WF2"></div>' +
     '<div class="grow"><label class="f" for="nsName">' + esc(t('name')) + '</label><input id="nsName" maxlength="80"></div></div>' +
     '<label class="f" for="nsFrom" style="margin-top:8px">' + esc(t('copy_from')) + '</label><select id="nsFrom"><option value="">' + esc(t('start_empty')) + '</option>' + state.sites.map((s) => '<option value="' + s.id + '"' + (s.id === state.siteId ? ' selected' : '') + '>' + esc(s.code + ' · ' + s.name) + '</option>').join('') + '</select>' +
     '<div id="nsWhat" class="chk-grid">' + [['settings', t('copy_settings')], ['locations', t('copy_locations')], ['lists', t('copy_lists')], ['norms', t('copy_norms')], ['ticks', t('copy_ticks')], ['people', t('copy_people')]]
       .map(([k, n]) => '<label class="chk"><input type="checkbox" data-c="' + k + '" checked> ' + esc(n) + '</label>').join('') + '</div>' +
-    '<p class="hint">' + esc(t('copy_help')) + '</p><button class="btn p block" id="nsAdd">' + esc(t('add_site')) + '</button><p class="err" id="nsErr"></p></div>';
+    '<p class="hint">' + esc(t('copy_help')) + '</p><button class="btn p block" id="nsAdd">' + esc(t('add_site')) + '</button><p class="err" id="nsErr"></p></div>');
   const showC = () => { $('#coLogo', el).src = clogo || 'logo.png'; $('#coLogoDel', el).hidden = !clogo; };
   showC();
   $('#coLogoIn', el).addEventListener('change', async (e) => { const f = e.target.files[0]; if(!f) return; try{ clogo = await shrinkLogo(f); showC(); }catch(x){ toast(t('e_BAD_LOGO')); } e.target.value = ''; });
@@ -2295,14 +2363,59 @@ function adminSites(el){
 }
 
 // Recently deleted: reports (and, for the main admin, sites) kept 30 days, and the log of deletes.
+// build 4.0: Backup. All of this site's data, one sheet (or CSV file) per table, for analysts. Nothing is restored from it.
+function adminBackup(el){
+  el.innerHTML = '<div class="card"><h2>💾 ' + esc(t('backup')) + '</h2><p class="hint" style="margin-top:0">' + esc(t('backup_help')) + '</p>' +
+    '<div class="row" style="gap:8px"><button class="btn p" id="bkX">📊 ' + esc(t('backup_excel')) + '</button><button class="btn" id="bkC">🗂 ' + esc(t('backup_csv')) + '</button></div>' +
+    '<p class="mute" id="bkMsg" style="margin-bottom:0"></p></div>';
+  const btns = () => [$('#bkX', el), $('#bkC', el)];
+  const run = async (kind) => {
+    const msg = $('#bkMsg', el); btns().forEach((b) => { b.disabled = true; }); msg.textContent = t('loading');
+    try{
+      const b = await rpc('admin_backup', { p_site: state.siteId });
+      const flat = (v) => v == null ? '' : typeof v === 'object' ? JSON.stringify(v).slice(0, 32000) : v;
+      const tables = Object.entries(b.tables || {}).map(([name, rows]) => [name, (rows || []).map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, flat(v)])))]);
+      const name = 'AHCD backup ' + site().code + ' ' + todayStr();
+      if(kind === 'xlsx'){
+        const X = await loadXlsx(), wb = X.utils.book_new();
+        X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet([['Site', site().name], ['Made', fmtTime(b.made_at)], ['By', b.made_by || ''], [], ['Table', 'Rows']].concat(tables.map(([n, r]) => [n, r.length]))), 'about');
+        tables.forEach(([n, rows]) => X.utils.book_append_sheet(wb, rows.length ? X.utils.json_to_sheet(rows) : X.utils.aoa_to_sheet([['(empty)']]), n.slice(0, 31)));
+        X.writeFile(wb, name + '.xlsx');
+      } else {
+        downloadBlob(zipFiles(tables.map(([n, rows]) => [n + '.csv', '\ufeff' + toCsv(rows)])), name + '.zip');
+      }
+      msg.textContent = t('backup_done', { n: tables.length });
+    }catch(x){ msg.textContent = errText(x); }
+    btns().forEach((b) => { b.disabled = false; });
+  };
+  $('#bkX', el).addEventListener('click', () => run('xlsx'));
+  $('#bkC', el).addEventListener('click', () => run('csv'));
+}
+// A plain .zip (stored, not compressed) of text files, so the CSV backup needs no extra library.
+function zipFiles(files){
+  const enc = new TextEncoder();
+  if(!zipFiles.t) zipFiles.t = Array.from({ length: 256 }, (_, n) => { let c = n; for(let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+  const T = zipFiles.t, crc = (b) => { let c = 0xFFFFFFFF; for(let i = 0; i < b.length; i++) c = T[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+  const le = (n, len) => { const a = new Uint8Array(len); for(let i = 0; i < len; i++) a[i] = (n >>> (8 * i)) & 255; return a; };
+  const parts = [], central = []; let off = 0;
+  files.forEach(([name, text]) => {
+    const nb = enc.encode(name), data = enc.encode(text), c = crc(data);
+    const head = [le(0x04034b50, 4), le(20, 2), le(0x0800, 2), le(0, 2), le(0, 2), le(0x21, 2), le(c, 4), le(data.length, 4), le(data.length, 4), le(nb.length, 2), le(0, 2), nb];
+    central.push(le(0x02014b50, 4), le(20, 2), le(20, 2), le(0x0800, 2), le(0, 2), le(0, 2), le(0x21, 2), le(c, 4), le(data.length, 4), le(data.length, 4), le(nb.length, 2), le(0, 2), le(0, 2), le(0, 2), le(0, 2), le(0, 4), le(off, 4), nb);
+    head.forEach((x) => parts.push(x)); parts.push(data);
+    off += head.reduce((n, x) => n + x.length, 0) + data.length;
+  });
+  const cdLen = central.reduce((n, x) => n + x.length, 0);
+  return new Blob(parts.concat(central, [le(0x06054b50, 4), le(0, 2), le(0, 2), le(files.length, 2), le(files.length, 2), le(cdLen, 4), le(off, 4), le(0, 2)]), { type: 'application/zip' });
+}
 async function adminBin(el){
   el.innerHTML = skeleton();
   let b; try{ b = await rpc('admin_bin', { p_site: state.siteId }); }catch(e){ el.innerHTML = '<p class="err">' + esc(errText(e)) + '</p>'; return; }
   el.innerHTML = '<p class="mute" style="margin-top:0">' + esc(t('bin_help')) + '</p>' +
-    '<div class="card"><h2>' + esc(t('deleted_reports')) + '</h2>' + (b.reports.length ? '<div class="scroll"><table class="cards-sm"><thead><tr><th>' + esc(t('report_no')) + '</th><th>' + esc(t('date')) + '</th><th>' + esc(t('location')) + '</th><th>' + esc(t('deleted_by')) + '</th><th>' + esc(t('kept_until')) + '</th><th></th></tr></thead><tbody>' +
+    foldSec('bin-reports', t('deleted_reports'), t('n_items', { n: b.reports.length }), '<div class="card">' + (b.reports.length ? '<div class="scroll"><table class="cards-sm"><thead><tr><th>' + esc(t('report_no')) + '</th><th>' + esc(t('date')) + '</th><th>' + esc(t('location')) + '</th><th>' + esc(t('deleted_by')) + '</th><th>' + esc(t('kept_until')) + '</th><th></th></tr></thead><tbody>' +
       b.reports.map((r) => '<tr><td class="num"><b>' + esc(r.code || '') + '</b></td><td class="num">' + esc(fmtDate(r.date)) + '</td><td>' + esc(r.location || '') + '</td><td>' + esc(r.by || '') + (r.reason ? '<br><span class="mute">' + esc(r.reason) + '</span>' : '') + '</td><td class="num">' + esc(fmtDate(r.until)) + '</td><td><button class="btn s" data-rr="' + r.id + '">↩ ' + esc(t('restore')) + '</button></td></tr>').join('') +
-      '</tbody></table></div>' : '<p class="mute">' + esc(t('bin_empty')) + '</p>') + '</div>' +
-    (b.sites.length ? '<div class="card"><h2>' + esc(t('deleted_sites')) + '</h2><table><tbody>' + b.sites.map((s) => '<tr><td><b>' + esc(s.code) + '</b> ' + esc(s.name) + '<br><span class="mute">' + esc(s.by || '') + ' · ' + esc(t('kept_until')) + ' ' + esc(fmtDate(s.until)) + '</span></td><td style="width:1%"><button class="btn s" data-rs="' + s.id + '">↩ ' + esc(t('restore')) + '</button></td></tr>').join('') + '</tbody></table></div>' : '') +
+      '</tbody></table></div>' : '<p class="mute">' + esc(t('bin_empty')) + '</p>') + '</div>', true) +
+    (b.sites.length ? foldSec('bin-sites', t('deleted_sites'), t('n_items', { n: b.sites.length }), '<div class="card"><table><tbody>' + b.sites.map((s) => '<tr><td><b>' + esc(s.code) + '</b> ' + esc(s.name) + '<br><span class="mute">' + esc(s.by || '') + ' · ' + esc(t('kept_until')) + ' ' + esc(fmtDate(s.until)) + '</span></td><td style="width:1%"><button class="btn s" data-rs="' + s.id + '">↩ ' + esc(t('restore')) + '</button></td></tr>').join('') + '</tbody></table></div>', true) : '') +
     '<details class="more"><summary>📜 ' + esc(t('delete_log')) + ' (' + b.log.length + ')</summary><div class="scroll"><table><tbody>' +
       b.log.map((l) => '<tr><td class="num">' + esc(fmtTime(l.at)) + '</td><td>' + esc(l.by || '') + '</td><td><b>' + esc(t('log_' + l.action)) + '</b> ' + esc(l.detail) + '</td></tr>').join('') + '</tbody></table></div></details>';
   binExtras(el, b);

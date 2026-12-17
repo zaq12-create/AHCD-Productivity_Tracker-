@@ -204,7 +204,10 @@ async function openRollup(id){
     modalHead('<span class="num" style="color:var(--red)">' + esc(x.code || '') + '</span> ' + esc(x.title)) +
     '<p style="margin:-4px 0 6px">' + esc(kind) + ' · ' + esc(fmtDate(x.report_date)) + ' · ' + ruBadge(x.status) + (x.late ? ' <span class="badge b-warn">' + esc(t('late')) + '</span>' : '') + '</p>' +
     '<p class="mute">' + esc(t('prepared_by')) + ': <b>' + esc(x.author_name) + '</b> (' + esc(roleName(x.author_role)) + ')</p>' +
-    (d.changed ? '<div class="banner" style="border-color:var(--rose)">⚠️ ' + esc(t('ru_changed')) + '</div>' : '') +
+    (d.changed ? '<div class="banner" style="border-color:var(--rose)">⚠️ ' + esc(t('ru_changed')) +
+      // build 4.0: what it said when it was signed, next to what it says now
+      (x.signed_totals ? '<br>' + esc(t('ru_signed_vs_now', { w: num(x.signed_totals.workers), m: num(x.signed_totals.manhours, 1),
+        w2: num((d.figures.totals || {}).workers), m2: num((d.figures.totals || {}).manhours, 1) })) : '') + '</div>' : '') +
     figuresHtml(d.figures, isArea) +
     (!isArea ? (d.children || []).map((ch) => '<div class="ru-sec"><h3>🧩 <span class="num">' + esc(ch.code || '') + '</span> ' + esc(ch.title) + ' <small class="mute">' + esc(ch.author) + ' · ' + esc(t('ru_' + ch.status)) + '</small></h3>' +
         '<div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('foreman_col')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('manhrs')) + '</th><th>' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
@@ -393,21 +396,21 @@ async function loadDashExtras(r, filt, mode){
     let c; try{ c = await rpc('cost_summary', { p_site: state.siteId, f: filt }); }catch(e){ cs.hidden = true; return; }
     if(!$('#dCost')) return;
     cs.hidden = false;
-    cs.innerHTML = '<h2>💰 ' + esc(t('labour_cost')) + helpBtn('h_cost') + '</h2>' +
-      '<div class="kpis"><div class="kpi"><span>' + esc(t('cost_total')) + '</span><b class="num">' + num(c.total) + '</b><small>' + esc(t('currency')) + '</small></div>' +
-      '<div class="kpi"><span>' + esc(t('cost_per_mh')) + '</span><b class="num">' + num(c.per_mh, 2) + '</b><small>' + esc(t('currency')) + '</small></div></div>' +
+    // build 4.0: one cost card: labour + plant = site cost, each on its own line
+    const plc = c.plant || {}, withPlant = +plc.cost > 0 || c.plant_site_only;
+    cs.innerHTML = '<h2>💰 ' + esc(withPlant ? t('cost_h') : t('labour_cost')) + helpBtn('h_cost') + '</h2>' +
+      '<div class="kpis">' + (withPlant ? '<div class="kpi hero"><span>' + esc(t('site_total')) + '</span><b class="num">' + num(c.site_total) + '</b><small>' + esc(t('currency')) + ' · ' + esc(t('labour_plus_plant')) + '</small></div>' : '') +
+      '<div class="kpi"><span>' + esc(t('labour_cost')) + '</span><b class="num">' + num(c.total) + '</b><small>' + esc(t('currency')) + '</small></div>' +
+      (withPlant ? '<div class="kpi"><span>' + esc(t('plant_cost')) + '</span><b class="num">' + num(plc.cost) + '</b><small>' + esc(t('currency')) + '</small></div>' : '') +
+      '<div class="kpi"><span>' + esc(t('cost_per_mh')) + '</span><b class="num">' + num(c.per_mh, 2) + '</b><small>' + esc(t('currency')) + ' · ' + esc(t('labour_only')) + '</small></div></div>' +
       (+c.missing_rates ? '<p class="hint">⚠️ ' + esc(t('missing_rates', { n: c.missing_rates })) + '</p>' : '') +
-      ((c.by_activity || []).length ? (() => { const pl = c.plant || {}, hasPlant = +pl.cost > 0;
-        // build 3.7: with a plant team, each activity shows its labour cost, its plant cost, and the cost per unit split in two
-        return '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('actual')) + '</th><th class="n">' + esc(hasPlant ? t('labour_cost') : t('cost_total')) + '</th>' + (hasPlant ? '<th class="n">' + esc(t('plant_cost')) + '</th>' : '') + '<th class="n">' + esc(t('cost_per_unit')) + '</th></tr></thead><tbody>' +
-        c.by_activity.map((a) => '<tr><td>' + esc(a.label) + '</td><td class="n num">' + num(a.quantity, 1) + ' ' + esc(a.unit) + '</td><td class="n num">' + num(a.cost) + '</td>' + (hasPlant ? '<td class="n num">' + num(a.plant_cost) + '</td>' : '') +
-          '<td class="n num"><b>' + ((hasPlant ? a.total_per_unit : a.per_unit) == null ? '–' : num(hasPlant ? a.total_per_unit : a.per_unit, 2)) + '</b> / ' + esc(a.unit) +
-          (hasPlant && a.total_per_unit != null ? '<br><small class="mute">' + esc(t('per_unit_split', { l: num(a.per_unit || 0, 2), p: num(a.plant_per_unit || 0, 2) })) + '</small>' : '') + '</td></tr>').join('') +
-        (+c.unbooked > 0.5 ? '<tr id="dUnbooked"><td><i>' + esc(t('cost_unbooked')) + '</i></td><td class="n num">' + num(c.unbooked_mh, 1) + ' ' + esc(t('manhrs')) + '</td><td class="n num">' + num(c.unbooked) + '</td>' + (hasPlant ? '<td class="n num">' + num(pl.unbooked) + '</td>' : '') + '<td></td></tr>' : '') +
-        (hasPlant ? '<tr><td><i>' + esc(t('plant_idle_loss')) + '</i></td><td></td><td></td><td class="n num">' + num(pl.idle_loss) + '</td><td></td></tr>' : '') +
-        '<tr><td><b>' + esc(t('total')) + '</b></td><td></td><td class="n num"><b>' + num(c.total) + '</b></td>' + (hasPlant ? '<td class="n num"><b>' + num(pl.cost) + '</b></td>' : '') + '<td></td></tr>' +
-        (hasPlant ? '<tr><td><b>' + esc(t('site_total')) + '</b></td><td></td><td class="n num" colspan="2"><b>' + num(c.site_total) + '</b> ' + esc(t('currency')) + '</td><td></td></tr>' : '') +
-        '</tbody></table></div>'; })() : '') +
+      // build 4.0: cost per unit is labour only; plant is a site total (machine hours x rate), not split over activities
+      ((c.by_activity || []).length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('actual')) + '</th><th class="n">' + esc(t('labour_cost')) + '</th><th class="n">' + esc(t('cost_per_unit')) + '<br><small class="mute">' + esc(t('labour_only')) + '</small></th></tr></thead><tbody>' +
+        c.by_activity.map((a) => '<tr><td>' + esc(a.label) + '</td><td class="n num">' + num(a.quantity, 1) + ' ' + esc(a.unit) + '</td><td class="n num">' + num(a.cost) + '</td>' +
+          '<td class="n num"><b>' + (a.per_unit == null ? '–' : num(a.per_unit, 2)) + '</b> / ' + esc(a.unit) + '</td></tr>').join('') +
+        (+c.unbooked > 0.5 ? '<tr id="dUnbooked"><td><i>' + esc(t('cost_unbooked')) + '</i></td><td class="n num">' + num(c.unbooked_mh, 1) + ' ' + esc(t('manhrs')) + '</td><td class="n num">' + num(c.unbooked) + '</td><td></td></tr>' : '') +
+        '<tr><td><b>' + esc(t('total')) + '</b></td><td></td><td class="n num"><b>' + num(c.total) + '</b></td><td></td></tr>' +
+        '</tbody></table></div>' + (withPlant ? '<p class="hint">🏗️ ' + esc(t('plant_not_split', { n: num((c.plant || {}).cost), i: num((c.plant || {}).idle_loss) })) + '</p>' : '') : '') +
       (c.plant && +c.plant.crew_on_reports > 0 ? '<p class="hint">👷 ' + esc(t('pl_crew_on_reports', { n: num(c.plant.crew_on_reports) })) + '</p>' : '') +
       (c.plant_site_only ? '<p class="hint">ℹ️ ' + esc(t('pl_site_only')) + '</p>' : '') +
       (+c.sub_cost > 0 ? '<p class="hint">🤝 ' + esc(t('cost_sub_note', { n: num(c.sub_cost) })) + '</p>' : '') +
@@ -477,8 +480,7 @@ async function openPeriodSummary(kind, anchor){
       ((r.now.by_activity || []).length ? '<h3 style="margin:10px 0 6px">' + esc(t('prod_by_activity')) + '</h3><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('actual')) + '</th><th class="n">' + esc(t('target')) + '</th><th>' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
         r.now.by_activity.map((a) => '<tr><td>' + esc(a.label) + ' <span class="mute">(' + esc(a.unit) + ')</span></td><td class="n num">' + num(a.quantity, 1) + '</td><td class="n num">' + (a.target == null ? '–' : num(a.target, 1)) + '</td><td>' + pct(a.eff) + '</td></tr>').join('') + '</tbody></table></div>' : '') +
       ((r.now.by_trade || []).length ? '<h3 style="margin:10px 0 6px">' + esc(t('labour_by_trade')) + '</h3><p>' + r.now.by_trade.map((x) => esc(x.label) + ' <b class="num">' + num(x.workers) + '</b>').join(' · ') + '</p>' : '') +
-      ((r.now.by_contractor || []).length ? '<h3 style="margin:10px 0 6px">' + esc(t('agencies')) + '</h3><p>' + r.now.by_contractor.map((x) => esc(x.name) + (x.kind ? ' <span class="mute">(' + esc(t('kind_' + x.kind)) + ')</span>' : '') + ' <b class="num">' + num(x.workers) + '</b>').join(' · ') + '</p>' : '') +
-      '<div class="signrow"><div>' + esc(t('prepared_by')) + '</div><div>' + esc(t('checked_by')) + '</div><div>' + esc(t('approved_by')) + '</div></div>';
+      contractorTableHtml(r.contractors, true) + madeLineHtml(r.made);
   };
   $('#sumSeg', box).addEventListener('click', (e) => { const b = e.target.closest('[data-k]'); if(!b) return;
     if(b.dataset.k === 'day'){ psClose(); openDailySummary(st.anchor > todayStr() ? todayStr() : st.anchor); return; }
@@ -619,13 +621,14 @@ function ratesCard(el, data){
       const n = new Set(rates.filter((r) => r.agency_id === a.id && r.from <= today).map((r) => r.trade_id)).size;
       return n ? t('rates_own_n', { n }) : t('rates_uses_general');
     };
-    card.innerHTML = '<div class="card"><h2>💰 ' + esc(t('rate_general_h')) + helpBtn('h_rates') + '</h2><p class="hint" style="margin-top:0">' + esc(t('rate_general_help39')) + '</p>' +
+    // build 4.0: each block folds, like Site settings
+    card.innerHTML = foldSec('rates-general', '💰 ' + t('rate_general_h'), t('rate_general_help39'), '<div class="card">' + helpBtn('h_rates') +
         rateRowsHtml(A, rates, null) + rateFromHtml('rtFrom') +
-        '<p class="err" id="rtErr" role="alert"></p><button class="btn p" id="rtSave">' + esc(t('save_rates')) + '</button></div>' +
-      '<div class="card"><h2>👷 ' + esc(t('rate_contractors_h')) + helpBtn('h_rate_for') + '</h2><p class="hint" style="margin-top:0">' + esc(t('rate_contractors_help')) + '</p>' +
+        '<p class="err" id="rtErr" role="alert"></p><button class="btn p" id="rtSave">' + esc(t('save_rates')) + '</button></div>', true) +
+      foldSec('rates-contractors', '👷 ' + t('rate_contractors_h'), t('rate_contractors_help'), '<div class="card">' + helpBtn('h_rate_for') +
         (ags.length ? KINDS.map((k) => { const g = ags.filter((a) => (a.kind || 'sub') === k); return g.length ? '<h3 class="rk">' + KIND_IC[k] + ' ' + esc(t('kind_' + k)) + '</h3>' +
             g.map((a) => '<button type="button" class="rrow" data-rag="' + a.id + '"><span><b>' + esc(a.name) + '</b><br><small class="mute">' + esc(summary(a)) + '</small></span><span aria-hidden="true">›</span></button>').join('') : ''; }).join('')
-          : '<p class="mute">' + esc(t('rate_no_contractors')) + '</p>') + '</div>' +
+          : '<p class="mute">' + esc(t('rate_no_contractors')) + '</p>') + '</div>', true) +
       '<details class="more card"><summary>' + esc(t('rate_history')) + ' (' + hist.length + ')</summary>' + (hist.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('agency')) + '</th><th>' + esc(t('trade')) + '</th><th class="n">' + esc(t('rate_per_mh')) + '</th><th>' + esc(t('rate_from')) + '</th><th></th></tr></thead><tbody>' +
         hist.map((r) => '<tr><td>' + esc(agName(r.agency_id)) + '</td><td>' + esc(trName(r.trade_id)) + '</td><td class="n num">' + num(r.rate, 2) + '</td><td class="num">' + esc(r.from <= '2000-01-01' ? t('rate_from_start') : fmtDate(r.from)) + '</td>' +
           '<td><button class="btn s" data-rmrate="' + r.trade_id + '|' + (r.agency_id || '') + '|' + r.from + '">' + esc(t('remove')) + '</button></td></tr>').join('') + '</tbody></table></div>' : '<p class="mute">' + esc(t('rate_none_yet')) + '</p>') + '</details>';
@@ -658,7 +661,8 @@ function contractorRatesForm(A, a, rates, subRates, done){
     }));
 }
 // the rates screen in More, for anyone with Set labour rates
-function canSetRates(){ return !!site() && (isAdmin() || can('set_rates') || (canQs() && can('see_costs'))); }
+// build 4.0: the QS alone sets rates (and site admins)
+function canSetRates(){ return !!site() && (isAdmin() || can('set_rates')); }
 async function renderRates(){
   if(!canSetRates()){ go('more'); return; }
   $('#view').innerHTML = '<button class="btn s" data-go="more" style="margin-bottom:10px">← ' + esc(t('back')) + '</button><div id="rsBody"></div>';
@@ -697,6 +701,8 @@ function binExtras(el, b){
 // The QS screen: BOQ codes per activity, the monthly quantities sheet and the contractor man-hours
 // statement, each signed by the QS. Behind the "QS screen" tick (QS, project manager, executive by default).
 function canQs(){ return can('qs_view') || isAdmin(); }
+// build 4.0: the QS signs statements and edits BOQ codes; the PM and executives read and approve
+function canQsEdit(){ return can('qs_edit') || isAdmin(); }
 const qsState = { tab: 'qty', month: '' };
 const qsPct = (a, b) => +b ? Math.round(100 * a / b) + '%' : '–';
 function qsMonthRange(m){ const from = m + '-01', d = new Date(from + 'T12:00:00Z'); d.setUTCMonth(d.getUTCMonth() + 1); d.setUTCDate(0);
@@ -705,12 +711,13 @@ async function renderQs(){
   if(!canQs()){ go('home'); return; }
   const st = qsState; if(!st.month) st.month = todayStr().slice(0, 7);
   const tabs = [['qty', '📦 ' + t('qs_quantities')], ['mh', '👷 ' + t('qs_manhours')], ['delays', '⏸️ ' + t('qs_delays')], ['boq', '🏷 ' + t('qs_boq')]];
-  if(can('see_costs') || isAdmin()) tabs.push(['rates', '💰 ' + t('labour_rates')]);
+  if(canSetRates()) tabs.push(['rates', '💰 ' + t('labour_rates')]);
   $('#view').innerHTML =
     '<h1 style="font-size:20px;margin-bottom:4px">📐 ' + esc(t('qs_screen')) + helpBtn('h_qs') + '</h1><p class="mute" style="margin:0 0 10px">' + esc(t('qs_sub')) + '</p>' +
+    (canQsEdit() ? '' : '<p class="hint" style="margin:-4px 0 10px">👁 ' + esc(t(can('qs_approve') ? 'qs_read_approve' : 'qs_read_only')) + '</p>') +
     '<div class="tabs" id="qsTabs">' + tabs.map(([k, n]) => '<button class="chip" data-qt="' + k + '" aria-pressed="' + (st.tab === k) + '">' + esc(n) + '</button>').join('') + '</div>' +
     (st.tab === 'qty' || st.tab === 'mh' || st.tab === 'delays' ? '<div class="row noprint" style="align-items:flex-end;margin-bottom:10px"><div><label class="f" for="qsMonth">' + esc(t('month')) + '</label><input type="month" id="qsMonth" value="' + esc(st.month) + '" max="' + todayStr().slice(0, 7) + '"></div>' +
-      '<div class="row grow" style="justify-content:flex-end;gap:8px"><button class="btn" id="qsDl">📤 ' + esc(t('share')) + '</button><button class="btn" id="qsPrint">🖨 ' + esc(t('print_pdf')) + '</button><button class="btn p" id="qsSign">✍️ ' + esc(t('qs_sign')) + '</button></div></div>' : '') +
+      '<div class="row grow" style="justify-content:flex-end;gap:8px"><button class="btn" id="qsDl">📤 ' + esc(t('share')) + '</button><button class="btn" id="qsPrint">🖨 ' + esc(t('print_pdf')) + '</button>' + (canQsEdit() ? '<button class="btn p" id="qsSign">✍️ ' + esc(t('qs_sign')) + '</button>' : '') + '</div></div>' : '') +
     '<div id="qsBody">' + skeleton() + '</div>';
   $('#qsTabs').addEventListener('click', (e) => { const b = e.target.closest('[data-qt]'); if(!b) return; st.tab = b.dataset.qt; renderQs(); });
   const mi = $('#qsMonth'); if(mi) mi.addEventListener('change', (e) => { if(e.target.value){ st.month = e.target.value; renderQs(); } });
@@ -726,7 +733,27 @@ async function renderQs(){
   body.innerHTML = '<div class="onepage" id="qsSheet">' + printHead(title, esc(site().name)) + QS[3](d) + qsSignoffsHtml(d.signoffs) + '</div>';
   $('#qsPrint').addEventListener('click', () => window.print());
   $('#qsDl').addEventListener('click', (e) => downloadMenu(e.currentTarget, (k) => saveTables('AHCD ' + QS[2] + ' ' + site().code + ' ' + st.month, title, qsSections(st.tab, d), k).catch((x) => toast(errText(x)))));
-  $('#qsSign').addEventListener('click', () => qsSignForm(QS[1], from, to, d, renderQs));
+  const sb = $('#qsSign'); if(sb) sb.addEventListener('click', () => qsSignForm(QS[1], from, to, d, renderQs));
+  body.addEventListener('click', (e) => { const b = e.target.closest('[data-qsr]'); if(b) qsReviewForm(b.dataset.id, b.dataset.qsr, renderQs); });
+}
+// build 4.0: the PM (or an executive) approves or returns a statement the QS signed, with their own signature
+function qsReviewForm(id, action, done){
+  openModal(modalHead((action === 'approve' ? '✅ ' : '↩️ ') + esc(t(action === 'approve' ? 'qs_approve_h' : 'qs_return_h'))) +
+    '<div class="stamp">' + esc(state.me.full_name) + '<small>' + esc(roleName(state.me.role)) + ' · ' + esc(site().name) + '</small></div>' +
+    '<label class="f" for="qrNote" style="margin-top:12px">' + esc(t('comment')) + (action === 'return' ? ' *' : ' (' + esc(t('optional')) + ')') + '</label><textarea id="qrNote" maxlength="300"></textarea>' +
+    '<label class="f" style="margin-top:12px">' + esc(t('sign_here')) + ' *</label><canvas class="sigpad" id="qrPad" aria-label="' + esc(t('sign_here')) + '"></canvas>' +
+    '<div class="row" style="margin-top:6px"><button class="btn s" id="qrClear" type="button">' + esc(t('clear')) + '</button></div>' +
+    '<p class="err" id="qrErr" role="alert"></p><button class="btn p block" id="qrOk" disabled>' + esc(t(action === 'approve' ? 'approve' : 'return')) + '</button>',
+    (box, close) => {
+      const ok = $('#qrOk', box), pad = sigPad($('#qrPad', box), () => { ok.disabled = !pad.drawn(); });
+      $('#qrClear', box).addEventListener('click', () => { pad.clear(); ok.disabled = true; });
+      ok.addEventListener('click', async () => {
+        ok.disabled = true; $('#qrErr', box).textContent = '';
+        try{ await rpc('qs_review', { p_id: id, p_action: action, p_signature: pad.data(), p_note: $('#qrNote', box).value.trim() });
+          close(); toast(t(action === 'approve' ? 'qs_approved_ok' : 'qs_returned_ok')); done(); }
+        catch(e){ $('#qrErr', box).textContent = errText(e); ok.disabled = !pad.drawn(); }
+      });
+    }, { sticky: true });
 }
 function qsQtyHtml(d){
   if(!d.rows.length) return '<div class="card empty">' + esc(t('no_data')) + '</div>';
@@ -757,6 +784,7 @@ function qsDelaysHtml(d){
   return '<div class="kpis"><div class="kpi"><span>⏸️ ' + esc(t('k_lost')) + '</span><b class="num">' + num(d.total_mh, 1) + '</b><small>' + esc(t('manhrs')) + '</small></div>' +
       (cost ? '<div class="kpi"><span>' + esc(t('cost_aed')) + '</span><b class="num">' + num(d.total_cost, 2) + '</b></div>' : '') + '</div>' +
     ((d.lost_by_activity || []).length ? '<div class="card"><h2>📉 ' + esc(t('work_lost')) + helpBtn('h_work_lost') + '</h2><p>' + d.lost_by_activity.map((x) => esc(x.activity) + ' <b class="num">' + num(x.lost, 1) + ' ' + esc(x.unit || '') + '</b>').join(' · ') + '</p></div>' : '') +
+    ((d.by_party || []).length ? '<div class="card"><h2>⚖️ ' + esc(t('by_party_h')) + '</h2><p>' + d.by_party.map((x) => esc(t('party_' + (x.party || 'neutral'))) + ' <b class="num">' + num(x.manhours, 1) + '</b>' + (cost && x.cost != null ? ' <span class="mute">(' + num(x.cost, 2) + ' AED)</span>' : '')).join(' · ') + '</p></div>' : '') +
     '<div class="grid2"><div class="card"><h2>' + esc(t('qs_by_cause')) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('main_reason')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th>' + ch + '</tr></thead><tbody>' +
       d.by_cause.map((x) => '<tr><td>' + esc(x.cause) + '</td><td class="n num">' + num(x.manhours, 1) + '</td>' + cc(x) + '</tr>').join('') + '</tbody></table></div></div>' +
     '<div class="card"><h2>' + esc(t('qs_by_contractor')) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('agency')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th>' + ch + '</tr></thead><tbody>' +
@@ -779,12 +807,22 @@ function kindTotalsHtml(list, field, dp){
 }
 function qsSignoffsHtml(list){
   const changed = (list || []).some((x) => x.changed);
-  return '<div class="card signoffs"><h2>✍️ ' + esc(t('qs_signed')) + '</h2>' + (changed ? '<div class="banner" style="border-color:var(--rose)">⚠️ <b>' + esc(t('qs_changed')) + '</b>. ' + esc(t('h_qs_changed')) + '</div>' : '') + (list && list.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('name')) + '</th><th>' + esc(t('dates')) + '</th><th>' + esc(t('signature')) + '</th><th>' + esc(t('date_time')) + '</th><th>' + esc(t('comment')) + '</th></tr></thead><tbody>' +
-    list.map((x) => '<tr><td>' + esc(x.name) + '<br><span class="mute">' + esc(roleName(x.role)) + '</span>' + (x.contractor ? '<br><span class="badge">' + esc(x.contractor) + '</span>' : '') + '</td><td class="num">' + esc(fmtDate(x.from)) + ' – ' + esc(fmtDate(x.to)) + (x.changed ? '<br><span class="badge b-bad">⚠️ ' + esc(t('qs_changed')) + '</span>' : '') + '</td><td>' + (/^data:image\/png;base64,/.test(x.signature || '') ? '<img src="' + x.signature + '" alt="' + esc(t('signature_of', { n: x.name })) + '">' : '–') + '</td><td class="num">' + esc(fmtTime(x.at)) + '</td><td>' + esc(x.note || '') + '</td></tr>').join('') + '</tbody></table></div>'
+  return '<div class="card signoffs"><h2>✍️ ' + esc(t('qs_signed')) + '</h2>' + (changed ? '<div class="banner" style="border-color:var(--rose)">⚠️ <b>' + esc(t('qs_changed')) + '</b>. ' + esc(t('h_qs_changed')) + '</div>' : '') + (list && list.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('name')) + '</th><th>' + esc(t('dates')) + '</th><th>' + esc(t('signature')) + '</th><th>' + esc(t('date_time')) + '</th><th>' + esc(t('comment')) + '</th><th>' + esc(t('status')) + '</th></tr></thead><tbody>' +
+    list.map((x) => '<tr><td>' + esc(x.name) + '<br><span class="mute">' + esc(roleName(x.role)) + '</span>' + (x.contractor ? '<br><span class="badge">' + esc(x.contractor) + '</span>' : '') + '</td><td class="num">' + esc(fmtDate(x.from)) + ' – ' + esc(fmtDate(x.to)) + (x.changed ? '<br><span class="badge b-bad">⚠️ ' + esc(t('qs_changed')) + '</span>' : '') + '</td><td>' + (/^data:image\/png;base64,/.test(x.signature || '') ? '<img src="' + x.signature + '" alt="' + esc(t('signature_of', { n: x.name })) + '">' : '–') + '</td><td class="num">' + esc(fmtTime(x.at)) + '</td><td>' + esc(x.note || '') + '</td><td>' + qsReviewCell(x) + '</td></tr>').join('') + '</tbody></table></div>'
     : '<p class="mute" style="margin:0">' + esc(t('qs_not_signed')) + '</p>') + '</div>';
 }
+function qsReviewCell(x){
+  const st = x.status || 'signed';
+  let h = '<span class="badge ' + (st === 'approved' ? 'b-good' : st === 'returned' ? 'b-bad' : 'b-warn') + '">' + esc(t('qs_st_' + st)) + '</span>';
+  if(x.review_name) h += '<br><span class="mute">' + esc(x.review_name + ' (' + roleName(x.review_role) + ') · ' + fmtTime(x.review_at)) + '</span>' +
+    (/^data:image\/png;base64,/.test(x.review_signature || '') ? '<br><img src="' + x.review_signature + '" alt="' + esc(t('signature_of', { n: x.review_name })) + '">' : '') +
+    (x.review_note ? '<br>' + esc(x.review_note) : '');
+  if(st === 'signed' && can('qs_approve') && x.name !== state.me.full_name)
+    h += '<div class="row noprint" style="margin-top:6px;gap:6px"><button class="btn s p" data-qsr="approve" data-id="' + esc(x.id) + '">✅ ' + esc(t('approve')) + '</button><button class="btn s" data-qsr="return" data-id="' + esc(x.id) + '">↩️ ' + esc(t('return')) + '</button></div>';
+  return h;
+}
 function qsSections(tab, d){
-  const sig = { title: t('qs_signed'), rows: (d.signoffs || []).map((x) => ({ [t('name')]: x.name, [t('role')]: roleName(x.role), [t('agency')]: x.contractor || t('all'), [t('from')]: x.from, [t('to')]: x.to, [t('date_time')]: fmtTime(x.at), [t('comment')]: x.note || '' })) };
+  const sig = { title: t('qs_signed'), rows: (d.signoffs || []).map((x) => ({ [t('name')]: x.name, [t('role')]: roleName(x.role), [t('agency')]: x.contractor || t('all'), [t('from')]: x.from, [t('to')]: x.to, [t('date_time')]: fmtTime(x.at), [t('comment')]: x.note || '', [t('status')]: t('qs_st_' + (x.status || 'signed')), [t('qs_reviewed_by')]: x.review_name || '', [t('qs_review_note')]: x.review_note || '' })) };
   if(tab === 'delays') return [
     { title: t('qs_delay_lines'), rows: d.lines.map((x) => Object.assign({ [t('date')]: x.date, [t('report_no')]: x.code || '', [t('location')]: x.location, [t('agency')]: x.contractor, [t('main_reason')]: x.cause, [t('note')]: x.note || '', [t('workers')]: x.workers, [t('hours')]: x.hours, [t('k_manhours')]: x.manhours, [t('work_lost')]: +x.lost > 0 ? x.lost : '', [t('unit')]: +x.lost > 0 ? x.lost_unit || '' : '' }, d.costs ? { [t('cost_aed')]: x.cost ?? '' } : {})) },
     { title: t('qs_by_cause'), rows: d.by_cause.map((x) => Object.assign({ [t('main_reason')]: x.cause, [t('k_manhours')]: x.manhours }, d.costs ? { [t('cost_aed')]: x.cost ?? '' } : {})) },
@@ -826,9 +864,10 @@ async function qsBoq(body){
   body.innerHTML = '<div class="card"><h2>🏷 ' + esc(t('qs_boq')) + helpBtn('h_boq') + '</h2><p class="hint" style="margin-top:0">' + esc(t('qs_boq_help')) + '</p>' +
     '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th>' + esc(t('boq_code')) + '</th><th>' + esc(t('boq_desc')) + '</th></tr></thead><tbody>' +
     list.map((a) => '<tr data-boq="' + a.activity_id + '"><td>' + esc(a.activity) + ' <span class="mute">(' + esc(a.unit) + ')</span></td>' +
-      '<td><input data-f="code" maxlength="40" style="width:120px" value="' + esc(a.code || '') + '" aria-label="' + esc(t('boq_code') + ' ' + a.activity) + '"></td>' +
-      '<td><input data-f="description" maxlength="300" style="min-width:220px" value="' + esc(a.description || '') + '" aria-label="' + esc(t('boq_desc') + ' ' + a.activity) + '"></td></tr>').join('') + '</tbody></table></div>' +
-    '<p class="err" id="bqErr" role="alert"></p><button class="btn p" id="bqSave">' + esc(t('save')) + '</button></div>';
+      '<td><input data-f="code"' + (canQsEdit() ? '' : ' readonly') + ' maxlength="40" style="width:120px" value="' + esc(a.code || '') + '" aria-label="' + esc(t('boq_code') + ' ' + a.activity) + '"></td>' +
+      '<td><input data-f="description"' + (canQsEdit() ? '' : ' readonly') + ' maxlength="300" style="min-width:220px" value="' + esc(a.description || '') + '" aria-label="' + esc(t('boq_desc') + ' ' + a.activity) + '"></td></tr>').join('') + '</tbody></table></div>' +
+    (canQsEdit() ? '<p class="err" id="bqErr" role="alert"></p><button class="btn p" id="bqSave">' + esc(t('save')) + '</button>' : '') + '</div>';
+  if(!canQsEdit()) return;
   $('#bqSave', body).addEventListener('click', async () => {
     const b = $('#bqSave', body); b.disabled = true; $('#bqErr', body).textContent = '';
     try{
@@ -979,9 +1018,6 @@ function plantToday(body, b){
 // hours standing and why, and the crew. Build 3.9: plant is for the whole site, so no location to pick.
 function plantLogForm(b, m, log){
   const d = state.data, crew = log ? log.crew.map((x) => Object.assign({}, x)) : [];
-  const work = log ? ((log.work || []).length ? log.work.map((x) => ({ activity_id: x.activity_id, hours: x.hours }))
-                                               : [{ activity_id: log.activity_id || '', hours: +log.hours_working ? log.hours_working : '' }])
-                   : [{ activity_id: '', hours: '' }];
   const shift = log ? log.shift : (m.logs.some((l) => l.shift === 'day') ? 'night' : 'day');
   const opt = (arr, sel, lab, none) => (none ? '<option value="">' + esc(none) + '</option>' : '') + arr.map((x) => '<option value="' + x.id + '"' + (x.id === sel ? ' selected' : '') + '>' + esc(lab(x)) + '</option>').join('');
   const { box, close } = openModal(modalHead(picSpan('equipment', m.type_key) + ' <span class="num">' + esc(m.code) + '</span> · ' + esc(fmtDate(b.date))) +
@@ -989,10 +1025,9 @@ function plantLogForm(b, m, log){
     (log && log.return_note ? '<div class="banner" style="border-color:var(--rose)">↩️ ' + esc(log.return_note) + '</div>' : '') +
     '<div class="row"><div class="grow"><label class="f">' + esc(t('shift')) + '</label><div class="seg" id="plShift" role="group"><button type="button" data-v="day" aria-pressed="' + (shift === 'day') + '">☀️ ' + esc(t('day')) + '</button><button type="button" data-v="night" aria-pressed="' + (shift === 'night') + '">🌙 ' + esc(t('night')) + '</button></div></div>' +
       '<div class="grow"><label class="f" for="plPlace">' + esc(t('pl_place')) + helpBtn('h_pl_place') + '</label><input id="plPlace" maxlength="120" value="' + esc(log && log.place || '') + '" placeholder="' + esc(t('pl_place_eg')) + '"></div></div>' +
-    '<h3 style="margin:14px 0 4px;font-size:15px">⚙️ ' + esc(t('pl_work_lines')) + helpBtn('h_pl_activity') + '</h3><div id="plWork"></div>' +
-    '<div class="row" style="margin-top:6px;justify-content:space-between;align-items:center"><button type="button" class="btn s" id="plAddWork">+ ' + esc(t('pl_add_work')) + '</button>' +
-      '<span class="mute">' + esc(t('pl_hours_working')) + helpBtn('h_pl_working') + ' <b class="num" id="plWTot">0</b></span></div>' +
-    '<div class="row" style="margin-top:8px"><div class="grow"><label class="f" for="plI">' + esc(t('pl_hours_idle')) + helpBtn('h_pl_idle') + '</label><input id="plI" type="number" inputmode="decimal" min="0" max="24" step="0.5" value="' + esc(log ? log.hours_idle : '') + '"></div>' +
+    // build 4.0: a machine is costed on its own hours for the whole site, so its hours are all we ask (not the activities it served)
+    '<div class="row" style="margin-top:8px"><div class="grow"><label class="f" for="plW">' + esc(t('pl_hours_working')) + helpBtn('h_pl_working') + '</label><input id="plW" type="number" inputmode="decimal" min="0" max="24" step="0.5" value="' + esc(log ? log.hours_working : '') + '"></div>' +
+      '<div class="grow"><label class="f" for="plI">' + esc(t('pl_hours_idle')) + helpBtn('h_pl_idle') + '</label><input id="plI" type="number" inputmode="decimal" min="0" max="24" step="0.5" value="' + esc(log ? log.hours_idle : '') + '"></div>' +
       '<div class="grow"><label class="f" for="plWhy">' + esc(t('idle_cause')) + '</label><select id="plWhy">' + opt(d.idle_reasons || [], log && log.idle_reason_id, (x) => L(x.labels, x.key), t('choose')) + '</select></div></div>' +
     '<h3 style="margin:14px 0 4px;font-size:15px">👷 ' + esc(t('pl_crew')) + helpBtn('h_pl_crew') + '</h3><div id="plCrew"></div>' +
     '<div class="addtrade"><select id="plAddCrew" aria-label="' + esc(t('add_trade')) + '"></select></div>' +
@@ -1010,19 +1045,7 @@ function plantLogForm(b, m, log){
     $('#plAddCrew', box).parentNode.hidden = !rest.length;
   };
   drawCrew();
-  const actOpts = (sel) => opt(d.activities || [], sel, (x) => L(x.labels, x.key), t('choose'));
-  const wTot = () => work.reduce((n, x) => n + (+x.hours || 0), 0);
-  const drawWork = () => {
-    $('#plWork', box).innerHTML = work.map((x, i) => '<div class="row plw" style="gap:6px;flex-wrap:nowrap;margin-top:4px;align-items:center"><select class="grow" data-wi="' + i + '" data-k="activity_id" aria-label="' + esc(t('pl_activity')) + '">' + actOpts(x.activity_id) + '</select>' +
-      '<input data-wi="' + i + '" data-k="hours" type="number" inputmode="decimal" min="0" max="24" step="0.5" style="width:80px" value="' + esc(x.hours) + '" aria-label="' + esc(t('pl_hours_working')) + '" placeholder="' + esc(t('hours')) + '">' +
-      (work.length > 1 ? '<button type="button" class="trx" data-rw="' + i + '" aria-label="' + esc(t('remove')) + '">×</button>' : '') + '</div>').join('');
-    $('#plWTot', box).textContent = num(wTot(), 1);
-  };
-  drawWork();
-  $('#plWork', box).addEventListener('input', (e) => { const x = e.target.closest('[data-wi]'); if(!x) return; work[+x.dataset.wi][x.dataset.k] = x.value; $('#plWTot', box).textContent = num(wTot(), 1); });
-  $('#plWork', box).addEventListener('change', (e) => { const x = e.target.closest('[data-wi]'); if(x) work[+x.dataset.wi][x.dataset.k] = x.value; });
-  $('#plWork', box).addEventListener('click', (e) => { const x = e.target.closest('[data-rw]'); if(x){ work.splice(+x.dataset.rw, 1); drawWork(); } });
-  $('#plAddWork', box).addEventListener('click', () => { work.push({ activity_id: '', hours: '' }); drawWork(); });
+  const wTot = () => +$('#plW', box).value || 0;
   let sh = shift;
   $('#plShift', box).addEventListener('click', (e) => { const x = e.target.closest('[data-v]'); if(!x) return; sh = x.dataset.v; $$('#plShift button', box).forEach((y) => y.setAttribute('aria-pressed', y === x)); });
   $('#plAddCrew', box).addEventListener('change', (e) => { if(!e.target.value) return; const w = wTot(), i = +$('#plI', box).value || 0;
@@ -1030,9 +1053,8 @@ function plantLogForm(b, m, log){
   $('#plCrew', box).addEventListener('input', (e) => { const x = e.target.closest('[data-ci]'); if(x) crew[+x.dataset.ci][x.dataset.k] = x.value; });
   $('#plCrew', box).addEventListener('click', (e) => { const x = e.target.closest('[data-rc]'); if(x){ crew.splice(+x.dataset.rc, 1); drawCrew(); } });
   $('#plSave', box).addEventListener('click', async () => {
-    const lines = work.filter((x) => x.activity_id || +x.hours);
     const p = { id: log ? log.id : null, machine_id: m.id, log_date: b.date, shift: sh, place: $('#plPlace', box).value.trim(),
-      hours_working: wTot(), work: lines.map((x) => ({ activity_id: x.activity_id, hours: +x.hours })), hours_idle: $('#plI', box).value, idle_reason_id: $('#plWhy', box).value || null,
+      hours_working: wTot(), hours_idle: $('#plI', box).value, idle_reason_id: $('#plWhy', box).value || null,
       note: $('#plNote', box).value.trim(), crew: crew.map((x) => ({ trade_id: x.trade_id, workers: +x.workers, hours: +x.hours })) };
     $('#plSave', box).disabled = true; $('#plErr', box).textContent = '';
     try{ const r = await rpc('save_plant_log', { p_site: state.siteId, p }); close(); toast(r.status === 'approved' ? t('pl_saved_checked') : t('pl_saved')); renderPlant(); }
@@ -1132,8 +1154,6 @@ async function plantSummary(body){
     ((s.by_machine || []).length ? '<div class="card"><h2>🚜 ' + esc(t('pl_by_machine')) + '</h2>' + tbl([t('pl_machine'), t('pl_h_working'), t('pl_h_idle'), '👷'].concat(costs ? [t('plant_cost'), t('plant_idle_loss')] : []),
         s.by_machine.map((m) => '<tr><td><b class="num">' + esc(m.code) + '</b> <span class="mute">' + esc(m.type) + (m.supplier ? ' · ' + esc(m.supplier) : '') + '</span></td><td class="n num">' + num(m.work_h, 1) + '</td><td class="n num">' + num(m.idle_h, 1) + '</td><td class="n num">' + num(m.crew) + '</td>' +
           (costs ? '<td class="n num">' + num(m.cost) + '</td><td class="n num">' + num(m.idle_loss) + '</td>' : '') + '</tr>')) + '</div>' : '<div class="card empty">' + esc(t('pl_no_logs_range')) + '</div>') +
-    ((s.by_activity || []).length ? '<div class="card"><h2>⚙️ ' + esc(t('pl_by_activity')) + '</h2>' + tbl([t('activity'), t('pl_h_working')].concat(costs ? [t('plant_cost')] : []),
-        s.by_activity.map((a) => '<tr><td>' + esc(a.label) + '</td><td class="n num">' + num(a.work_h, 1) + '</td>' + (costs ? '<td class="n num">' + num(a.cost) + '</td>' : '') + '</tr>')) + '</div>' : '') +
     ((s.by_cause || []).length ? '<div class="card"><h2>⏸️ ' + esc(t('pl_idle_by_cause')) + '</h2>' + tbl([t('idle_cause'), t('pl_h_idle')].concat(costs ? [t('plant_idle_loss')] : []),
         s.by_cause.map((x) => '<tr><td>' + esc(x.cause.startsWith('stop:') ? '⛔ ' + t('stop_' + x.cause.slice(5)) : (x.label || t('idle_no_reason'))) + '</td><td class="n num">' + num(x.idle_h, 1) + '</td>' + (costs ? '<td class="n num">' + num(x.idle_loss) + '</td>' : '') + '</tr>')) + '</div>' : '');
 }
