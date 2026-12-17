@@ -3,7 +3,7 @@
    Every read and write goes through a database function (see sql/001_setup.sql),
    so the rules live in one place and each screen needs one request. */
 'use strict';
-const APP_BUILD = '4.1';
+const APP_BUILD = '4.2';
 const CFG = window.WF_CONFIG || {};
 const sb = window.supabase.createClient(CFG.url, CFG.anonKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'wf-auth' }
@@ -1192,6 +1192,10 @@ function normEntry(e){
     e.idle = (+e.idle_workers || 0) > 0 ? [{ reason_id: e.idle_reason_id || '', workers: +e.idle_workers, hours: hrs || '', note: e.idle_other || '' }] : [];
   }
   if(!Array.isArray(e.equipment)) e.equipment = [];
+  if(!Array.isArray(e.late)){
+    e.late = +e.late_workers > 0 && +e.late_hours > 0 ? [{ trade_id: e.late_trade_id || (crewTradeList(e).sort((a, b) => +b[1] - +a[1])[0] || [''])[0], dir: e.late_dir === 'less' ? 'less' : 'more', workers: +e.late_workers, hours: +e.late_hours }] : [];
+  }
+  delete e.late_workers; delete e.late_hours; delete e.late_dir; delete e.late_trade_id;
   delete e.idle_workers; delete e.idle_reason_id; delete e.idle_other;
   return e;
 }
@@ -1202,17 +1206,50 @@ function saveDraft(){
   if(!store.set(draftsKey(), m)){ entry.photos = []; m[dKey(entry)] = entry; store.set(draftsKey(), m); toast(t('storage_full')); }
 }
 function actById(id){ return (state.data.activities || []).find((a) => a.id === id); }
-// build 4.0: the trade of those who stayed longer: one of the crew's own trades (the biggest unless the foreman picks)
-function lateTrade(e){
+/* build 4.2: worked longer or shorter, one line per trade: e.late = [{ trade_id, dir: 'more'|'less', workers, hours }].
+   Each line's people are paid their own hours at their own trade's rate; the lines are added as extra man-hours,
+   never as a longer crew day. Only the longest stay limits how long a work line may be. */
+function crewTradeList(e){
   const plant = new Set((state.data.trades || []).filter((x) => x.plant).map((x) => x.id));
-  const list = Object.entries(e.labour).filter(([id, v]) => +v > 0 && !plant.has(id)).sort((a, b) => +b[1] - +a[1]);
-  const pick = list.find(([id]) => id === e.late_trade_id) || list[0];
-  return { list, id: pick ? pick[0] : null, workers: pick ? +pick[1] : 0 };
+  return Object.entries(e.labour || {}).filter(([id, v]) => +v > 0 && !plant.has(id));
 }
-function drawLateTrades(){
-  const sel = $('#eLt'); if(!sel || !entry) return;
-  const lt = lateTrade(entry), tr = (id) => (state.data.trades || []).find((x) => x.id === id) || {};
-  sel.innerHTML = lt.list.map(([id, v]) => '<option value="' + id + '"' + (id === lt.id ? ' selected' : '') + '>' + esc(L(tr(id).labels, tr(id).key) + ' (' + v + ')') + '</option>').join('');
+const lateUsed = (x) => x && (+x.workers > 0 || +x.hours > 0 || x.trade_id);
+function lateLines(e){ return (e.late || []).filter((x) => +x.workers > 0 && +x.hours > 0 && x.trade_id); }
+function lateOptions(e, x){
+  const tr = (id) => (state.data.trades || []).find((y) => y.id === id) || {};
+  const list = crewTradeList(e);
+  if(x.trade_id && !list.some(([id]) => id === x.trade_id)) list.push([x.trade_id, 0]);
+  return '<option value="">' + esc(list.length ? t('late_pick_trade') : t('late_add_crew_first')) + '</option>' +
+    list.map(([id, v]) => '<option value="' + id + '"' + (id === x.trade_id ? ' selected' : '') + '>' + esc(L(tr(id).labels, tr(id).key) + ' (' + v + ')') + '</option>').join('');
+}
+function drawLate(){
+  const box = $('#eLate'); if(!box || !entry) return;
+  const e = entry; if(!Array.isArray(e.late)) e.late = [];
+  if(!e.late.length) e.late.push({ trade_id: '', dir: 'more', workers: '', hours: '' });
+  box.innerHTML = e.late.map((x, i) => '<div class="late-line" data-i="' + i + '">' +
+    '<div class="row" style="align-items:flex-end">' +
+      '<div class="grow" style="min-width:150px"><label class="f">' + esc(t('late_trade')) + '</label><select data-k="trade_id">' + lateOptions(e, x) + '</select></div>' +
+      (e.late.length > 1 ? '<button type="button" class="btn s" data-del aria-label="' + esc(t('remove')) + '">×</button>' : '') + '</div>' +
+    '<div class="seg" role="group" style="margin:6px 0">' + [['more', t('late_more')], ['less', t('late_less')]].map(([k, n]) => '<button type="button" data-dir="' + k + '" aria-pressed="' + ((x.dir || 'more') === k) + '">' + esc(n) + '</button>').join('') + '</div>' +
+    '<div class="row"><div class="grow"><label class="f">' + esc(t('late_workers')) + '</label><input type="number" inputmode="numeric" min="0" step="1" data-k="workers" value="' + esc(x.workers || '') + '" placeholder="0"></div>' +
+      '<div class="grow"><label class="f">' + esc(t('late_hours_each')) + '</label><input type="number" inputmode="decimal" min="0" max="12" step="0.5" data-k="hours" value="' + esc(x.hours || '') + '" placeholder="0"></div></div></div>').join('');
+  drawLateSum();
+}
+// the trade lists follow the crew, without redrawing a list that is open
+function refreshLateTrades(){
+  const e = entry; if(!e) return;
+  $$('#eLate .late-line').forEach((el) => { const sel = $('select', el), x = (e.late || [])[+el.dataset.i]; if(!sel || !x || document.activeElement === sel) return;
+    const html = lateOptions(e, x); if(sel.dataset.sig !== html){ sel.innerHTML = html; sel.dataset.sig = html; } });
+  drawLateSum();
+}
+function drawLateSum(){
+  const el = $('#eLateSum'); if(!el || !entry) return;
+  const tr = (id) => (state.data.trades || []).find((y) => y.id === id) || {};
+  const ls = lateLines(entry);
+  if(!ls.length){ el.innerHTML = ''; return; }
+  const mh = ls.reduce((a, x) => a + (x.dir === 'less' ? -1 : 1) * x.workers * x.hours, 0);
+  el.innerHTML = '<b>' + esc(t('late_extra_mh')) + ' <span class="num">' + (mh >= 0 ? '+' : '−') + num(Math.abs(mh), 1) + '</span></b><br><small class="mute">' +
+    ls.map((x) => esc(num(+x.workers) + ' ' + L(tr(x.trade_id).labels, tr(x.trade_id).key) + ' ' + (x.dir === 'less' ? '−' : '+') + num(+x.hours, 1) + ' h')).join(' · ') + '</small>';
 }
 function calcEntry(e){
   const workers = Object.values(e.labour).reduce((a, b) => a + (+b || 0), 0);
@@ -1229,13 +1266,14 @@ function calcEntry(e){
   const idleMh = (e.idle || []).reduce((s, x) => s + (+x.workers || 0) * (+x.hours || 0), 0);
   // build 4.0: part of the crew stayed longer; their extra hours are overtime
   // build 4.0: or shorter (joined late, left early): late_dir 'less' makes the hours negative
-  const lateW = +e.late_workers > 0 && +e.late_hours > 0 ? +e.late_workers : 0, lateH = lateW ? (e.late_dir === 'less' ? -1 : 1) * +e.late_hours : 0;
-  const mh = workers * hrs + lateW * lateH;
+  const ls = lateLines(e), lateMh = ls.reduce((a, x) => a + (x.dir === 'less' ? -1 : 1) * x.workers * x.hours, 0);
+  const lateMax = ls.reduce((a, x) => x.dir === 'less' ? a : Math.max(a, +x.hours), 0);
+  const mh = workers * hrs + lateMh;
   // build 4.0: operators, riggers, flagmen and signalmen are plant cost and are not booked on work lines
   const plantIds = new Set((state.data.trades || []).filter((x) => x.plant).map((x) => x.id));
   const plantW = Object.entries(e.labour).reduce((a, [id, v]) => a + (plantIds.has(id) ? (+v || 0) : 0), 0);
   const bookMh = mh - plantW * hrs;
-  return { workers, hrs, maxH: hrs + Math.max(lateH, 0), lateW, lateH, mh, bookMh, plantW, eff: spent ? earned / spent : null, lines, onWork, pending, workMh, idleMh, gap: Math.round((bookMh - workMh - idleMh) * 10) / 10 };
+  return { workers, hrs, maxH: hrs + lateMax, lateMh, mh, bookMh, plantW, eff: spent ? earned / spent : null, lines, onWork, pending, workMh, idleMh, gap: Math.round((bookMh - workMh - idleMh) * 10) / 10 };
 }
 function renderEntry(){
   if(!can('submit') && !(entry && entry.mode === 'edit')){ go('reg'); return; }
@@ -1272,16 +1310,13 @@ function renderEntry(){
       '<div class="row" style="margin-bottom:8px">' +
         '<div class="grow"><label class="f" for="eNh">' + esc(t('normal_hours')) + '</label><input type="number" inputmode="decimal" min="0" max="16" step="0.5" id="eNh" value="' + esc(e.normal_hours) + '"></div>' +
         '<div class="grow"><label class="f" for="eOt">' + esc(t('ot_hours')) + '</label><input type="number" inputmode="decimal" min="0" max="12" step="0.5" id="eOt" value="' + esc(e.ot_hours) + '"></div></div>' +
-      // build 4.0: some of the crew stayed longer than the rest
-      '<details class="late-box"' + (+e.late_workers > 0 ? ' open' : '') + '><summary>' + esc(t('late_q')) + '</summary>' +
-        '<p class="mute" style="margin:4px 0 6px;font-size:13px">' + esc(t('late_help')) + '</p>' +
-        '<div class="seg" id="eLd" role="group" style="margin-bottom:8px">' + [['more', t('late_more')], ['less', t('late_less')]].map(([k, n]) => '<button type="button" data-v="' + k + '" aria-pressed="' + ((e.late_dir || 'more') === k) + '">' + esc(n) + '</button>').join('') + '</div><div class="row">' +
-        '<div class="grow"><label class="f" for="eLw">' + esc(t('late_workers')) + '</label><input type="number" inputmode="numeric" min="0" step="1" id="eLw" value="' + esc(e.late_workers || '') + '" placeholder="0"></div>' +
-        '<div class="grow"><label class="f" for="eLh">' + esc(t('late_hours')) + '</label><input type="number" inputmode="decimal" min="0" max="12" step="0.5" id="eLh" value="' + esc(e.late_hours || '') + '" placeholder="0"></div>' +
-        '<div class="grow"><label class="f" for="eLt">' + esc(t('late_trade')) + '</label><select id="eLt"></select></div></div></details>' +
       '<div id="eBreak"></div>' +
       '<p class="mute" style="margin:0 0 4px">' + esc(t('add_trade_help')) + '</p>' +
-      '<div id="eTrades"></div><div class="addtrade"><select id="eAddTrade" aria-label="' + esc(t('add_trade')) + '"></select></div></div>' +
+      '<div id="eTrades"></div><div class="addtrade"><select id="eAddTrade" aria-label="' + esc(t('add_trade')) + '"></select></div>' +
+      // build 4.0: some of the crew worked longer or shorter than the rest. build 4.2: one line per trade, below the crew
+      '<details class="late-box" id="eLateBox"' + (lateLines(e).length ? ' open' : '') + '><summary>' + esc(t('late_q')) + '</summary>' +
+        '<p class="mute" style="margin:4px 0 6px;font-size:13px">' + esc(t('late_help_42')) + '</p>' +
+        '<div id="eLate"></div><button type="button" class="btn s" id="eLateAdd" style="margin:6px 0">+ ' + esc(t('late_add_line')) + '</button><p id="eLateSum" style="margin:4px 0 6px"></p></details></div>' +
 
     '<div class="card c-work">' + step(3, '🛠️', t('step_work'), 'h_work') + '<p class="mute" style="margin:-4px 0 10px">' + esc(t('work_help')) + '</p>' +
       (siteSettings().plant_team ? '' : '<p class="hint" id="ePlantHint" style="margin-top:-6px">🏗️ ' + esc(t('plant_crew_hint')) + '</p>') +
@@ -1431,7 +1466,7 @@ function drawPhotos(){
   $('#eFiles').innerHTML = all.map((p, i) => isPh(p) ? '' : '<div class="file"><span class="fi" aria-hidden="true">' + fileIcon(p.type, p.name) + '</span><span class="fn">' + esc(p.name) + '</span><span class="mute">' + esc(fileSize(p.size)) + '</span><button type="button" class="x" data-i="' + i + '" aria-label="' + esc(t('remove')) + ' ' + esc(p.name) + '">×</button></div>').join('');
 }
 function updateSum(){
-  drawLateTrades();
+  refreshLateTrades();
   const c = calcEntry(entry);
   $('#eSum').innerHTML = '<b class="num">' + num(c.workers) + '</b> ' + esc(t('workers')) + ' · <b class="num">' + num(c.mh, 1) + '</b> ' + esc(t('manhrs')) + '<br>' +
     (c.eff != null ? effBadge(c.eff) : '<span class="mute">' + esc(entry.work.length ? (c.pending ? t('norm_pending') : t('enter_quantities')) : t('no_work_yet')) + '</span>');
@@ -1450,11 +1485,16 @@ function bindEntry(){
   $('#eOt').addEventListener('input', (ev) => { e.ot_hours = ev.target.value; changed(); });
   $('#eNh').addEventListener('change', () => { drawWork(); drawIdle(); updateSum(); });
   $('#eOt').addEventListener('change', () => { drawWork(); drawIdle(); updateSum(); });
-  $('#eLw').addEventListener('input', (ev) => { e.late_workers = ev.target.value; changed(); });
-  $('#eLh').addEventListener('input', (ev) => { e.late_hours = ev.target.value; changed(); });
-  $('#eLt').addEventListener('change', (ev) => { e.late_trade_id = ev.target.value; saveDraft(); });
-  $('#eLd').addEventListener('click', (ev) => { const b = ev.target.closest('[data-v]'); if(!b) return; e.late_dir = b.dataset.v; $$('#eLd button').forEach((x) => x.setAttribute('aria-pressed', x === b)); changed(); drawWork(); drawIdle(); });
-  drawLateTrades();
+  const lineAt = (ev) => { const el = ev.target.closest('.late-line'); return el ? e.late[+el.dataset.i] : null; };
+  $('#eLate').addEventListener('change', (ev) => { const x = lineAt(ev); if(x && ev.target.dataset.k === 'trade_id'){ x.trade_id = ev.target.value; changed(); } });
+  $('#eLate').addEventListener('input', (ev) => { const x = lineAt(ev), k = ev.target.dataset.k; if(x && (k === 'workers' || k === 'hours')){ x[k] = ev.target.value; changed(); } });
+  $('#eLate').addEventListener('click', (ev) => {
+    const d = ev.target.closest('[data-dir]'), x = lineAt(ev);
+    if(d && x){ x.dir = d.dataset.dir; $$('[data-dir]', d.parentNode).forEach((y) => y.setAttribute('aria-pressed', y === d)); changed(); drawWork(); drawIdle(); return; }
+    if(ev.target.closest('[data-del]') && x){ e.late.splice(e.late.indexOf(x), 1); drawLate(); changed(); drawWork(); drawIdle(); }
+  });
+  $('#eLateAdd').addEventListener('click', () => { e.late.push({ trade_id: '', dir: 'more', workers: '', hours: '' }); drawLate(); saveDraft(); const ss = $$('#eLate select'); if(ss.length) ss[ss.length - 1].focus(); });
+  drawLate();
   // build 3.6: only the trades on site today are listed; "+ Add trade" adds the next one. The trades used
   // last time come back on their own, empty, so a foreman's usual crew is one tap each.
   const tkey = 'wf-trades:' + state.me.id + ':' + state.siteId;
@@ -1566,7 +1606,13 @@ function entryProblems(e){
   if(c.workers < 1) return t('e_NO_WORKERS');
   if(e.work.some((w) => !w.activity_id || !(+w.quantity > 0) || !(+w.workers > 0))) return t('e_WORK_LINE_INCOMPLETE');
   if(e.work.some((w) => w.hours !== '' && w.hours != null && (+w.hours < 0.5 || +w.hours > c.maxH))) return t('e_WORK_HOURS');
-  if(+e.late_workers > 0 && (+e.late_workers > lateTrade(e).workers || !(+e.late_hours >= 0.5) || +e.late_hours > 12 || c.hrs + c.lateH > 24 || c.hrs + c.lateH < 0.5)) return t('e_BAD_LATE');
+  { const crew = Object.fromEntries(crewTradeList(e)), per = {};
+    for(const x of (e.late || []).filter(lateUsed)){
+      const h = (x.dir === 'less' ? -1 : 1) * +x.hours;
+      if(!x.trade_id || !(+crew[x.trade_id] > 0) || !(+x.workers >= 1) || !(+x.hours >= 0.5) || +x.hours > 12 || c.hrs + h > 24 || c.hrs + h < 0.5) return t('e_BAD_LATE');
+      per[x.trade_id] = (per[x.trade_id] || 0) + +x.workers;
+    }
+    if(Object.entries(per).some(([id, n]) => n > +crew[id])) return t('e_BAD_LATE'); }
   if(c.workMh > c.mh + 0.01) return t('e_TOO_MANY_ON_WORK');
   if(e.idle.some((x) => (+x.workers || 0) > c.workers)) return t('e_TOO_MANY_IDLE');
   if(e.idle.some((x) => !(+x.workers > 0) || !(+x.hours >= 0.5) || +x.hours > c.maxH)) return t('e_IDLE_LINE_INCOMPLETE');
@@ -1583,8 +1629,7 @@ function entryProblems(e){
 function entryPayload(e){
   const p = { client_id: e.client_id, id: e.id, site_id: state.siteId, report_date: e.report_date, shift: e.shift, location_id: e.location_id,
     floor: (e.floor || '').trim(), agency_id: e.agency_id || null, normal_hours: +e.normal_hours || 0, ot_hours: +e.ot_hours || 0,
-    late_workers: +e.late_hours > 0 ? (+e.late_workers || 0) : 0, late_hours: +e.late_workers > 0 ? (e.late_dir === 'less' ? -1 : 1) * (+e.late_hours || 0) : 0,
-    late_trade_id: +e.late_workers > 0 ? lateTrade(e).id : null,
+    late: lateLines(e).map((x) => ({ trade_id: x.trade_id, workers: +x.workers, hours: (x.dir === 'less' ? -1 : 1) * +x.hours })),
     remarks: e.remarks || '', attachments: (e.photos || []).length, signature: e.signature || '',
     labour: Object.entries(e.labour).filter(([, v]) => +v > 0).map(([trade_id, workers]) => ({ trade_id, workers: +workers })),
     work: e.work.map((w) => ({ activity_id: w.activity_id, quantity: +w.quantity, workers: +w.workers, hours: +w.hours > 0 ? +w.hours : null })),
@@ -1738,7 +1783,8 @@ function editQueued(clientId){
   const item = queue().find((x) => x.payload.client_id === clientId); if(!item) return;
   const p = item.payload;
   entry = normEntry({ client_id: p.client_id, id: p.id, site_id: state.siteId, report_date: p.report_date, shift: p.shift, location_id: p.location_id, floor: p.floor,
-    agency_id: p.agency_id || '', normal_hours: p.normal_hours, ot_hours: p.ot_hours, late_workers: p.late_workers || '', late_hours: p.late_hours ? Math.abs(p.late_hours) : '', late_dir: +p.late_hours < 0 ? 'less' : 'more', late_trade_id: p.late_trade_id || '', remarks: p.remarks, weather: p.weather || null,
+    agency_id: p.agency_id || '', normal_hours: p.normal_hours, ot_hours: p.ot_hours, late: Array.isArray(p.late) ? p.late.map((x) => ({ trade_id: x.trade_id, dir: +x.hours < 0 ? 'less' : 'more', workers: x.workers, hours: Math.abs(x.hours) })) : undefined,
+    late_workers: p.late_workers || '', late_hours: p.late_hours ? Math.abs(p.late_hours) : '', late_dir: +p.late_hours < 0 ? 'less' : 'more', late_trade_id: p.late_trade_id || '', remarks: p.remarks, weather: p.weather || null,
     idle: p.idle ? p.idle.map((x) => Object.assign({}, x, { reason_id: x.reason_id || '' })) : undefined,
     idle_workers: p.idle_workers, idle_reason_id: p.idle_reason_id || '', idle_other: p.idle_other || '',
     equipment: (p.equipment || []).map((x) => Object.assign({}, x)),
@@ -1770,9 +1816,9 @@ async function openReport(id){
       '<div class="kpi hero"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(d.eff) + '</b></div>' +
       '<div class="kpi"><span>' + esc(t('workers')) + '</span><b class="num">' + num(r.workers) + '</b></div>' +
       '<div class="kpi"><span>' + esc(t('hours')) + '</span><b class="num">' + num(r.normal_hours, 1) + (+r.ot_hours ? ' + ' + num(r.ot_hours, 1) : '') + '</b><small>' + esc(t('normal_plus_ot')) + '</small>' +
-        (+r.late_workers ? '<small>' + esc(t(+r.late_hours < 0 ? 'late_line_less' : 'late_line', { n: num(r.late_workers), h: num(Math.abs(r.late_hours), 1) })) + '</small>' : '') + '</div>' +
+        (d.late || []).map((x) => '<small>' + esc(num(x.workers) + ' ' + L(x.labels, x.key) + ' ' + (+x.hours < 0 ? '−' : '+') + num(Math.abs(x.hours), 1) + ' h') + '</small>').join('') + '</div>' +
       '<div class="kpi"><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(r.paid_mh != null ? +r.paid_mh : r.workers * hrs, 1) + '</b>' +
-        (+r.late_workers ? '<small>' + esc(num(r.workers) + ' × ' + num(hrs, 1) + (+r.late_hours < 0 ? ' − ' : ' + ') + num(r.late_workers) + ' × ' + num(Math.abs(r.late_hours), 1)) + '</small>' : '') + '</div></div>' +
+        ((d.late || []).length ? '<small>' + esc(num(r.workers) + ' × ' + num(hrs, 1) + ' ' + t('late_plus_extra', { n: (() => { const m = d.late.reduce((a, x) => a + x.workers * x.hours, 0); return (m < 0 ? '−' : '+') + num(Math.abs(m), 1); })() })) + '</small>' : '') + '</div></div>' +
     '<div class="card"><h2>' + esc(t('step_labour')) + '</h2><table><tbody>' + d.labour.map((l) => '<tr><td>' + picSpan('trade', l.key) + esc(L(l.labels, l.key)) + '</td><td class="n num">' + num(l.workers) + '</td></tr>').join('') + '</tbody></table></div>' +
     '<div class="card"><h2>' + esc(t('step_work')) + '</h2>' + (d.work.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('quantity')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('hours')) + '</th>' + (seesNorms() ? '<th class="n">' + esc(t('target')) + '</th>' : '') + '<th>' + esc(t('eff_short')) + '</th></tr></thead><tbody>' +
       d.work.map((w) => '<tr><td>' + picSpan('activity', w.key) + esc(L(w.labels, w.key)) + '</td><td class="n num">' + num(w.quantity, 2) + ' ' + esc(w.unit) + '</td><td class="n num">' + num(w.workers) + '</td><td class="n num">' + num(w.hours, 1) + '</td>' + (seesNorms() ? '<td class="n num">' + (w.target == null ? '–' : num(w.target, 1)) + '</td>' : '') + '<td>' + effBadge(w.eff, w.rate == null) + '</td></tr>').join('') +
@@ -1829,7 +1875,7 @@ async function openReport(id){
       const ret = [...d.events].reverse().find((ev) => ev.action === 'return' || ev.action === 'reopen');
       entry = { client_id: r.client_id, id: r.id, site_id: state.siteId, report_date: r.report_date, shift: r.shift, location_id: r.location_id, floor: r.floor,
         agency_id: r.agency_id || '', normal_hours: r.normal_hours, ot_hours: r.ot_hours, weather: r.weather || null,
-        late_workers: +r.late_workers || '', late_hours: +r.late_workers ? Math.abs(r.late_hours) : '', late_dir: +r.late_hours < 0 ? 'less' : 'more', late_trade_id: r.late_trade_id || '',
+        late: (d.late || []).map((x) => ({ trade_id: x.trade_id, dir: +x.hours < 0 ? 'less' : 'more', workers: x.workers, hours: Math.abs(x.hours) })),
         idle: (d.idle || []).map((x) => ({ reason_id: x.reason_id || '', workers: x.workers, hours: x.hours, note: x.note || '' })),
         equipment: (d.equipment || []).map((x) => ({ equipment_id: x.equipment_id, units: x.units, hours_used: x.hours_used, hours_idle: x.hours_idle })),
         has_files: d.photos.length > 0, remarks: r.remarks, labour: Object.fromEntries(d.labour.map((l) => [l.trade_id, l.workers])),

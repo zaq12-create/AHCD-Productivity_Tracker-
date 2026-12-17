@@ -775,6 +775,32 @@ async function newPage(){
     await (await page.$$('#drafts [data-ddel]'))[0].click(); await page.click('#cOk'); await page.waitForTimeout(300);
     ok('4.1: and then none are left', !(await page.$('#drafts')));
     await ctx.close();
+    // ------------------------------------------- build 4.2: worked longer, one line per trade
+    ({ page, ctx } = await newPage());
+    await signIn(page, 'F100'); await page.waitForSelector('#hNew');
+    await page.click('#hNew'); await page.waitForSelector('#eTrades');
+    await page.click('#eLateBox > summary');
+    ok('4.2: with no crew yet the trade list says to add the crew first', (await text(page, '#eLate select')).includes('Add the crew above first'));
+    await (await (await trade(page, 0)).$('input')).fill('3');
+    await (await (await trade(page, 3)).$('input')).fill('2');
+    await page.waitForTimeout(200);
+    const lateOpts = await page.$$eval('#eLate select option', (os) => os.filter((o) => o.value).length);
+    ok('4.2: the trade list under "worked longer" lists the crew\'s trades', lateOpts === 2, String(lateOpts));
+    const lt0 = await page.evaluate(() => state.data.trades[0].id), lt3 = await page.evaluate(() => state.data.trades[3].id);
+    await page.selectOption('#eLate .late-line:nth-child(1) select', lt0);
+    await page.fill('#eLate .late-line:nth-child(1) [data-k=workers]', '1'); await page.fill('#eLate .late-line:nth-child(1) [data-k=hours]', '3');
+    await page.click('#eLateAdd');
+    await page.selectOption('#eLate .late-line:nth-child(2) select', lt3);
+    await page.fill('#eLate .late-line:nth-child(2) [data-k=workers]', '1'); await page.fill('#eLate .late-line:nth-child(2) [data-k=hours]', '2');
+    await page.waitForTimeout(200);
+    ok('4.2: two lines add up as extra man-hours, each by its own trade (+5)', (await text(page, '#eLateSum')).includes('+5'), await text(page, '#eLateSum'));
+    ok('4.2: the report adds them to the crew\'s man-hours (crew x day + 5), and the day itself is not longer', await page.evaluate(() => { const c = calcEntry(entry); return c.mh === c.workers * c.hrs + 5 && c.maxH === c.hrs + 3; }));
+    await shot(page, '55-late-per-trade'); await fits(page, 'worked longer per trade');
+    await page.reload(); await page.waitForSelector('#drafts'); await page.click('#drafts [data-dopen]'); await page.waitForSelector('#eLate .late-line');
+    ok('4.2: the lines are kept in the report in progress', (await page.$$('#eLate .late-line')).length === 2);
+    await page.evaluate(() => scrollTo(0, 0)); await page.waitForTimeout(500); await page.click('nav:visible [data-v=home]'); await page.waitForSelector('#drafts');
+    await page.click('#drafts [data-ddel]'); await page.click('#cOk'); await page.waitForTimeout(300);
+    await ctx.close();
     // ------------------------------------------- build 4.0: screen audit, the PM and executive at three widths
     for(const [w, h, tag] of [[1366, 860, 'desktop'], [820, 1100, 'tablet'], [390, 844, 'phone']]){
       ({ page, ctx } = await newPage());

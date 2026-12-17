@@ -1542,7 +1542,7 @@ select t.fails('4.0: a line cannot pass the longest day (10 + 4 h)', $q$ select 
 do $$ declare v uuid; begin
   v := (public.save_report(t.late(t.id('c_late'))) ->> 'id')::uuid; insert into t.ids values ('r_late', v);
   perform t.ok('4.0: paid man-hours are 6 x 10 + 4 x 14 = 116, not 10 x 14', (select paid_mh from public.reports where id = v) = 116);
-  perform t.ok('4.0: the report keeps who stayed longer', (select late_workers from public.reports where id = v) = 4 and (select late_hours from public.reports where id = v) = 4);
+  perform t.ok('4.0: the report keeps who stayed longer (a 4.1 phone''s one line becomes a 4.2 line)', (select count(*) from public.report_late where report_id = v) = 1 and (select workers from public.report_late where report_id = v) = 4 and (select hours from public.report_late where report_id = v) = 4);
 end $$;
 select t.logout();
 -- 4.0: a machine log needs only its hours (no activity)

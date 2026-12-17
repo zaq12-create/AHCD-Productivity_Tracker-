@@ -551,6 +551,36 @@ alter table public.reports add column if not exists late_hours numeric(4,1) not 
 alter table public.reports add column if not exists late_trade_id uuid references public.trades (id);   -- the trade of those who stayed
 -- paid man-hours of the report: the whole crew's hours plus the extra hours of those who stayed longer
 alter table public.reports add column if not exists paid_mh numeric generated always as (workers * (normal_hours + ot_hours) + late_workers * late_hours) stored;
+-- build 4.2: worked longer or shorter is one line per trade (e.g. 1 carpenter +3 h, 1 steel fixer +2 h, 1 helper +4 h),
+-- each paid at its own trade's rate. The crew's day gets as much longer as the longest line, not the sum of the lines.
+create table if not exists public.report_late (
+  id uuid primary key default gen_random_uuid(),
+  report_id uuid not null references public.reports (id) on delete cascade,
+  trade_id uuid not null references public.trades (id),
+  workers integer not null check (workers > 0),
+  hours numeric(4,1) not null check (hours between -16 and 12 and hours <> 0)
+);
+create index if not exists report_late_report on public.report_late (report_id);
+-- paid man-hours are now kept by a trigger (the crew's hours plus every line's people x hours)
+do $$ begin
+  if exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'reports' and column_name = 'paid_mh' and is_generated = 'ALWAYS') then
+    alter table public.reports alter column paid_mh drop expression;
+  end if;
+end $$;
+insert into public.report_late (report_id, trade_id, workers, hours)
+  select r.id, coalesce(r.late_trade_id, (select rl.trade_id from public.report_labour rl where rl.report_id = r.id order by rl.workers desc limit 1)), r.late_workers, r.late_hours
+  from public.reports r
+  where r.late_workers > 0 and r.late_hours <> 0 and not exists (select 1 from public.report_late x where x.report_id = r.id)
+    and exists (select 1 from public.report_labour rl where rl.report_id = r.id);
+create or replace function private.reports_paid_mh()
+returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  new.paid_mh := new.workers * (new.normal_hours + new.ot_hours) + coalesce((select sum(x.workers * x.hours) from public.report_late x where x.report_id = new.id), 0);
+  return new;
+end $$;
+drop trigger if exists reports_paid_mh on public.reports;
+create trigger reports_paid_mh before insert or update on public.reports for each row execute function private.reports_paid_mh();
+update public.reports set late_workers = 0, late_hours = 0, late_trade_id = null where late_workers <> 0 or late_hours <> 0 or late_trade_id is not null;
 -- build 3.6: what a QS signature was given on (totals), to show when the figures change after signing
 
 -- Quantity surveyor (build 3.3): a BOQ reference per activity, and the QS sign-off of a period's statements.
@@ -794,7 +824,7 @@ do $$ declare t text; begin
     'role_permissions','user_permissions','trades','idle_reasons','activities','agencies','activity_norms',
     'reports','report_labour','report_work','report_photos','report_events','app_settings','notifications',
     'report_idle','equipment_types','report_equipment','location_floors','activity_plans','login_codes','deleted_reports','admin_log','announcements',
-    'rollups','rollup_events','comments','targets','labour_rates','activity_boq','qs_signoffs','site_stops'] loop
+    'rollups','rollup_events','comments','targets','labour_rates','activity_boq','qs_signoffs','site_stops','report_late'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on public.%I from anon, authenticated', t);
     execute format('grant select on public.%I to authenticated', t);
@@ -837,6 +867,8 @@ drop policy if exists sel on public.reports;
 create policy sel on public.reports for select to authenticated using (private.can_see_report(id));
 drop policy if exists sel on public.report_labour;
 create policy sel on public.report_labour for select to authenticated using (private.can_see_report(report_id));
+drop policy if exists sel on public.report_late;
+create policy sel on public.report_late for select to authenticated using (private.can_see_report(report_id));
 drop policy if exists sel on public.report_work;
 create policy sel on public.report_work for select to authenticated using (private.can_see_report(report_id));
 drop policy if exists sel on public.report_photos;
@@ -1011,6 +1043,7 @@ declare
   v_floor text := left(trim(coalesce(p ->> 'floor', '')), 40); v_due time; v_plant_w integer := 0;
   v_late_w integer := coalesce(nullif(p ->> 'late_workers', '')::integer, 0);
   v_late_h numeric := coalesce(nullif(p ->> 'late_hours', '')::numeric, 0); v_paid numeric; v_late_t uuid; v_late_tw integer;
+  v_late jsonb := coalesce(p -> 'late', '[]'); v_late_sum numeric;
 begin
   select * into v_me from public.profiles where id = (select auth.uid()) and active;
   if v_me.id is null then raise exception 'INACTIVE'; end if;
@@ -1020,23 +1053,39 @@ begin
 
   select coalesce(sum((x ->> 'workers')::integer), 0) into v_workers from jsonb_array_elements(coalesce(p -> 'labour', '[]')) x where (x ->> 'workers')::integer > 0;
   if v_workers < 1 then raise exception 'NO_WORKERS' using hint = 'Add at least one worker.'; end if;
-  -- build 4.0: some of the crew stayed longer
-  if v_late_w = 0 or v_late_h = 0 then v_late_w := 0; v_late_h := 0; end if;
-  -- the trade of those who stayed: as chosen, else the crew's biggest trade (operators and riggers never)
-  if v_late_w > 0 then
-    select (x ->> 'trade_id')::uuid, (x ->> 'workers')::integer into v_late_t, v_late_tw
+  -- build 4.0: some of the crew stayed longer. build 4.2: one line per trade in p.late [{trade_id, workers, hours}];
+  -- a 4.0/4.1 phone sends one line as late_workers, late_hours and late_trade_id (the crew's biggest trade if none).
+  if jsonb_typeof(v_late) <> 'array' then v_late := '[]'; end if;
+  if jsonb_array_length(v_late) = 0 and v_late_w > 0 and v_late_h <> 0 then
+    select (x ->> 'trade_id')::uuid into v_late_t
     from jsonb_array_elements(coalesce(p -> 'labour', '[]')) with ordinality l(x, o) join public.trades t on t.id = nullif(x ->> 'trade_id', '')::uuid and not t.plant
     where coalesce((x ->> 'workers')::integer, 0) > 0 and (nullif(p ->> 'late_trade_id', '') is null or t.id = (p ->> 'late_trade_id')::uuid)
     order by (x ->> 'workers')::integer desc, o limit 1;
-    if v_late_t is null or v_late_w > v_late_tw then
-      raise exception 'BAD_LATE' using hint = 'Stayed longer: pick the trade of those who stayed, and no more than that trade''s workers.';
-    end if;
+    if v_late_t is null then raise exception 'BAD_LATE' using hint = 'Stayed longer: pick the trade of those who stayed, and no more than that trade''s workers.'; end if;
+    v_late := jsonb_build_array(jsonb_build_object('trade_id', v_late_t, 'workers', v_late_w, 'hours', v_late_h));
   end if;
-  if v_late_w < 0 or v_late_w > v_workers or v_late_h > 12 or (v_late_w > 0 and abs(v_late_h) < 0.5) or v_hours + v_late_h > 24
-     or (v_late_h < 0 and v_hours + v_late_h < 0.5) then
-    raise exception 'BAD_LATE' using hint = 'Longer or shorter: up to the crew''s workers, 0.5 to 12 more hours (24 in all), or fewer hours than the crew''s day.';
+  -- lines with no people or no hours are left out
+  v_late := coalesce((select jsonb_agg(x) from jsonb_array_elements(v_late) x
+                      where coalesce(nullif(x ->> 'workers', '')::integer, 0) <> 0 or coalesce(nullif(x ->> 'hours', '')::numeric, 0) <> 0), '[]');
+  -- each line: a trade of the crew (not operators or riggers), 1 or more of its people, 0.5 to 12 more hours (24 in all)
+  -- or fewer hours than the crew's day; the people of one trade's lines no more than that trade's workers
+  if exists (select 1 from jsonb_array_elements(v_late) x
+       left join public.trades t on t.id = nullif(x ->> 'trade_id', '')::uuid
+       left join lateral (select sum((l ->> 'workers')::integer) w from jsonb_array_elements(coalesce(p -> 'labour', '[]')) l
+                          where nullif(l ->> 'trade_id', '')::uuid = t.id and coalesce((l ->> 'workers')::integer, 0) > 0) lw on true
+       where t.id is null or t.plant or lw.w is null or coalesce(nullif(x ->> 'workers', '')::integer, 0) < 1 or (x ->> 'workers')::integer > lw.w
+          or abs(coalesce(nullif(x ->> 'hours', '')::numeric, 0)) < 0.5 or (x ->> 'hours')::numeric > 12 or v_hours + (x ->> 'hours')::numeric > 24
+          or ((x ->> 'hours')::numeric < 0 and v_hours + (x ->> 'hours')::numeric < 0.5))
+     or exists (select 1 from (select x ->> 'trade_id' tid, sum((x ->> 'workers')::integer) w from jsonb_array_elements(v_late) x group by 1) z
+       where z.w > (select coalesce(sum((l ->> 'workers')::integer), 0) from jsonb_array_elements(coalesce(p -> 'labour', '[]')) l
+                    where l ->> 'trade_id' = z.tid and coalesce((l ->> 'workers')::integer, 0) > 0)) then
+    raise exception 'BAD_LATE' using hint = 'Longer or shorter: for each line pick a trade of the crew, up to its workers, 0.5 to 12 more hours (24 in all), or fewer hours than the crew''s day.';
   end if;
-  v_paid := v_workers * v_hours + v_late_w * v_late_h;
+  select coalesce(sum((x ->> 'workers')::integer), 0), coalesce(sum((x ->> 'workers')::integer * (x ->> 'hours')::numeric), 0),
+         coalesce(max((x ->> 'hours')::numeric) filter (where (x ->> 'hours')::numeric > 0), 0)
+    into v_late_w, v_late_sum, v_late_h from jsonb_array_elements(v_late) x;
+  -- paid man-hours add every person's own extra hours; the day is as much longer as the longest line (v_late_h)
+  v_paid := v_workers * v_hours + v_late_sum;
   if exists (select 1 from jsonb_array_elements(coalesce(p -> 'work', '[]')) x
              where coalesce((x ->> 'quantity')::numeric, 0) <= 0 or coalesce((x ->> 'workers')::integer, 0) <= 0) then
     raise exception 'WORK_LINE_INCOMPLETE' using hint = 'Every activity needs a quantity and the number of workers.';
@@ -1132,7 +1181,7 @@ begin
       v_no, coalesce(nullif(v_site.report_prefix, ''), v_site.code) || '-' || v_loc.code || '-' || lpad(v_no::text, 4, '0'),
       coalesce(v_due, v_site.cutoff_time) is not null and (now() at time zone 'Asia/Dubai') > (v_date + coalesce(v_due, v_site.cutoff_time))
         and not private.stopped(v_loc.site_id, v_loc.id, v_date),
-      left(coalesce(v_first_note, ''), 200), private.clean_weather(p -> 'weather'), v_late_w, v_late_h, v_late_t)
+      left(coalesce(v_first_note, ''), 200), private.clean_weather(p -> 'weather'), 0, 0, null)
     returning id into v_id;
     v_action := 'submit';
   else
@@ -1148,7 +1197,7 @@ begin
     update public.reports set report_date = v_date, shift = p ->> 'shift', location_id = v_loc.id, floor = v_floor,
       agency_id = (select id from public.agencies where id = nullif(p ->> 'agency_id', '')::uuid and site_id = v_loc.site_id),
       normal_hours = coalesce((p ->> 'normal_hours')::numeric, 0), ot_hours = coalesce((p ->> 'ot_hours')::numeric, 0),
-      workers = v_workers, idle_workers = v_idle_workers, late_workers = v_late_w, late_hours = v_late_h, late_trade_id = v_late_t,
+      workers = v_workers, idle_workers = v_idle_workers, late_workers = 0, late_hours = 0, late_trade_id = null,
       idle_reason_id = (select id from public.idle_reasons where id = v_first_reason),
       remarks = left(coalesce(p ->> 'remarks', ''), 1000), idle_other = left(coalesce(v_first_note, ''), 200),
       weather = case when p ? 'weather' then private.clean_weather(p -> 'weather') else weather end,
@@ -1169,6 +1218,11 @@ begin
   where (x ->> 'workers')::integer > 0
   group by t.id;
   if (select coalesce(sum(workers), 0) from public.report_labour where report_id = v_id) <> v_workers then raise exception 'UNKNOWN_TRADE'; end if;
+  -- build 4.2: the longer or shorter lines, then paid man-hours worked out again with them
+  delete from public.report_late where report_id = v_id;
+  insert into public.report_late (report_id, trade_id, workers, hours)
+    select v_id, (x ->> 'trade_id')::uuid, (x ->> 'workers')::integer, (x ->> 'hours')::numeric from jsonb_array_elements(v_late) x;
+  update public.reports set paid_mh = null where id = v_id;
 
   insert into public.report_work (report_id, activity_id, quantity, workers, line_no, hours)
   select v_id, a.id, (x.v ->> 'quantity')::numeric, (x.v ->> 'workers')::integer, x.n, nullif(x.v ->> 'hours', '')::numeric
@@ -1323,7 +1377,8 @@ begin
   select coalesce(jsonb_agg(jsonb_build_object(
       'id', r.id, 'report_date', r.report_date, 'shift', r.shift, 'location', l.name, 'location_id', l.id, 'floor', r.floor,
       'agency', g.name, 'author_name', r.author_name, 'author_id', r.author_id, 'workers', r.workers,
-      'hours', r.normal_hours + r.ot_hours, 'manhours', r.paid_mh, 'late_workers', r.late_workers, 'late_hours', r.late_hours,
+      'hours', r.normal_hours + r.ot_hours, 'manhours', r.paid_mh, 'late_workers', (select coalesce(sum(x.workers), 0) from public.report_late x where x.report_id = r.id),
+      'late_mh', (select coalesce(sum(x.workers * x.hours), 0) from public.report_late x where x.report_id = r.id),
       'idle', r.idle_workers, 'lost', (select sum(i.workers * i.hours) from public.report_idle i where i.report_id = r.id),
       'status', r.status, 'updated_at', r.updated_at, 'report_code', r.report_code, 'late', r.late,
       'files', (select count(*) from public.report_photos ph where ph.report_id = r.id),
@@ -1350,6 +1405,8 @@ begin
        'idle_reason', (select jsonb_build_object('key', key, 'labels', labels) from public.idle_reasons where id = v_r.idle_reason_id)),
     'labour', (select coalesce(jsonb_agg(jsonb_build_object('trade_id', t.id, 'key', t.key, 'labels', t.labels, 'workers', rl.workers) order by t.sort_order), '[]')
                from public.report_labour rl join public.trades t on t.id = rl.trade_id where rl.report_id = v_r.id),
+    'late', (select coalesce(jsonb_agg(jsonb_build_object('trade_id', t.id, 'key', t.key, 'labels', t.labels, 'workers', x.workers, 'hours', x.hours) order by t.sort_order, x.hours desc), '[]')
+             from public.report_late x join public.trades t on t.id = x.trade_id where x.report_id = v_r.id),
     'work', (select coalesce(jsonb_agg(jsonb_build_object('activity_id', a.id, 'key', a.key, 'labels', a.labels, 'unit', a.unit,
                 'quantity', wl.quantity, 'workers', wl.workers, 'hours', wl.hours, 'own_hours', rw.hours, 'rate', wl.rate, 'target', round(wl.target, 2),
                 'eff', case when wl.target > 0 then round(wl.quantity / wl.target, 4) end) order by rw.line_no), '[]')
@@ -1412,19 +1469,16 @@ revoke execute on function private.missing_people(uuid, uuid[], date) from publi
 create or replace function private.late_ot(p_report uuid, p_trade uuid)
 returns numeric language plpgsql stable security definer set search_path = '' as $$
 begin
-  return coalesce((select case when r.late_workers = 0 or r.late_trade_id is distinct from p_trade then 0
-                      when r.late_hours > 0 then r.late_workers * r.late_hours
-                      else - r.late_workers * least(- r.late_hours, r.ot_hours) end
+  return coalesce((select sum(case when l.hours > 0 then l.workers * l.hours else - l.workers * least(- l.hours, r.ot_hours) end)
                       / nullif((select x.workers from public.report_labour x where x.report_id = r.id and x.trade_id = p_trade), 0)
-          from public.reports r where r.id = p_report), 0);
+          from public.reports r join public.report_late l on l.report_id = r.id and l.trade_id = p_trade where r.id = p_report group by r.id), 0);
 end $$;
 create or replace function private.late_n(p_report uuid, p_trade uuid)
 returns numeric language plpgsql stable security definer set search_path = '' as $$
 begin
-  return coalesce((select case when r.late_workers = 0 or r.late_trade_id is distinct from p_trade or r.late_hours > 0 then 0
-                      else - r.late_workers * (- r.late_hours - least(- r.late_hours, r.ot_hours)) end
+  return coalesce((select sum(case when l.hours > 0 then 0 else - l.workers * (- l.hours - least(- l.hours, r.ot_hours)) end)
                       / nullif((select x.workers from public.report_labour x where x.report_id = r.id and x.trade_id = p_trade), 0)
-          from public.reports r where r.id = p_report), 0);
+          from public.reports r join public.report_late l on l.report_id = r.id and l.trade_id = p_trade where r.id = p_report group by r.id), 0);
 end $$;
 create or replace function private.late_h(p_report uuid, p_trade uuid)
 returns numeric language plpgsql stable security definer set search_path = '' as $$
@@ -2781,6 +2835,7 @@ begin
     values (r.id, r.site_id, r.location_id, r.report_no, r.report_code, r.report_date, (select name from public.locations where id = r.location_id), r.author_name,
       jsonb_build_object('report', to_jsonb(r),
         'labour', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from public.report_labour x where x.report_id = r.id),
+        'late', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from public.report_late x where x.report_id = r.id),
         'work', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from public.report_work x where x.report_id = r.id),
         'idle', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from public.report_idle x where x.report_id = r.id),
         'equipment', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from public.report_equipment x where x.report_id = r.id),
@@ -2810,6 +2865,15 @@ begin
     (select string_agg(quote_ident(column_name), ', ' order by ordinal_position) from information_schema.columns
      where table_schema = 'public' and table_name = 'reports' and is_generated = 'NEVER')) using d.data -> 'report';
   insert into public.report_labour select * from jsonb_populate_recordset(null::public.report_labour, d.data -> 'labour');
+  insert into public.report_late select * from jsonb_populate_recordset(null::public.report_late, coalesce(d.data -> 'late', '[]'));
+  update public.reports set paid_mh = null where id = d.id;
+  -- a report deleted before 4.2 kept its one line on the report itself
+  if not exists (select 1 from public.report_late where report_id = d.id) and coalesce((d.data -> 'report' ->> 'late_workers')::integer, 0) > 0 then
+    insert into public.report_late (report_id, trade_id, workers, hours)
+      select d.id, coalesce(nullif(d.data -> 'report' ->> 'late_trade_id', '')::uuid, (select rl.trade_id from public.report_labour rl where rl.report_id = d.id order by rl.workers desc limit 1)),
+             (d.data -> 'report' ->> 'late_workers')::integer, (d.data -> 'report' ->> 'late_hours')::numeric;
+    update public.reports set late_workers = 0, late_hours = 0, late_trade_id = null, paid_mh = null where id = d.id;
+  end if;
   insert into public.report_work select * from jsonb_populate_recordset(null::public.report_work, d.data -> 'work');
   insert into public.report_idle select * from jsonb_populate_recordset(null::public.report_idle, coalesce(d.data -> 'idle', '[]'));
   insert into public.report_equipment select * from jsonb_populate_recordset(null::public.report_equipment, coalesce(d.data -> 'equipment', '[]'));
@@ -2872,7 +2936,7 @@ begin
       ('idle_reasons', 'site_id = $1 or site_id is null'), ('equipment_types', 'site_id = $1 or site_id is null'),
       ('profiles', 'id in (select user_id from public.site_members where site_id = $1)'), ('site_members', 'site_id = $1'),
       ('user_locations', 'location_id in (select id from public.locations where site_id = $1)'),
-      ('reports', 'site_id = $1'), ('report_labour', v_reports), ('report_work', v_reports), ('report_idle', v_reports),
+      ('reports', 'site_id = $1'), ('report_labour', v_reports), ('report_late', v_reports), ('report_work', v_reports), ('report_idle', v_reports),
       ('report_equipment', v_reports), ('report_events', v_reports), ('report_photos', v_reports), ('comments', 'site_id = $1'),
       ('rollups', 'site_id = $1'), ('rollup_events', 'rollup_id in (select id from public.rollups where site_id = $1)'),
       ('machines', 'site_id = $1'), ('plant_logs', 'site_id = $1'), ('plant_log_work', 'log_id in (select id from public.plant_logs where site_id = $1)'),

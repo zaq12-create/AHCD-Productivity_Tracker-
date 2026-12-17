@@ -1,6 +1,6 @@
 # AHCD Productivity Tracker
 
-Build 4.1. A phone app for daily labour and productivity reports on construction sites. It runs on
+Build 4.2. A phone app for daily labour and productivity reports on construction sites. It runs on
 **Netlify** (the app) and **Supabase** (the database, sign-in and photos), the same way as the Site
 Observation Tracker, and installs on a phone from the browser. It has no build step and no other server.
 
@@ -80,6 +80,13 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
     and Consultant each on its own line. The daily summary prints on one A4 page.
   - Netlify's "Powered by Netlify" badge: turn it off under Project configuration › General › Powered by Netlify
     badge (if the plan allows); it is kept out of prints.
+- **Build 4.2 (worked longer or shorter, one line per trade):**
+  - "Did some of the crew work longer or shorter?" now sits below the crew and takes one line per trade, with
+    "+ Add another trade" (e.g. 1 carpenter +3 h, 1 steel fixer +2 h, 1 helper +4 h). Each person is paid their own
+    extra hours at their own trade's rate. The lines add up as extra man-hours (+9), never as a longer crew day;
+    only the longest stay limits how long a work line may be.
+  - The trade list said nothing until the crew was entered; it now says "Add the crew above first" and fills in
+    as trades are added. Reports, drafts and queued reports from 4.0 and 4.1 keep their one line.
 - **Build 4.1 (reports through the day, day off and holiday pay):**
   - **Reports in progress:** a foreman can start a report in the morning and add work as it is done; it is saved
     on the phone with every change and stays through closing the app, no signal and signing out (kept per person).
@@ -288,8 +295,8 @@ an ID that was switched off is brought back.
 
 ## Checks
 
-- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (482 checks).
-- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (207 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
+- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (490 checks).
+- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (213 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
 
 ## Planned (not built yet)
 
@@ -300,7 +307,7 @@ an ID that was switched off is brought back.
 
 ## Status
 
-Build 4.1 is ready to field-test. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
+Build 4.2 is ready to field-test. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
 re-run). It has been checked on a local copy of the database and in phone-sized and computer-sized browsers,
 not yet on a live Supabase project or on real phones. The productivity norms start empty and are agreed per activity, and Hindi, Urdu and
 Arabic need checking by site staff.

@@ -108,7 +108,7 @@ select t.login(t.id('td_pm'));
 do $$ declare s jsonb; c jsonb; q jsonb; k jsonb; a jsonb; x jsonb; begin
   -- each report on its own
   perform t.ok('day: R1 paid man-hours 12 x 10 + 4 x 4 = 136', (select paid_mh from public.reports where id = t.id('d_r1')) = 136);
-  perform t.ok('day: R1 the 4 who stayed are carpenters (the biggest trade)', (select late_trade_id from public.reports where id = t.id('d_r1')) = t.id('tr_carpenter'));
+  perform t.ok('day: R1 the 4 who stayed are carpenters (the biggest trade)', (select trade_id from public.report_late where report_id = t.id('d_r1')) = t.id('tr_carpenter'));
   perform t.ok('day: R1 efficiency (45 + 8) / 0.5 = 106 earned over 116 spent = 91.4%', (public.get_report(t.id('d_r1')) ->> 'eff')::numeric = 0.9138);
   perform t.ok('day: R2 efficiency 30 / 0.5 = 60 over 48 = 125%', (public.get_report(t.id('d_r2')) ->> 'eff')::numeric = 1.25);
   perform t.ok('day: R3 efficiency 1,500 / 25 = 60 over 72 = 83.3%', (public.get_report(t.id('d_r3')) ->> 'eff')::numeric = 0.8333);
@@ -196,3 +196,44 @@ do $$ declare v_dow smallint := extract(isodow from (select report_date from pub
   perform t.ok('day: off-day: back on a working day: 408 again', (select round(cost, 2) from private.report_costs(array[t.id('d_r5')])) = 408);
 end $$;
 select t.fails('day: off-day factor must be 1 to 3', $q$ update public.sites set offday_factor = 4 where id = t.id('td') $q$, 'sites_b41_ok');
+
+-- 4.2: worked longer, one line per trade. A crew of 3 carpenters, 2 steel fixers and 2 helpers on 8 + 2 h;
+-- 1 carpenter stayed 3 h more, 1 steel fixer 2 h, 1 helper 4 h. Each is paid his own hours at his own trade's rate.
+select t.login(t.id('td_fa'));
+do $$ declare v uuid; begin
+  v := (public.save_report(t.rep(gen_random_uuid(), t.id('td_ta'), 'L9', t.id('ag_asloob'), 8, 2,
+    jsonb_build_array(jsonb_build_object('trade_id', t.id('tr_carpenter'), 'workers', 3), jsonb_build_object('trade_id', t.id('tr_steel_fixer'), 'workers', 2),
+                      jsonb_build_object('trade_id', t.id('tr_helper'), 'workers', 2)),
+    jsonb_build_array(jsonb_build_object('activity_id', t.id('ac_shuttering'), 'quantity', 20, 'workers', 7),
+                      jsonb_build_object('activity_id', t.id('ac_shuttering'), 'quantity', 4, 'workers', 1, 'hours', 3),
+                      jsonb_build_object('activity_id', t.id('ac_shuttering'), 'quantity', 2, 'workers', 1, 'hours', 2),
+                      jsonb_build_object('activity_id', t.id('ac_shuttering'), 'quantity', 4, 'workers', 1, 'hours', 4)),
+    '[]', jsonb_build_object('late', jsonb_build_array(
+      jsonb_build_object('trade_id', t.id('tr_carpenter'), 'workers', 1, 'hours', 3),
+      jsonb_build_object('trade_id', t.id('tr_steel_fixer'), 'workers', 1, 'hours', 2),
+      jsonb_build_object('trade_id', t.id('tr_helper'), 'workers', 1, 'hours', 4))))) ->> 'id')::uuid;
+  insert into t.ids values ('d_r6', v);
+  perform t.ok('day: per trade: paid man-hours 7 x 10 + 3 + 2 + 4 = 79', (select paid_mh from public.reports where id = v) = 79);
+  perform t.ok('day: per trade: three lines kept', (select count(*) from public.report_late where report_id = v) = 3);
+  perform t.ok('day: per trade: the report shows each line', jsonb_array_length(public.get_report(v) -> 'late') = 3);
+end $$;
+select t.fails('day: per trade: no work line longer than the longest stay (10 + 3 h = 13)', $q$ select public.save_report(t.rep(gen_random_uuid(), t.id('td_ta'), 'L10', t.id('ag_asloob'), 8, 2,
+    jsonb_build_array(jsonb_build_object('trade_id', t.id('tr_carpenter'), 'workers', 3), jsonb_build_object('trade_id', t.id('tr_helper'), 'workers', 2)),
+    jsonb_build_array(jsonb_build_object('activity_id', t.id('ac_shuttering'), 'quantity', 20, 'workers', 5),
+                      jsonb_build_object('activity_id', t.id('ac_shuttering'), 'quantity', 4, 'workers', 1, 'hours', 14)),
+    '[]', jsonb_build_object('late', jsonb_build_array(jsonb_build_object('trade_id', t.id('tr_carpenter'), 'workers', 1, 'hours', 3),
+      jsonb_build_object('trade_id', t.id('tr_helper'), 'workers', 1, 'hours', 2))))) $q$, 'WORK_HOURS');
+select t.fails('day: per trade: no more people on a trade''s lines than the trade has', $q$ select public.save_report(t.rep(gen_random_uuid(), t.id('td_ta'), 'L10', t.id('ag_asloob'), 8, 2,
+    jsonb_build_array(jsonb_build_object('trade_id', t.id('tr_carpenter'), 'workers', 3)), '[]'::jsonb,
+    '[]', jsonb_build_object('late', jsonb_build_array(jsonb_build_object('trade_id', t.id('tr_carpenter'), 'workers', 2, 'hours', 3),
+      jsonb_build_object('trade_id', t.id('tr_carpenter'), 'workers', 2, 'hours', -2))))) $q$, 'BAD_LATE');
+select t.fails('day: per trade: a line must be a trade of the crew', $q$ select public.save_report(t.rep(gen_random_uuid(), t.id('td_ta'), 'L10', t.id('ag_asloob'), 8, 2,
+    jsonb_build_array(jsonb_build_object('trade_id', t.id('tr_carpenter'), 'workers', 3)), '[]'::jsonb,
+    '[]', jsonb_build_object('late', jsonb_build_array(jsonb_build_object('trade_id', t.id('tr_helper'), 'workers', 1, 'hours', 3))))) $q$, 'BAD_LATE');
+select t.logout();
+do $$ declare q jsonb; a jsonb; begin
+  -- carpenters 3 x (8 + 2 x 1.25) x 12 = 378, + 1 x 3 x 1.25 x 12 = 45; steel fixers 2 x 10.5 x 11 = 231, + 1 x 2 x 1.25 x 11 = 27.5;
+  -- helpers 2 x 10.5 x 8 = 168, + 1 x 4 x 1.25 x 8 = 40: 889.50 (not 9 h at one mixed rate)
+  perform t.ok('day: per trade: cost 378 + 45 + 231 + 27.5 + 168 + 40 = 889.50', (select round(cost, 2) from private.report_costs(array[t.id('d_r6')])) = 889.5);
+  perform t.ok('day: per trade: extra overtime per head, carpenters 3 / 3 = 1, helpers 4 / 2 = 2', private.late_ot(t.id('d_r6'), t.id('tr_carpenter')) = 1 and private.late_ot(t.id('d_r6'), t.id('tr_helper')) = 2);
+end $$;
