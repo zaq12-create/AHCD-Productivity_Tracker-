@@ -1,6 +1,6 @@
 # AHCD Productivity Tracker
 
-Build 3.9. A phone app for daily labour and productivity reports on construction sites. It runs on
+Build 4.0. A phone app for daily labour and productivity reports on construction sites. It runs on
 **Netlify** (the app) and **Supabase** (the database, sign-in and photos), the same way as the Site
 Observation Tracker, and installs on a phone from the browser. It has no build step and no other server.
 
@@ -80,6 +80,26 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
     and Consultant each on its own line. The daily summary prints on one A4 page.
   - Netlify's "Powered by Netlify" badge: turn it off under Project configuration › General › Powered by Netlify
     badge (if the plan allows); it is kept out of prints.
+- **Build 4.0 (figures you can trust, ready for a 1 to 2 week field test):**
+  - **Every paid hour is booked:** a report's man-hours go on work lines or idle time. Hours left over show as
+    unbooked, count against efficiency and are costed apart as "not on any activity".
+  - **Part of the crew works longer or shorter:** say how many people stayed on or came late / left early, by how
+    many hours and in which trade. Longer hours are overtime; shorter hours come off overtime first. Paid,
+    normal and overtime hours, cost and the QS statement all follow.
+  - **Returned reports** are left out of every figure until sent again. Progress counts approved quantities only.
+    Two reports claiming the same work on the same place and floor are flagged.
+  - **QS proposes, PM approves:** only the QS sets norms and rates; engineers and construction managers can flag a
+    norm with a reason. The PM sees the QS screen read-only and approves or returns QS statements. Cost is seen by
+    the QS, PM and executives (others by permission).
+  - **Machines** are costed on their own logged hours as one site plant cost, not split over activities. Labour
+    cost per unit is labour only. Plant logs saved in 3.9 still total correctly.
+  - **Numbers explain themselves:** contractor × trade table on summaries, "made by ... from N approved reports",
+    signed vs now on combined reports, norm pending, rate missing.
+  - **Admin:** every section folds; the header and permission headings stay on screen; a **Backup** page
+    downloads the whole site as Excel or a zip of CSV files; "Another contractor, same place".
+  - **Screens:** a "Today on site" card and approval tiles on the home screen for managers (the PM home no longer
+    leans left); dashboard cards no longer leave gaps.
+  - **Test day:** a realistic day on a clean site with every figure worked out by hand (`tests/test_day.sql`).
 - **Build 3.9 (rates in one place, agreed norms, plant for the whole site):**
   - **Labour rates** (Admin and More): the general rate per trade on top, used for anyone paid by the hour who
     has no own rate. Below it, the contractors grouped by kind; tapping one opens its own rates (hourly rates per
@@ -260,44 +280,19 @@ an ID that was switched off is brought back.
 
 ## Checks
 
-- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (418 checks).
-- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (190 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
+- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (476 checks).
+- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (198 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
 
 ## Planned (not built yet)
 
-- **Next build, first (waiting for a go):** logic fixes, so the figures can be trusted.
-  - Every paid man-hour on a report is either on a work line or in idle time; the form shows any hours not
-    booked and will not send until they are, so efficiency cannot be inflated by men left off the lines.
-  - Returned reports are left out of the dashboard and summaries, as they already are on the cost screen, and
-    are listed apart as "returned, waiting to be sent again".
-  - When two reports for the same place, day and floor claim the same activity, the second foreman is warned and
-    the checking engineer sees a "same work claimed twice?" flag on both, to confirm or return one.
-- **Next build (waiting for a go):** a tidier Admin.
-  - Every Admin section folds open and closed like Site settings: each list in Lists on its own (contractors,
-    trades, equipment ...), Sites, Locations and Recently deleted. On Labour rates, the general rates and the
-    contractors' own rates each fold too.
-  - The Admin header and the column headings of "What each role can do" stay on screen while scrolling, so you
-    always know which box you are ticking.
-- **Next build (waiting for a go):** a Backup page in Admin.
-  - One tap downloads all the site's data as an Excel file (one sheet per table) or a zip of CSV files, to keep
-    monthly or daily copies, and to hand to analysts. It is a readable copy for safekeeping and analysis;
-    putting it back is a manual import, so the full restore stays with Supabase's own backups.
-- **Next build (waiting for a go):** reports that make sense on their own.
-  - Summaries: "Contractors" becomes a table of contractor × trade (workers and man-hours, with totals), and the
-    work done by each contractor, so several contractors across towers are split clearly. Numbers say what they
-    count ("11 workers · 121 man-hours").
-  - Summaries are views, not signed documents: the blank Prepared / Checked / Approved lines are replaced by
-    "Made by (name) on (date and time), from N approved reports". Signed summaries stay the construction
-    manager's area report and the project manager's report, which are signed in the app.
-  - Foremen with crews of more than one contractor send one report per contractor (as today), with a quick
-    "Another contractor, same place" button that copies the location, date, shift and hours. The contractor is
-    shown clearly at the top of each report.
+- **Later, once the field test is done:** machine cost per activity, a trade on each work line, and named
+  workers (so a shared helper is not counted twice).
 - **Parked for later:** full payroll cost, plant hire contracts, and a full site-rules setup (holiday list,
   off-day and holiday rates, midday-break dates, week start, currency).
 
 ## Status
 
-Build 3.9 is ready to try. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
+Build 4.0 is ready to field-test. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
 re-run). It has been checked on a local copy of the database and in phone-sized and computer-sized browsers,
 not yet on a live Supabase project or on real phones. The productivity norms start empty and are agreed per activity, and Hindi, Urdu and
 Arabic need checking by site staff.
