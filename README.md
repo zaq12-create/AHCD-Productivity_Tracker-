@@ -1,6 +1,6 @@
 # AHCD Productivity Tracker
 
-Build 4.4. A phone app for daily labour and productivity reports on construction sites. It runs on
+Build 4.5. A phone app for daily labour and productivity reports on construction sites. It runs on
 **Netlify** (the app) and **Supabase** (the database, sign-in and photos), the same way as the Site
 Observation Tracker, and installs on a phone from the browser. It has no build step and no other server.
 
@@ -80,6 +80,27 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
     and Consultant each on its own line. The daily summary prints on one A4 page.
   - Netlify's "Powered by Netlify" badge: turn it off under Project configuration › General › Powered by Netlify
     badge (if the plan allows); it is kept out of prints.
+- **Build 4.5 (who did what, reports by level, one-tap sign-off, tips on every number):**
+  - Verify and approve in one tap, on crew reports and area reports: review, comment, sign once. The sign-offs show
+    one "Verified and approved" line with one signature. "Verify only" stays for passing a report up.
+  - The Reports tab shows what comes up to you: the construction manager sees the engineers' area reports; the PM
+    and executives see the manager's report, plant reports and QS statements. "Crew reports" is one tap away for
+    whoever has that permission (new tick, on for managers, PM, executives and QS). Admin can switch it off in
+    Site settings. A "Whose report" filter and a coloured tag on every row (foreman, charge hand, engineer,
+    construction manager, plant, QS).
+  - Contractor everywhere: on every report row of an area or manager report, productivity by activity split by
+    contractor, a full contractor table (trades, workers, man-hours, work) instead of loose lines, the same inside
+    each area of a manager report, the register on a phone, the daily summary's reports table, dashboard activities
+    (which contractors) and lost time (which contractor and trade), weekly and monthly summaries, QS labour cost by
+    activity, and the Excel labour, idle and equipment sheets.
+  - "No norm set" instead of a dash wherever there is no agreed norm. The norm column is now called "Expected".
+  - A tappable "?" on every number card and number column (dashboard, reports, summaries, QS, plant) saying what the
+    number is and how it is worked out.
+  - Role-by-role walkthrough fixes: efficiency showed "–" with no reason (now "No norm set"); "Norm pending" and
+    "–" said the same thing two ways; "Target" meant both the norm quantity and the planned target (the norm one is
+    now "Expected"); a manager report did not say which contractors were in each area; the combined report's Excel
+    had no report rows or contractors; lost time did not say whose time it was; the PM's Reports mixed every
+    foreman's report with the manager report.
 - **Build 4.4 (which trades did each work line):**
   - When the crew has two or more trades, each work line asks "Who did it: how many of each trade" (e.g. shuttering:
     3 carpenters + 1 helper; rebar: 1 helper). The line's workers are their sum. Each line is then costed at those
@@ -316,8 +337,8 @@ an ID that was switched off is brought back.
 
 ## Checks
 
-- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (508 checks).
-- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (228 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
+- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (518 checks).
+- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (237 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
 
 ## Planned (not built yet)
 
@@ -328,7 +349,7 @@ an ID that was switched off is brought back.
 
 ## Status
 
-Build 4.4 is ready to field-test. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
+Build 4.5 is ready to field-test. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
 re-run). It has been checked on a local copy of the database and in phone-sized and computer-sized browsers,
 not yet on a live Supabase project or on real phones. The productivity norms start empty and are agreed per activity, and Hindi, Urdu and
 Arabic need checking by site staff.

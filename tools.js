@@ -96,16 +96,64 @@ function openCalc(unit, current, use){
 
 /* -------------------------------------------------------------- "?" help tips */
 const helpBtn = (key) => ' <button type="button" class="help" data-help="' + key + '" aria-label="' + esc(t('help')) + '" aria-expanded="false">?</button>';
+// build 4.5: a "?" in a table header or on a number card opens a small floating tip (it would squash the column otherwise).
+let floatTip = null;
+function closeFloatTip(){ if(!floatTip) return; floatTip.btn.setAttribute('aria-expanded', 'false'); floatTip.el.remove(); floatTip = null; }
+function openFloatTip(b, key){
+  const el = document.createElement('div'); el.className = 'tip ftip'; el.setAttribute('role', 'note');
+  el.innerHTML = '<span aria-hidden="true">💡</span><span>' + esc(t(key)) + '</span>';
+  document.body.appendChild(el);
+  const r = b.getBoundingClientRect(), w = Math.min(320, innerWidth - 16);
+  el.style.width = w + 'px';
+  el.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2)) + 'px';
+  let top = r.bottom + 6; if(top + el.offsetHeight > innerHeight - 8) top = Math.max(8, r.top - el.offsetHeight - 6);
+  el.style.top = top + 'px';
+  floatTip = { el, btn: b }; b.setAttribute('aria-expanded', 'true');
+}
+addEventListener('scroll', closeFloatTip, true);
+addEventListener('resize', closeFloatTip);
+document.addEventListener('keydown', (e) => { if(e.key === 'Escape') closeFloatTip(); });
 document.addEventListener('click', (e) => {
-  const b = e.target.closest('[data-help]'); if(!b) return;
+  const b = e.target.closest('[data-help]');
+  if(!b){ if(floatTip && !e.target.closest('.ftip')) closeFloatTip(); return; }
   e.preventDefault(); e.stopPropagation();
-  const key = b.dataset.help, host = b.closest('h2,label,.lhead') || b;
+  if(b.closest('th,.kpi,td,.bar')){ const same = floatTip && floatTip.btn === b; closeFloatTip(); if(!same) openFloatTip(b, b.dataset.help); return; }
+  closeFloatTip();
+  const key = b.dataset.help, host = b.closest('h2,h3,label,.lhead') || b;
   const next = host.nextElementSibling;
   if(next && next.classList.contains('tip') && next.dataset.for === key){ next.remove(); b.setAttribute('aria-expanded', 'false'); return; }
   const tip = document.createElement('div'); tip.className = 'tip'; tip.dataset.for = key; tip.setAttribute('role', 'note');
   tip.innerHTML = '<span aria-hidden="true">💡</span><span>' + esc(t(key)) + '</span>';
   host.after(tip); b.setAttribute('aria-expanded', 'true');
 }, true);
+
+/* build 4.5: a tappable "?" on every number. Each number card and table column whose title is one of these
+   gets a tip that says what the number is and how it is worked out. Runs after every screen change. */
+const NUM_TIPS = {
+  k_eff: 'h_n_eff', eff_short: 'h_n_eff', workers: 'h_n_workers', k_labour: 'h_n_workers', k_labour_days: 'h_n_worker_days', worker_days: 'h_n_worker_days',
+  k_manhours: 'h_n_manhours', reports: 'h_n_reports', k_reports: 'h_n_reports_in', places_reported: 'h_n_reports_in',
+  k_lost: 'h_n_lost', lost_mh_short: 'h_n_lost', k_idle: 'h_n_idle', actual: 'h_n_actual', work_done_short: 'h_n_actual',
+  target: 'h_n_expected', target_set: 'h_n_target', target_qty: 'h_n_target', planned_qty: 'h_n_planned', hours: 'h_n_hours',
+  k_machine: 'h_n_machine', hours_working: 'h_n_machine', hours_standing: 'h_n_standing', use_pct: 'h_n_use',
+  labour_cost: 'h_n_cost', cost_aed: 'h_n_cost', cost_per_unit: 'h_n_cost_unit', cost_per_mh: 'h_n_cost_mh',
+  unacc_col: 'h_n_unacc', unacc_booked: 'h_n_booked', unacc_idle: 'h_n_idle', normal_mh: 'h_n_normal', ot_mh: 'h_n_ot',
+  plant_cost: 'h_n_plant_cost', plant_idle_loss: 'h_n_plant_idle', site_total: 'h_n_site_total', work_lost: 'h_n_work_lost'
+};
+function ownText(el){ return [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(' ').replace(/[^\p{L}\p{N}()%.\- ]/gu, '').trim().toLowerCase(); }
+function addNumberTips(root){
+  const map = new Map();
+  Object.entries(NUM_TIPS).forEach(([k, h]) => { const x = String(t(k)).replace(/[^\p{L}\p{N}()%.\- ]/gu, '').trim().toLowerCase(); if(x && !map.has(x)) map.set(x, h); });
+  root.querySelectorAll('.kpi > span:first-child, th').forEach((el) => {
+    if(el.querySelector('.help') || el.closest('.no-tips')) return;
+    const h = map.get(ownText(el)); if(!h) return;
+    el.insertAdjacentHTML('beforeend', helpBtn(h).replace('class="help"', 'class="help sm"'));
+  });
+}
+let tipsQueued = false;
+new MutationObserver(() => {
+  if(tipsQueued) return; tipsQueued = true;
+  requestAnimationFrame(() => { tipsQueued = false; try{ addNumberTips(document.body); }catch(e){} });
+}).observe(document.documentElement, { childList: true, subtree: true });
 
 /* ----------------------------------------------------------------- weather
    From the free Open-Meteo service (no key), using the site's position from Admin > Settings.

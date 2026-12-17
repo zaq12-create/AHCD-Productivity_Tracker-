@@ -145,7 +145,10 @@ do $$ declare s jsonb; c jsonb; q jsonb; k jsonb; a jsonb; x jsonb; begin
   perform t.ok('day: site total 4,590 + 2,360 = 6,950', (c ->> 'site_total')::numeric = 6950);
   select y into a from jsonb_array_elements(c -> 'by_activity') y where y ->> 'unit' = 'kg';
   perform t.ok('day: rebar costs 1.50 a kg (labour only)', (a ->> 'per_unit')::numeric = 1.5 and (a ->> 'quantity')::numeric = 1500);
-  select y into a from jsonb_array_elements(c -> 'by_activity') y where y ->> 'unit' = 'm²';
+  -- build 4.5: one row per contractor, so add the shuttering rows up
+  perform t.ok('4.5: every QS cost line names its contractor', not exists (select 1 from jsonb_array_elements(c -> 'by_activity') y where not y ? 'contractor'));
+  select jsonb_build_object('quantity', sum((y ->> 'quantity')::numeric), 'cost', sum((y ->> 'cost')::numeric), 'per_unit', round(sum((y ->> 'cost')::numeric) / sum((y ->> 'quantity')::numeric), 2))
+    into a from jsonb_array_elements(c -> 'by_activity') y where y ->> 'unit' = 'm²';
   perform t.ok('day: shuttering 83 m² for 2,094.71 = 25.24 a m²', (a ->> 'quantity')::numeric = 83 and (a ->> 'cost')::numeric = 2094.71 and (a ->> 'per_unit')::numeric = 25.24);
   perform t.ok('day: R1''s idle 20 man-hours cost 245.29, shown as not on any activity', (c ->> 'unbooked')::numeric = 245.29 and (c ->> 'unbooked_mh')::numeric = 20);
 
@@ -325,3 +328,38 @@ do $$ declare cm numeric; hm numeric; s numeric; b numeric; tot numeric; begin
   perform t.ok('day: work trades: shuttering costs 3 carpenters + 1 helper at their own rates', round(s, 2) = round(8 * (3 * cm + hm), 2));
   perform t.ok('day: work trades: the two lines add up to the report''s cost', round(s + b, 2) = round(tot, 2));
 end $$;
+
+-- 4.5: verify and approve in one signed step, one sign-off line
+select t.login(t.id('td_eng'));
+do $$ begin
+  perform t.ok('day: one step: the engineer is offered verify and approve together', (public.get_report(t.id('d_r8')) -> 'can' ->> 'verify_approve')::boolean);
+  perform public.review_report(t.id('d_r8'), 'verify_approve', t.sig(), 'All checked');
+  perform t.ok('day: one step: approved, with one signed "verified and approved" line and no separate verify or approve line',
+    (select status from public.reports where id = t.id('d_r8')) = 'approved'
+    and (select count(*) from public.report_events where report_id = t.id('d_r8') and action = 'verify_approve' and signature is not null and comment = 'All checked') = 1
+    and (select count(*) from public.report_events where report_id = t.id('d_r8') and action in ('verify', 'approve')) = 0);
+end $$;
+select t.fails('day: one step: it needs a signature', $q$ select public.review_report(t.id('d_r7'), 'verify_approve', '', '') $q$, 'SIGNATURE');
+select t.logout();
+
+-- build 4.5: who did what, on every report and summary
+do $$ declare f jsonb; ids uuid[]; begin
+  select array_agg(id) into ids from public.reports where site_id = t.id('td');
+  f := private.crew_figures(ids, 'en');
+  perform t.ok('4.5: every report row in an area report names its contractor',
+    not exists (select 1 from jsonb_array_elements(f -> 'by_author') a, jsonb_array_elements(a -> 'reports') r where not r ? 'contractor'));
+  perform t.ok('4.5: productivity by activity has one row per activity and contractor',
+    jsonb_array_length(f -> 'by_activity') = (select count(distinct (w.activity_id, r.agency_id)) from public.report_work w join public.reports r on r.id = w.report_id where r.id = any (ids)));
+  perform t.ok('4.5: an activity with no norm says so', not exists (select 1 from jsonb_array_elements(f -> 'by_activity') x where (x ->> 'no_norm')::boolean is distinct from (x -> 'target' = 'null'::jsonb)));
+  perform t.ok('4.5: the contractor table in an area report has trades, man-hours and work',
+    (f -> 'by_contractor' -> 0) ? 'trades' and (f -> 'by_contractor' -> 0) ? 'manhours' and (f -> 'by_contractor' -> 0) ? 'work');
+end $$;
+select t.login(t.id('td_pm'));
+do $$ declare d jsonb; begin
+  d := public.dashboard(t.id('td'), 'exec', jsonb_build_object('from', t.d(), 'to', t.d()));
+  perform t.ok('4.5: dashboard activities say which contractors did them',
+    not exists (select 1 from jsonb_array_elements(d -> 'by_activity') x where jsonb_array_length(x -> 'contractors') = 0));
+  perform t.ok('4.5: dashboard lost time says which contractor and trade stood idle',
+    jsonb_array_length(d -> 'idle') > 0 and not exists (select 1 from jsonb_array_elements(d -> 'idle') x where jsonb_array_length(x -> 'who') = 0));
+end $$;
+select t.logout();

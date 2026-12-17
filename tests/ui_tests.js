@@ -302,7 +302,7 @@ async function newPage(){
     ok('4.4: the line\'s workers are the sum of the trades (19 + 3 = 22)', await page.$eval('#eWork [data-k=workers]', (i) => i.value) === '22');
     await shot(page, '57-work-line-trades');
     ok('the bar adds up workers', (await text(page, '#eSum')).includes('23'), await text(page, '#eSum'));
-    ok('a foreman sees no norm figures on the form', !(await text(page, '#eWork')).includes('Norm pending'));
+    ok('a foreman sees no norm figures on the form', !(await text(page, '#eWork')).includes('No norm set'));
     // idle time with picture tiles
     const other = await id("select id from public.idle_reasons where key = 'other'");
     await page.click('#eAddIdle'); await page.waitForSelector('.tiles .tile');
@@ -414,6 +414,7 @@ async function newPage(){
     await page.waitForSelector('.sumtbl, #dsBody .err');
     ok('the daily summary opens', !(await page.$('#dsBody .err')), await text(page, '#dsBody'));
     ok('the daily summary lists the day\'s reports', (await text(page, '#dsBody')).includes('WF-TA-0001'));
+    ok('4.5: the daily summary report table has a Contractor column', (await page.$$eval('#dsBody th', (a) => a.map((x) => x.textContent))).some((x) => x.startsWith('Contractor')));
     await shot(page, '17-daily-summary'); await fits(page, 'daily summary');
     await page.evaluate(() => document.body.classList.add('printing-modal')); await page.emulateMedia({ media: 'print' });
     const printed = await page.pdf({ format: 'A4', preferCSSPageSize: true });
@@ -432,6 +433,10 @@ async function newPage(){
     await page.waitForFunction(() => document.querySelectorAll('#rBody tr[data-id]').length === 3);
     ok('the engineer sees three reports waiting', true);
     await page.click('#rBody tr[data-id]'); await page.waitForSelector('[data-act=verify]');
+    ok('4.5: the engineer gets one-tap Verify and approve, and Verify only', !!(await page.$('[data-act=verify_approve]')) && (await text(page, '[data-act=verify]')).includes('Verify only'));
+    await page.click('[data-act=verify_approve]'); await page.waitForSelector('#sPad');
+    ok('4.5: Verify and approve asks for one signature', (await text(page, '.modal:last-child h2')).includes('Verify and approve'));
+    await page.click('.modal:last-child .mhead [data-close]'); await page.waitForFunction(() => !document.querySelector('#sPad'));
     await page.click('[data-act=verify]'); await page.waitForSelector('#sOk');
     ok('verifying needs no signature (build 3.3)', !(await page.$('#sPad')) && !(await page.$eval('#sOk', (b) => b.disabled)));
     await page.fill('#sCom', 'Checked on site');
@@ -491,7 +496,10 @@ async function newPage(){
 
     // ------------------------------------------------------- manager approves
     await signIn(page, 'm300');
-    await page.click('nav:visible [data-v=reg]'); await page.selectOption('#rStat', 'verified');
+    await page.click('nav:visible [data-v=inbox]'); await page.waitForSelector('#ibList table, #ibList .empty');
+    ok('construction manager: the Reports tab opens on the reports that come up to them', (await text(page, '#view')).includes("each engineer's area report") && !(await page.$('#ibList .tag-crew')), await text(page, '#ibList'));
+    await shot(page, '17a-cm-reports');
+    await page.click('#view [data-go=reg]'); await page.selectOption('#rStat', 'verified');
     await page.waitForFunction(() => document.querySelectorAll('#rBody tr[data-id]').length === 1);
     await page.click('#rBody tr[data-id]'); await page.waitForSelector('[data-act=approve]');
     await page.click('[data-act=approve]'); await sign(page); await page.click('#sOk');
@@ -513,7 +521,12 @@ async function newPage(){
     await page.click('#ruNewM'); await page.waitForSelector('#ruPick input[data-own]');
     ok('his own crew report is in the manager\'s daily report, ticked and marked', (await page.$eval('#ruPick input[data-own]', (i) => i.checked)) && (await text(page, '#ruPick')).includes('My own crew reports'));
     await shot(page, '37-manager-own-reports');
-    await sign(page, '#ruPad'); await page.click('#ruSend'); await page.waitForTimeout(900);
+    await sign(page, '#ruPad'); await page.click('#ruSend'); await page.waitForSelector('.modal .signoffs');
+    ok('4.5: the manager report shows activities with a Contractor column, and the contractor table', !!(await page.$('.modal .acttbl')) && (await page.$$eval('.modal .acttbl th', (a) => a.map((x) => x.textContent))).some((x) => x.startsWith('Contractor')) && (await text(page, '.modal')).includes('Contractors'));
+    await page.click('.modal .acttbl th .help'); await page.waitForSelector('.ftip');
+    ok('4.5: tapping ? on a number column explains it', (await text(page, '.ftip')).length > 30, await text(page, '.ftip'));
+    await shot(page, '37b-manager-report-tip');
+    await page.click('.modal h2'); await page.waitForFunction(() => !document.querySelector('.ftip'));
     ok('the manager sends it with his own report in it', (await A("select count(*)::int n from public.rollups where level = 'manager' and cardinality(report_ids) >= 1"))[0].n >= 1);
     await page.evaluate(() => document.querySelectorAll('#modals .modal').forEach((m) => m.remove()));
     // rates with a start date, on their own screen
@@ -563,10 +576,15 @@ async function newPage(){
     ok('on a phone the comparison tables show too (target vs actual on every screen)', !!(await page.$('#dashBody table')));
     await shot(page, '19-executive-phone'); await fits(page, 'executive dashboard');
     await page.evaluate(() => { window.__toasts = []; new MutationObserver(() => { const t = document.querySelector('.toast'); if(t) window.__toasts.push(t.textContent); }).observe(document.body, { subtree: true, childList: true, characterData: true }); });
+    ok('4.5: every number card on the dashboard has a ? tip', (await page.$$('.kpis .kpi')).length === (await page.$$('.kpis .kpi .help')).length, (await page.$$('.kpis .kpi .help')).length + ' tips');
+    ok('4.5: dashboard activities say which contractors did them', (await text(page, '#dActs')).includes('👷'));
     await page.click('#dDl'); await page.waitForSelector('.dl-list [data-k=csv]');
     const dCsv = await Promise.all([page.waitForEvent('download', { timeout: 15000 }), page.click('.dl-list [data-k=csv]')]).then((x) => x[0]).catch(async () => { console.log('DEBUG toast: ' + JSON.stringify(await page.evaluate(() => window.__toasts))); return null; });
     ok('the dashboard downloads as CSV', dCsv && /\.csv$/.test(dCsv.suggestedFilename()), dCsv && dCsv.suggestedFilename());
-    await page.click('nav:visible [data-v=reg]'); await page.click('#rXlsx'); await page.waitForSelector('.dl-list [data-k=pdf]');
+    await page.click('nav:visible [data-v=inbox]'); await page.waitForSelector('#ibList table, #ibList .empty');
+    ok('executive: the Reports tab shows the manager, plant and QS reports with a whose-report filter', !!(await page.$('#ibWho')) && !(await page.$('#ibList .tag-crew')));
+    await shot(page, '19a-exec-reports');
+    await page.click('#view [data-go=reg]'); await page.click('#rXlsx'); await page.waitForSelector('.dl-list [data-k=pdf]');
     const [rPdf] = await Promise.all([page.waitForEvent('download', { timeout: 15000 }), page.click('.dl-list [data-k=pdf]')]);
     ok('the report register downloads as a PDF', /\.pdf$/.test(rPdf.suggestedFilename()), rPdf.suggestedFilename());
     await page.click('nav:visible [data-v=more]'); await page.selectOption('#mLang', 'ur');
@@ -721,7 +739,8 @@ async function newPage(){
     const hero = await page.evaluate(() => { const a = document.querySelector('.home-hello').getBoundingClientRect(), b = document.querySelector('#hNew').getBoundingClientRect(); return { side: b.left > a.right, top: Math.abs(a.top - b.top) < 2 }; });
     ok('computer Home: the greeting and the New report button sit side by side', hero.side && hero.top, JSON.stringify(hero));
     ok('computer Home: the latest reports fill the left column', (await page.$$('#hRecent .hrow')).length >= 3);
-    await page.click('nav:visible [data-v=reg]'); await page.selectOption('#rRange', 'week');
+    await page.click('nav:visible [data-v=inbox]'); await page.waitForSelector('#ibList table, #ibList .empty');
+    await page.click('#view [data-go=reg]'); await page.selectOption('#rRange', 'week');
     await page.waitForFunction(() => document.querySelectorAll('#rBody tr[data-id]').length === 4);
     ok('on a computer the register shows every column', await page.isVisible('th.wide'));
     await shot(page, '21-register-desktop');

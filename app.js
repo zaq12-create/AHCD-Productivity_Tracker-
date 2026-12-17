@@ -3,7 +3,7 @@
    Every read and write goes through a database function (see sql/001_setup.sql),
    so the rules live in one place and each screen needs one request. */
 'use strict';
-const APP_BUILD = '4.4';
+const APP_BUILD = '4.5';
 const CFG = window.WF_CONFIG || {};
 const sb = window.supabase.createClient(CFG.url, CFG.anonKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'wf-auth' }
@@ -33,9 +33,13 @@ function fmtDate(s){ if(!s) return ''; const d = new Date(String(s).slice(0, 10)
   return pad(d.getUTCDate()) + ' ' + ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][d.getUTCMonth()] + ' ' + d.getUTCFullYear(); }
 function fmtTime(s){ if(!s) return ''; const d = new Date(s);
   try{ return new Intl.DateTimeFormat('en-GB', { timeZone: CFG.timeZone || 'Asia/Dubai', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(d); }catch(e){ return d.toLocaleString(); } }
+// build 4.5: an activity with no agreed norm says so, instead of a dash
+const noNormHtml = () => '<span class="mute nonorm">' + esc(t('no_norm_set')) + '</span>';
+const effNote = (e, has) => e == null && has ? '<small>' + esc(t('no_norm_set')) + '</small>' : '';
+const expCell = (a) => a.target == null ? noNormHtml() : num(a.target, 1);
 function effClass(e){ if(e == null) return 'b-none'; return e >= 0.95 ? 'b-good' : e >= 0.8 ? 'b-warn' : 'b-bad'; }
-function effBadge(e, pending){
-  if(e == null) return '<span class="badge b-none">' + esc(pending ? t('norm_pending') : '–') + '</span>';
+function effBadge(e, pending, nonorm){
+  if(e == null) return '<span class="badge b-none' + (nonorm ? ' nonorm' : '') + '">' + esc(nonorm ? t('no_norm_set') : pending ? t('norm_pending') : '–') + '</span>';
   const word = e >= 0.95 ? t('on_target') : e >= 0.8 ? t('slightly_low') : t('low');
   return '<span class="badge ' + effClass(e) + '" title="' + esc(word) + '"><span class="num">' + pct(e) + '</span> · ' + esc(word) + '</span>';
 }
@@ -452,13 +456,14 @@ const ICONS = {
   plant: '<svg viewBox="0 0 24 24"><path d="M4 21V5h3v16M4 5l12-2v4M7 9h12M17 9v5"/><path d="M15 14h4v3h-4zM2 21h10"/></svg>',
   new: '<span class="plus"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span>',
   reg: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 9h18M3 14h18M9 4v16"/></svg>',
+  inbox: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 9h18M3 14h18M9 4v16"/></svg>',
   qs: '<svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="1.5"/><path d="M8 7h8M8 11h2M12 11h2M16 11h0M8 15h2M12 15h2M8 18h8"/></svg>',
   more: '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>'
 };
 function navItems(){
   const items = [['home', t('nav_home')]];
   if(can('submit')) items.push(['new', t('nav_new')]);
-  items.push(['reg', t('nav_register')]);
+  items.push([inboxMode() ? 'inbox' : 'reg', t('nav_register')]);
   if(can('loc_dashboard') || can('exec_dashboard')) items.push(['dash', t('nav_dashboard')]);
   if(canQs() && !can('submit')) items.push(['qs', t('nav_qs')]);
   if(plantNav()) items.push(['plant', t('nav_plant')]);
@@ -467,7 +472,7 @@ function navItems(){
 }
 function renderNav(){
   const items = navItems();
-  const cur = (k) => state.view === k || (k === 'more' && ['norms', 'admin', 'more', 'team', 'help', 'stops', 'rates'].includes(state.view)) || (k === 'reg' && state.view === 'rollups') || (k === 'dash' && state.view === 'exec');
+  const cur = (k) => state.view === k || (k === 'more' && ['norms', 'admin', 'more', 'team', 'help', 'stops', 'rates'].includes(state.view)) || (k === 'reg' && state.view === 'rollups') || (k === 'inbox' && ['inbox', 'reg', 'rollups'].includes(state.view)) || (k === 'dash' && state.view === 'exec');
   const html = items.map(([k, label]) => '<button type="button" data-v="' + k + '" title="' + esc(label) + '"' + (cur(k) ? ' aria-current="page"' : '') + '>' + ICONS[k] + '<span class="lbl">' + esc(label) + '</span></button>').join('');
   $('#navInner').innerHTML = html; $('#navTop').innerHTML = html;
 }
@@ -530,7 +535,7 @@ function render(){
   const view = $('#view');
   if(!s || !state.data){ view.innerHTML = '<div class="card empty">' + esc(t('no_site_long')) + '</div>' + moreHtml(); bindMore(view); return; }
   if(state.view === 'dash' && !can('loc_dashboard') && can('exec_dashboard')) state.view = 'exec';
-  ({ home: renderHome, dash: () => renderDashboard('loc'), exec: () => renderDashboard('exec'), new: () => renderEntry(), reg: renderRegister,
+  ({ home: renderHome, dash: () => renderDashboard('loc'), exec: () => renderDashboard('exec'), new: () => renderEntry(), reg: renderRegister, inbox: renderInbox,
      more: renderMore, norms: renderNorms, admin: renderAdmin, rollups: renderRollups, team: renderTeam, help: renderHelp, qs: renderQs, stops: renderStops, rates: renderRates, plant: renderPlant }[state.view] || renderHome)();
 }
 
@@ -720,7 +725,7 @@ function dashboardHtml(r, filt, mode){
     '<div class="kpi tap lv-' + (lostPct == null ? 'b-none' : lostPct > 0.1 ? 'b-bad' : lostPct > 0.05 ? 'b-warn' : 'b-good') + '"' + tapAttr({ scroll: 'dIdle' }, t('k_lost')) + '><span>⏸️ ' + esc(t('k_lost')) + '</span><b class="num">' + num(k.lost_hours, 1) + '</b><small>' + esc(t('lost_pct', { n: lostPct == null ? '–' : Math.round(lostPct * 100) + '%' })) + '</small></div>' +
     ((+k.equip_used || +k.equip_idle) ? '<div class="kpi tap"' + tapAttr({ scroll: 'dEquip' }, t('k_machine')) + '><span>🏗️ ' + esc(t('k_machine')) + '</span><b class="num">' + num(k.equip_used, 1) + '</b><small>' + esc(t('standing_h', { n: num(k.equip_idle, 1) })) + '</small></div>' : '') +
   '</div>';
-  h += '<p class="legend"><span class="sw c-b-good"></span>' + esc(t('lg_good')) + ' <span class="sw c-b-warn"></span>' + esc(t('lg_warn')) + ' <span class="sw c-b-bad"></span>' + esc(t('lg_bad')) + ' <span class="sw c-b-none"></span>' + esc(t('norm_pending')) + '</p>';
+  h += '<p class="legend"><span class="sw c-b-good"></span>' + esc(t('lg_good')) + ' <span class="sw c-b-warn"></span>' + esc(t('lg_warn')) + ' <span class="sw c-b-bad"></span>' + esc(t('lg_bad')) + ' <span class="sw c-b-none"></span>' + esc(t('no_norm_set')) + '</p>';
   if(!oneDay) h += '<div class="card"><h2>' + esc(t('eff_trend')) + ' <small>' + esc(k.weekly ? t('by_week') : t('by_day')) + '</small></h2>' + trendSvg(r.trend || []) + '</div>';
   if(r.missing && r.missing.length) h += '<div class="card" style="border-color:var(--amber)"><h2>' + esc(t('missing_reports')) + ' <small>' + esc(fmtDate(r.missing_day)) + '</small></h2><div class="chips">' + r.missing.map((m) => '<span class="badge b-warn" style="font-size:14px">' + esc(m.name) + '</span>').join('') + '</div></div>';
   h += stopsCardHtml(r.stops);
@@ -737,14 +742,17 @@ function dashboardHtml(r, filt, mode){
     '<div class="card"><h2>' + esc(t('labour_by_trade')) + '</h2>' + barsHtml(r.by_trade || [], 'workers', 'label', true, null, (x) => x.id ? reg({ extra: { trade_id: x.id }, extraLabel: x.label }) : null) + '</div></div>';
   h += '<div class="card" id="dActs"><h2>' + esc(t('prod_by_activity')) + ' <small>' + esc(t('worst_first')) + '</small></h2>' + ((r.by_activity || []).length ?
     '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('target')) + '</th><th class="n">' + esc(t('actual')) + '</th><th class="n">' + esc(t('eff_short')) + '</th></tr></thead><tbody>' +
-    r.by_activity.map((a) => '<tr class="tap"' + tapAttr(reg({ extra: { activity_id: a.id }, extraLabel: a.label }), a.label) + '><td>' + esc(a.label) + ' <span class="mute">(' + esc(a.unit) + ')</span></td><td class="n num">' + (a.target == null ? '–' : num(a.target, 1)) + '</td><td class="n num">' + num(a.quantity, 1) + '</td><td class="n">' + effBadge(a.eff, a.norm_pending) + '</td></tr>').join('') +
+    r.by_activity.map((a) => '<tr class="tap"' + tapAttr(reg({ extra: { activity_id: a.id }, extraLabel: a.label }), a.label) + '><td>' + esc(a.label) + ' <span class="mute">(' + esc(a.unit) + ')</span></td><td class="n num">' + expCell(a) + '</td><td class="n num">' + num(a.quantity, 1) + '</td><td class="n">' + effBadge(a.eff, false, a.target == null) + '</td></tr>' +
+      ((a.contractors || []).length ? '<tr class="subrow"><td colspan="4">👷 ' + a.contractors.map((c) => '<b>' + esc(c.name) + '</b> <span class="num">' + num(c.quantity, 1) + '</span> ' + esc(a.unit) + (c.eff != null ? ' · ' + pct(c.eff) : '')).join(' · ') + '</td></tr>' : '')).join('') +
     '</tbody></table></div><p class="hint">' + esc(t('target_explain')) + '</p>' : '<p class="mute">' + esc(t('no_data')) + '</p>') + '</div>';
   h += '<div class="card" id="dTargets"></div><div class="card" id="dPlant" hidden></div><div class="card" id="dSplit"></div><div class="card" id="dCost" hidden></div>';   // build 4.0: full width, so a short card never sits beside a tall one
   if((r.plans || []).length || can('set_norms') || isAdmin()) h += '<div class="card" id="dPlans"><h2>🎯 ' + esc(t('plan_progress')) + helpBtn('h_plans') + '</h2>' + plansHtml(r.plans || [], filt) +
     (can('set_norms') || isAdmin() ? '<button class="btn s noprint" id="dPlanEdit" style="margin-top:8px">✎ ' + esc(t('plan_targets')) + '</button>' : '') + '</div>';
   h += '<div class="grid2"><div class="card" id="dIdle"><h2>⏸️ ' + esc(t('lost_by_cause')) + helpBtn('h_lost') + '</h2>' +
       barsHtml((r.idle || []).map((x) => Object.assign({}, x, { label: pic('idle', x.key) + ' ' + x.label })), 'hours', 'label', true, (x) => num(x.hours, 1) + ' ' + t('h_short') + ' · ' + num(x.workers),
-        (x) => reg({ extra: { idle: true, idle_reason_id: x.id || null }, extraLabel: x.label })) + '</div>' +
+        (x) => reg({ extra: { idle: true, idle_reason_id: x.id || null }, extraLabel: x.label })) +
+      // build 4.5: which trade of which contractor stood idle, for each cause
+      ((r.idle || []).some((x) => (x.who || []).length) ? '<div class="idlewho">' + r.idle.map((x) => '<p><b>' + esc(x.label) + ':</b> ' + (x.who || []).map((y) => esc(y.contractor) + (y.trade ? ' · ' + esc(y.trade) : '') + ' <span class="num">' + num(y.hours, 1) + '</span> ' + esc(t('manhrs'))).join('; ') + '</p>').join('') + '</div>' : '') + '</div>' +
     '<div class="card" id="dEquip"><h2>🏗️ ' + esc(t('machine_hours')) + '</h2><p class="hint" style="margin-top:-4px">' + esc(t('machine_hours_note')) + '</p>' +
       ((r.equipment || []).length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('equipment')) + '</th><th class="n">' + esc(t('hours_working')) + '</th><th class="n">' + esc(t('hours_standing')) + '</th><th>' + esc(t('use_pct')) + '</th></tr></thead><tbody>' +
         r.equipment.map((q) => { const u = (+q.used + +q.idle) ? q.used / (+q.used + +q.idle) : null;
@@ -906,7 +914,7 @@ async function openDailySummary(day){
     $('#dsBody', box).classList.add('onepage');
     $('#dsBody', box).innerHTML = printHead(t('daily_summary') + ' · ' + fmtDate(d), esc(t(r.scope === 'site' ? 'all_locations' : 'my_locations'))) +
       '<h2 class="noprint" style="font-size:17px;margin:0 0 8px">' + esc(fmtDate(d)) + '</h2>' +
-      '<div class="kpis"><div class="kpi hero"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b></div>' +
+      '<div class="kpis"><div class="kpi hero"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b>' + effNote(k.eff, +k.reports) + '</div>' +
       '<div class="kpi"><span>' + esc(t('k_labour')) + '</span><b class="num">' + num(k.workers) + '</b></div>' +
       '<div class="kpi"><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(k.manhours, 1) + '</b></div>' +
       '<div class="kpi"><span>' + esc(t('reports')) + '</span><b class="num">' + num(k.reports) + '</b><small>' + esc(t('approved_n', { n: num(k.approved) })) + (k.late ? ' · ' + esc(t('late_n', { n: num(k.late) })) : '') + '</small></div>' +
@@ -915,11 +923,11 @@ async function openDailySummary(day){
       missingPeopleHtml(r.missing_people) + returnedHtml(r.returned) +
       (r.stops || []).map((x) => '<div class="banner stopban">⛔ ' + esc(stopLine(x)) + '</div>').join('') +
       '<h3 style="margin:12px 0 6px">' + esc(t('by_location')) + '</h3><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('location')) + '</th><th class="wide">' + esc(t('reports')) + '</th><th>' + esc(t('workers')) + '</th><th class="wide">' + esc(t('k_manhours')) + '</th><th class="wide">' + esc(t('k_idle')) + '</th><th>' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
-        r.by_location.map((l) => '<tr><td>' + esc(l.name) + '</td><td class="num wide">' + num(l.reports) + '</td><td class="num">' + num(l.workers) + '</td><td class="num wide">' + num(l.manhours, 1) + '</td><td class="num wide">' + num(l.idle) + '</td><td>' + pct(l.eff) + '</td></tr>').join('') + '</tbody></table></div>' +
+        r.by_location.map((l) => '<tr><td>' + esc(l.name) + '</td><td class="num wide">' + num(l.reports) + '</td><td class="num">' + num(l.workers) + '</td><td class="num wide">' + num(l.manhours, 1) + '</td><td class="num wide">' + num(l.idle) + '</td><td>' + (l.eff == null && +l.reports ? noNormHtml() : pct(l.eff)) + '</td></tr>').join('') + '</tbody></table></div>' +
       (r.by_trade.length ? '<h3 style="margin:12px 0 6px">' + esc(t('labour_by_trade')) + '</h3><p>' + r.by_trade.map((x) => esc(x.label) + ' <b class="num">' + num(x.workers) + '</b>').join(' · ') + ' · ' + esc(t('total')) + ' <b class="num">' + num(k.workers) + '</b> ' + esc(t('workers').toLowerCase()) + '</p>' : '') +
       contractorTableHtml(r.by_contractor) +
-      '<h3 style="margin:12px 0 6px">' + esc(t('reports')) + '</h3>' + (r.reports.length ? '<div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('report_no')) + '</th><th>' + esc(t('location')) + '</th><th class="wide">' + esc(t('floor_zone')) + '</th><th class="wide">' + esc(t('shift')) + '</th><th class="wide">' + esc(t('by')) + '</th><th>' + esc(t('workers')) + '</th><th>' + esc(t('k_eff')) + '</th><th class="wide">' + esc(t('k_idle')) + '</th><th>' + esc(t('status')) + '</th></tr></thead><tbody>' +
-        r.reports.map((x) => '<tr class="tap"' + tapAttr({ report: x.id }, x.code) + '><td class="num">' + esc(x.code || '') + '</td><td>' + esc(x.location) + '</td><td class="wide">' + esc(x.floor) + '</td><td class="wide">' + esc(t(x.shift)) + '</td><td class="wide">' + esc(x.author) + '</td><td class="num">' + num(x.workers) + '</td><td>' + pct(x.eff) + '</td><td class="wide">' + (x.idle ? num(x.idle) + (x.idle_reason ? ' – ' + esc(x.idle_reason) : '') : '') + '</td><td>' + (ST_ICON[x.status] || '') + ' ' + esc(t('st_' + x.status)) + (x.late ? ' · ' + esc(t('late')) : '') + '</td></tr>').join('') + '</tbody></table></div>'
+      '<h3 style="margin:12px 0 6px">' + esc(t('reports')) + '</h3>' + (r.reports.length ? '<div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('report_no')) + '</th><th>' + esc(t('location')) + '</th><th class="wide">' + esc(t('floor_zone')) + '</th><th class="wide">' + esc(t('shift')) + '</th><th class="wide">' + esc(t('by')) + '</th><th>' + esc(t('agency')) + '</th><th>' + esc(t('workers')) + '</th><th>' + esc(t('k_eff')) + '</th><th class="wide">' + esc(t('k_idle')) + '</th><th>' + esc(t('status')) + '</th></tr></thead><tbody>' +
+        r.reports.map((x) => '<tr class="tap"' + tapAttr({ report: x.id }, x.code) + '><td class="num">' + esc(x.code || '') + '</td><td>' + esc(x.location) + '</td><td class="wide">' + esc(x.floor) + '</td><td class="wide">' + esc(t(x.shift)) + '</td><td class="wide">' + esc(x.author) + '</td><td>' + esc(x.contractor || '—') + '</td><td class="num">' + num(x.workers) + '</td><td>' + (x.eff == null && x.pending ? noNormHtml() : pct(x.eff)) + '</td><td class="wide">' + (x.idle ? num(x.idle) + (x.idle_reason ? ' – ' + esc(x.idle_reason) : '') : '') + '</td><td>' + (ST_ICON[x.status] || '') + ' ' + esc(t('st_' + x.status)) + (x.late ? ' · ' + esc(t('late')) : '') + '</td></tr>').join('') + '</tbody></table></div>'
         : '<p class="mute">' + esc(t('no_data')) + '</p>') +
       madeLineHtml(r.made);
   };
@@ -957,6 +965,8 @@ function handleTap(el){
   let o; try{ o = JSON.parse(el.dataset.tap); }catch(e){ return; }
   if(o.report) return openReport(o.report);
   if(o.rollup) return openRollup(o.rollup);
+  if(o.plant) return openPlantReport(o.plant);
+  if(o.qs){ qsState.tab = { quantities: 'qty', manhours: 'mh', delays: 'delays' }[o.qs] || 'qty'; if(o.month) qsState.month = o.month; return go('qs'); }
   if(o.reg) return goRegister(o.reg);
   if(o.dash){ const m = state.view === 'exec' ? 'exec' : 'dash'; const f = dashState[m === 'exec' ? 'exec' : 'loc']; if(f){ Object.assign(f, o.dash); renderDashboard(m === 'exec' ? 'exec' : 'loc'); window.scrollTo(0, 0); } return; }
   if(o.go) return go(o.go);
@@ -1853,8 +1863,8 @@ async function renderRegister(append){
   if(!append){
     f.offset = 0;
     $('#view').innerHTML =
-      '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px"><h1 style="font-size:20px">' + esc(t('register')) + '</h1>' +
-        '<div class="row" style="gap:8px">' + (canRollups() ? '<button class="btn s" data-go="rollups">🧩 ' + esc(t('combined_reports')) + '</button>' : '') +
+      '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px"><h1 style="font-size:20px">' + esc(inboxMode() ? t('crew_reports') : t('register')) + '</h1>' +
+        '<div class="row" style="gap:8px">' + (inboxMode() ? '<button class="btn s" data-go="inbox">← ' + esc(t('reports_for_me')) + '</button>' : '') + (canRollups() && !inboxMode() ? '<button class="btn s" data-go="rollups">🧩 ' + esc(t('combined_reports')) + '</button>' : '') +
         (can('loc_dashboard') || can('exec_dashboard') ? '<button class="btn s" id="rDaily">📋 ' + esc(t('summary')) + '</button>' : '') +
         (can('export') ? '<button class="btn s" id="rXlsx">⬇ ' + esc(t('download')) + '</button>' : '') + '</div></div>' +
       '<div class="filters">' +
@@ -1868,6 +1878,9 @@ async function renderRegister(append){
             visible.map((l) => '<option value="' + l.id + '"' + (f.location === l.id ? ' selected' : '') + '>' + esc(l.name) + '</option>').join('') + '</select></div>' +
           '<div class="grow"><label class="f" for="rStat">' + esc(t('status')) + '</label><select id="rStat"><option value="">' + esc(t('all')) + '</option>' +
             ['submitted', 'verified', 'approved', 'returned'].map((s) => '<option value="' + s + '"' + (f.status === s ? ' selected' : '') + '>' + esc(t('st_' + s)) + '</option>').join('') + '</select></div>' +
+          // build 4.5: whose report: foreman, charge hand, engineer or construction manager
+          '<div class="grow"><label class="f" for="rWho">' + esc(t('whose_report')) + '</label><select id="rWho"><option value="">' + esc(t('all')) + '</option>' +
+            ['chargehand', 'super_foreman', 'engineer', 'manager'].map((k) => '<option value="' + k + '"' + (f.who === k ? ' selected' : '') + '>' + esc(roleName(k)) + '</option>').join('') + '</select></div>' +
           '<div class="grow"><label class="f" for="rSearch">' + esc(t('search')) + '</label><input id="rSearch" type="search" value="' + esc(f.q) + '" placeholder="' + esc(t('search_eg')) + '"></div>' +
         '</div></div>' +
       (f.extra ? '<div class="banner" style="margin-top:8px">' + esc(t('filtered_by')) + ': <b>' + esc(f.extraLabel || '') + '</b> <button class="btn s" id="rClearX">✕ ' + esc(t('clear')) + '</button></div>' : '') +
@@ -1881,6 +1894,7 @@ async function renderRegister(append){
     const cx = $('#rClearX'); if(cx) cx.addEventListener('click', () => { f.extra = null; f.extraLabel = ''; renderRegister(); });
     $('#rLoc').addEventListener('change', (e) => { f.location = e.target.value; renderRegister(); });
     $('#rStat').addEventListener('change', (e) => { f.status = e.target.value; renderRegister(); });
+    $('#rWho').addEventListener('change', (e) => { f.who = e.target.value; renderRegister(); });
     let tm; $('#rSearch').addEventListener('input', (e) => { clearTimeout(tm); tm = setTimeout(() => { f.q = e.target.value.trim(); renderRegister(); }, 400); });
     $('#rMore').addEventListener('click', () => { f.offset += 50; renderRegister(true); });
     $('#rBody').addEventListener('click', (e) => { if(e.target.closest('.sel')) return; const tr = e.target.closest('tr[data-id]'); if(tr) openReport(tr.dataset.id); });
@@ -1906,8 +1920,8 @@ async function renderRegister(append){
   try{ res = await rpc('list_reports', { p_site: state.siteId, f: fl, p_offset: f.offset, p_limit: 50 }); }
   catch(e){ $('#rBody').innerHTML = '<tr><td colspan="13" class="empty">' + esc(errText(e)) + '</td></tr>'; return; }
   if(state.view !== 'reg') return;
-  const rows = res.rows.map((r) => '<tr tabindex="0" data-id="' + r.id + '">' + (isAdmin() ? '<td class="sel desk-only"><input type="checkbox" aria-label="' + esc(t('select')) + ' ' + esc(r.report_code || '') + '"></td>' : '') + '<td class="num"><b>' + esc(r.report_code || '–') + '</b></td><td class="num">' + esc(fmtDate(r.report_date)) + '</td><td>' + esc(r.location) + '</td><td>' + esc(r.floor) + (r.files ? ' <span class="mute" title="' + esc(t('photos_files')) + '">📎' + r.files + '</span>' : '') + '</td><td class="n num">' + num(r.workers) + '</td><td>' + effBadge(r.eff, r.norm_pending) + '</td><td>' + statusBadge(r.status, true) + (r.late ? ' <span class="badge b-warn">' + esc(t('late')) + '</span>' : '') + (r.return_note ? '<br><small class="sent-back-sig">↩️ ' + esc(r.return_note) + '</small>' : '') + '</td>' +
-    '<td class="wide">' + esc(t(r.shift)) + '</td><td class="n num wide">' + num(r.manhours, 1) + '</td><td class="n num wide">' + (r.lost ? num(r.lost, 1) : '') + '</td><td class="wide">' + esc(r.agency || '') + '</td><td class="wide">' + esc(r.author_name) + '</td></tr>').join('');
+  const rows = res.rows.map((r) => '<tr tabindex="0" data-id="' + r.id + '">' + (isAdmin() ? '<td class="sel desk-only"><input type="checkbox" aria-label="' + esc(t('select')) + ' ' + esc(r.report_code || '') + '"></td>' : '') + '<td class="num"><b>' + esc(r.report_code || '–') + '</b></td><td class="num">' + esc(fmtDate(r.report_date)) + '</td><td>' + esc(r.location) + '<span class="phone-only" style="font-size:12px">' + (r.agency ? '👷 ' + esc(r.agency) + '<br>' : '') + whoTag('crew', r.author_role) + '</span></td><td>' + esc(r.floor) + (r.files ? ' <span class="mute" title="' + esc(t('photos_files')) + '">📎' + r.files + '</span>' : '') + '</td><td class="n num">' + num(r.workers) + '</td><td>' + effBadge(r.eff, r.norm_pending) + '</td><td>' + statusBadge(r.status, true) + (r.late ? ' <span class="badge b-warn">' + esc(t('late')) + '</span>' : '') + (r.return_note ? '<br><small class="sent-back-sig">↩️ ' + esc(r.return_note) + '</small>' : '') + '</td>' +
+    '<td class="wide">' + esc(t(r.shift)) + '</td><td class="n num wide">' + num(r.manhours, 1) + '</td><td class="n num wide">' + (r.lost ? num(r.lost, 1) : '') + '</td><td class="wide">' + esc(r.agency || '') + '</td><td class="wide">' + esc(r.author_name) + '<br>' + whoTag('crew', r.author_role) + '</td></tr>').join('');
   if(append) $('#rBody').insertAdjacentHTML('beforeend', rows);
   else $('#rBody').innerHTML = rows || '<tr><td colspan="13" class="empty">' + esc(t('no_reports')) + '</td></tr>';
   $('#rCount').textContent = t('showing_n_of', { n: Math.min(f.offset + 50, res.total), total: res.total });
@@ -1918,7 +1932,7 @@ function regQuery(f){
   let from = { today, yesterday: addDays(today, -1), week: rangeDates({ range: 'week' })[0], month: today.slice(0, 8) + '01', last30: addDays(today, -29), ptd: null }[f.range];
   let to = f.range === 'yesterday' ? addDays(today, -1) : null;
   if(f.range === 'custom'){ from = f.from || null; to = f.to || null; }
-  const q = Object.assign({ from, to, locations: f.location ? [f.location] : [], status: f.status, q: f.q }, f.extra || {});
+  const q = Object.assign({ from, to, locations: f.location ? [f.location] : [], status: f.status, q: f.q, author_role: f.who || '' }, f.extra || {});
   if(f.quick === 'mine') q.mine = true;
   if(f.quick === 'returned') q.status = 'returned';
   if(f.quick === 'todo') q.todo = true;
@@ -1955,7 +1969,7 @@ async function openReport(id){
   try{ d = await rpc('get_report', { p_report: id }); }catch(e){ m.box.innerHTML = '<div class="mhead"><h2></h2><button class="close" data-close>×</button></div><p class="err">' + esc(errText(e)) + '</p>'; return; }
   const r = d.report, can_ = d.can || {};
   const hrs = (+r.normal_hours) + (+r.ot_hours);
-  const STEP = { submit: t('ev_submit'), edit: t('ev_edit'), resubmit: t('ev_resubmit'), verify: t('ev_verify'), approve: t('ev_approve'), return: t('ev_return'), reopen: t('ev_reopen') };
+  const STEP = { submit: t('ev_submit'), edit: t('ev_edit'), resubmit: t('ev_resubmit'), verify: t('ev_verify'), approve: t('ev_approve'), verify_approve: t('ev_verify_approve'), return: t('ev_return'), reopen: t('ev_reopen') };
   m.box.innerHTML =
     printHead(t('daily_report') + (r.report_code ? ' ' + r.report_code : ''), esc(r.location + (r.floor ? ' · ' + r.floor : '') + ' · ' + fmtDate(r.report_date) + ' · ' + t(r.shift)), t('location')) +
     '<div class="mhead"><h2>' + (r.report_code ? '<span class="num" style="color:var(--red)">' + esc(r.report_code) + '</span> ' : '') + esc(r.location) + (r.floor ? ' · ' + esc(r.floor) : '') + '</h2><button class="close noprint" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
@@ -1969,7 +1983,7 @@ async function openReport(id){
       '<br><span class="mute">' + esc(t('same_work_help')) + '</span></div>' : '') +
     (r.weather ? wxHtml(r.weather, true) : '') +
     '<div class="kpis">' +
-      '<div class="kpi hero"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(d.eff) + '</b></div>' +
+      '<div class="kpi hero"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(d.eff) + '</b>' + effNote(d.eff, (d.work || []).length) + '</div>' +
       '<div class="kpi"><span>' + esc(t('workers')) + '</span><b class="num">' + num(r.workers) + '</b></div>' +
       '<div class="kpi"><span>' + esc(t('hours')) + '</span><b class="num">' + num(r.normal_hours, 1) + (+r.ot_hours ? ' + ' + num(r.ot_hours, 1) : '') + '</b><small>' + esc(t('normal_plus_ot')) + '</small>' +
         (d.late || []).map((x) => '<small>' + esc(num(x.workers) + ' ' + L(x.labels, x.key) + ' ' + (+x.hours < 0 ? '−' : '+') + num(Math.abs(x.hours), 1) + ' h') + '</small>').join('') + '</div>' +
@@ -1991,7 +2005,9 @@ async function openReport(id){
       '</tbody></table></div></div>' +
     '<div class="card" id="dCom"></div>' +
     '<div class="row noprint" style="margin-bottom:8px">' +
-      (can_.verify ? '<button class="btn p grow" data-act="verify">✓ ' + esc(t('verify')) + '</button>' : '') +
+      // build 4.5: someone who may verify and approve does both in one signed step; "Verify only" passes it up
+      (can_.verify_approve ? '<button class="btn p grow" data-act="verify_approve">✓ ' + esc(t('verify_approve')) + '</button>' : '') +
+      (can_.verify ? '<button class="btn ' + (can_.verify_approve ? '' : 'p ') + 'grow" data-act="verify">' + (can_.verify_approve ? '' : '✓ ') + esc(t(can_.verify_approve ? 'verify_only' : 'verify')) + '</button>' : '') +
       (can_.approve ? '<button class="btn p grow" data-act="approve">✓ ' + esc(t('approve')) + '</button>' : '') +
       (can_.return ? '<button class="btn d grow" data-act="return">↩ ' + esc(t('return')) + '</button>' : '') +
       (can_.reopen ? '<button class="btn d grow" data-act="reopen">' + esc(t('reopen')) + '</button>' : '') +
@@ -2045,8 +2061,8 @@ async function openReport(id){
 
 /* ------------------------------------------------------ signed sign-off */
 function signOff(r, action, done){
-  const needsComment = action === 'return' || action === 'reopen', needsSig = action === 'approve' || action === 'reopen';
-  const title = { verify: t('verify'), approve: t('approve'), return: t('return'), reopen: t('reopen') }[action];
+  const needsComment = action === 'return' || action === 'reopen', needsSig = action === 'approve' || action === 'reopen' || action === 'verify_approve';
+  const title = { verify: t('verify'), approve: t('approve'), verify_approve: t('verify_approve'), return: t('return'), reopen: t('reopen') }[action];
   openModal('<div class="mhead"><h2>' + esc(title) + ': ' + esc(r.location) + ' ' + esc(r.floor) + '</h2><button class="close" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
     '<div class="stamp">' + esc(state.me.full_name) + '<small>' + esc(roleName(state.me.role)) + ' · ' + esc(site().name) + '</small><small class="num" id="sNow"></small></div>' +
     '<p class="hint">' + esc(t('time_stamped')) + '</p>' +
@@ -2400,6 +2416,7 @@ function adminSettings(el){
       '<p class="hint">' + esc(t('deadlines_help')) + '</p>') +
     group('🏗️ ' + t('sg_plant'), t('sg_plant_sub'),
       '<label class="chk"><input type="checkbox" id="ssPlant"' + (S.plant_team ? ' checked' : '') + '> ' + esc(t('rule_plant_team')) + helpBtn('h_s_plant_team') + '</label>' +
+      '<label class="chk"><input type="checkbox" id="ssLevel"' + (S.reports_by_level !== false ? ' checked' : '') + '> ' + esc(t('rule_reports_by_level')) + '</label><p class="hint" style="margin:0 0 6px">' + esc(t('rule_reports_by_level_help')) + '</p>' +
       '<div style="max-width:320px;margin-top:8px"><label class="f" for="ssPlantDue">' + esc(t('plant_due')) + helpBtn('h_s_plant_due') + '</label><input id="ssPlantDue" data-s="plant_due_time" type="time" value="' + esc(S.plant_due_time || '') + '"></div>') +
     group(t('sg_rules'), t('sg_rules_sub'),
       '<label class="chk"><input type="checkbox" id="ssPhotos"' + (S.photos_required ? ' checked' : '') + '> ' + esc(t('rule_photos')) + helpBtn('h_s_photos') + '</label>' +
@@ -2425,6 +2442,7 @@ function adminSettings(el){
   $('#ssSave', el).addEventListener('click', async () => {
     const err = $('#ssErr', el); err.textContent = '';
     const p = { logo, photos_required: $('#ssPhotos', el).checked, idle_remark_pct: $('#ssIdle', el).value.trim(), default_language: $('#ssLang', el).value, midday_break: $('#ssBreak', el).checked, plant_team: $('#ssPlant', el).checked };
+    if($('#ssLevel', el)) p.reports_by_level = $('#ssLevel', el).checked;
     $$('[data-s]', el).forEach((i) => { p[i.dataset.s] = i.value.trim(); });
     p.days_off = $$('#ssDaysOff [aria-pressed="true"]', el).map((b) => +b.dataset.off);
     const ot = parseFloat($('#ssOt', el).value);

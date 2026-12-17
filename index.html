@@ -92,6 +92,9 @@ details.late-box{margin:0 0 8px;border:1px dashed var(--line);border-radius:10px
 .late-line+.late-line{border-top:1px dashed var(--line);margin-top:8px;padding-top:6px}
 .sent-back{border-color:var(--rose);background:rgba(162,59,59,.08)}.sent-back p{margin:4px 0 0;white-space:pre-wrap}.sent-back-sig{color:var(--rose);font-weight:600}
 .wtrades{margin-top:6px}.wtrades .wt{display:flex;flex-direction:column;gap:2px;flex:1 1 96px;font-size:13px}.wtrades .wt input{min-height:40px}input.ro{background:var(--bg,#f4f4f4);color:inherit}
+.who-tag{display:inline-block;font-size:12px;font-weight:700;padding:2px 8px;border-radius:10px;border:1.5px solid;white-space:nowrap;margin-top:2px}
+.tag-crew{color:#35546e;border-color:#35546e;background:#e8f0f7}.tag-area{color:#0f6b5c;border-color:#0f6b5c;background:#dcf3ee}.tag-mgr{color:#5b3d99;border-color:#5b3d99;background:#ece6fa}
+.tag-plant{color:#9a4b0b;border-color:#9a4b0b;background:#fbe9da}.tag-qs{color:#2f6b1f;border-color:#2f6b1f;background:#e2f3db}
 details.late-box>summary{cursor:pointer;min-height:40px;display:flex;align-items:center;font-weight:600;color:var(--red)}
 .madeline{margin-top:16px;padding-top:8px;border-top:1px solid var(--line);font-size:13px}
 .signrow{display:flex;gap:16px;margin-top:22px}
@@ -265,7 +268,7 @@ td.n,th.n{text-align:end;white-space:nowrap}
 details.more>summary{cursor:pointer;font-weight:600;color:var(--red);min-height:40px;display:flex;align-items:center}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 @media print{
-  header.top,nav.tabs-phone,.sumbar,.filters,.noprint,.toast{display:none!important}
+  header.top,nav.tabs-phone,.sumbar,.filters,.noprint,.toast,.help,.ftip{display:none!important}
   body,#app{background:#fff;padding:0}
   .modal{position:static;background:none;display:block}
   .modal>.box{max-height:none;overflow:visible;box-shadow:none;max-width:none;padding:0}
@@ -301,6 +304,15 @@ details.more>summary{cursor:pointer;font-weight:600;color:var(--red);min-height:
 .stepno{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:50%;background:var(--ink);color:#fff;font-size:14px;margin-inline-end:4px}
 .help{display:inline-grid;place-items:center;width:26px;height:26px;border-radius:50%;border:1.5px solid var(--amber);background:#fff8ec;color:#8a5a12;font-weight:800;font-size:14px;margin-inline-start:6px;padding:0;line-height:1}
 .help[aria-expanded=true]{background:var(--amber);color:#fff}
+/* build 4.5: small "?" on numbers, and the floating tip it opens */
+.help.sm{position:relative;width:20px;height:20px;font-size:12px;margin-inline-start:4px;vertical-align:middle;font-weight:800}
+.ftip{position:fixed;z-index:9999;margin:0;box-shadow:0 8px 24px rgba(0,0,0,.18);text-transform:none;letter-spacing:0;text-align:start;white-space:normal}
+th .help.sm::after,.kpi .help.sm::after{content:"";position:absolute;inset:-10px}
+.nonorm{font-size:12.5px;white-space:nowrap}
+tr.subrow td{font-size:13px;color:var(--muted);padding-top:0;border-top:0}
+tr.subrow b{color:var(--ink);font-weight:600}
+.acttbl tr.grp td{border-top:2px solid var(--line)}
+.idlewho{margin-top:8px;font-size:13.5px}.idlewho p{margin:3px 0}
 .tip{display:flex;gap:8px;align-items:flex-start;background:#fff8e6;border:1px solid #e9c46a;border-radius:10px;padding:9px 11px;margin:6px 0 10px;font-size:14.5px;font-weight:500;color:var(--ink)}
 .card.c-where{border-top:4px solid #5b7fa6} .card.c-labour{border-top:4px solid var(--red)} .card.c-work{border-top:4px solid var(--green)}
 .card.c-idle{border-top:4px solid var(--amber)} .card.c-equip{border-top:4px solid #6c5b9e} .card.c-notes{border-top:4px solid var(--muted)}
