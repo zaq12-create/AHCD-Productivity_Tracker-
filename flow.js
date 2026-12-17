@@ -414,7 +414,7 @@ async function loadDashExtras(r, filt, mode){
       (c.plant && +c.plant.crew_on_reports > 0 ? '<p class="hint">👷 ' + esc(t('pl_crew_on_reports', { n: num(c.plant.crew_on_reports) })) + '</p>' : '') +
       (c.plant_site_only ? '<p class="hint">ℹ️ ' + esc(t('pl_site_only')) + '</p>' : '') +
       (+c.sub_cost > 0 ? '<p class="hint">🤝 ' + esc(t('cost_sub_note', { n: num(c.sub_cost) })) + '</p>' : '') +
-      (c.ot_factor != null ? '<p class="hint">' + esc(t('cost_ot_note', { n: num(c.ot_factor, 2) })) + '</p>' : '') +
+      (c.ot_factor != null ? '<p class="hint">' + esc(t('cost_ot_note', { n: num(c.ot_factor, 2) })) + (c.offday_factor != null ? ' ' + esc(t('cost_offday_note', { n: num(c.offday_factor, 2) })) : '') + '</p>' : '') +
       ((c.by_contractor || []).length ? '<h3 style="margin:10px 0 6px;font-size:15px">' + esc(t('agencies')) + '</h3><p>' + c.by_contractor.map((x) => esc(x.name) + (x.kind ? ' <span class="mute">(' + esc(t('kind_' + x.kind)) + ')</span>' : '') + ' <b class="num">' + num(x.cost) + '</b>').join(' · ') + '</p>' + kindTotalsHtml(c.by_contractor, 'cost', 0) : '');
   }
 }
@@ -775,6 +775,7 @@ function qsMhHtml(d){
       '<tr><td><b>' + esc(t('total')) + '</b></td>' + cells({ worker_days: sum('worker_days'), normal: sum('normal'), ot: sum('ot'), total: sum('total'), approved: sum('approved'), cost: cost ? sum('cost') : null }) + '</tr></tbody></table></div></div>' +
     d.contractors.map((c) => '<div class="card"><h2>👷 ' + esc(c.contractor) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('trade')) + '</th>' + head + '</tr></thead><tbody>' +
       (c.trades || []).map((x) => '<tr><td>' + esc(x.trade) + '</td>' + cells(x) + '</tr>').join('') + '</tbody></table></div></div>').join('') +
+    (sum('offday') > 0 ? '<p class="hint" id="qsOffday">📅 ' + esc(t('qs_offday_note', { n: num(sum('offday'), 1), f: num(d.offday_factor ?? 1.5, 2) })) + '</p>' : '') +
     '<p class="hint">' + esc(t('qs_mh_hint')) + '</p>';
 }
 // Delay record: lost time from the reports, by cause and contractor, with machines standing.
@@ -833,7 +834,7 @@ function qsSections(tab, d){
     { title: t('qs_by_boq'), rows: d.totals.map((x) => ({ [t('boq_code')]: x.boq || '', [t('activity')]: x.activity, [t('unit')]: x.unit, [t('qs_qty_all')]: x.quantity, [t('qs_qty_ok')]: x.approved })) },
     { title: t('qs_by_place'), rows: d.rows.map((x) => ({ [t('boq_code')]: x.boq || '', [t('boq_desc')]: x.boq_text || '', [t('activity')]: x.activity, [t('unit')]: x.unit, [t('location')]: x.location, [t('agency')]: x.contractor, [t('qs_qty_all')]: x.quantity, [t('qs_qty_ok')]: x.approved })) }, sig];
   const rows = [];
-  d.contractors.forEach((c) => (c.trades || []).forEach((x) => rows.push(Object.assign({ [t('agency')]: c.contractor, [t('trade')]: x.trade, [t('worker_days')]: x.worker_days, [t('normal_mh')]: x.normal, [t('ot_mh')]: x.ot, [t('k_manhours')]: x.total, [t('qs_qty_ok')]: x.approved }, d.costs ? { [t('cost_aed')]: x.cost ?? '' } : {}))));
+  d.contractors.forEach((c) => (c.trades || []).forEach((x) => rows.push(Object.assign({ [t('agency')]: c.contractor, [t('trade')]: x.trade, [t('worker_days')]: x.worker_days, [t('normal_mh')]: x.normal, [t('ot_mh')]: x.ot, [t('offday_mh')]: x.offday || 0, [t('k_manhours')]: x.total, [t('qs_qty_ok')]: x.approved }, d.costs ? { [t('cost_aed')]: x.cost ?? '' } : {}))));
   return [{ title: t('qs_manhours'), rows }, sig];
 }
 function qsSignForm(kind, from, to, d, done){

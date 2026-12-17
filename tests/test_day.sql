@@ -178,3 +178,21 @@ do $$ begin
   -- helpers 8 AED: 4 x (8 + 1 x 1.25) + 2 x (7 + 0) = 4 x 9.25 + 2 x 7 = 51 paid-hours: 408 AED (the 2 lost their 1 h overtime, then 1 h normal)
   perform t.ok('day: shorter: cost 4 x 9.25 x 8 + 2 x 7 x 8 = 408', (select round(cost, 2) from private.report_costs(array[t.id('d_r5')])) = 408);
 end $$;
+
+-- 4.1: off days and public holidays: every hour at the off-day factor (1.5), no overtime factor on top
+do $$ declare v_dow smallint := extract(isodow from (select report_date from public.reports where id = t.id('d_r5')))::smallint; a jsonb; begin
+  perform t.ok('day: off-day: R5 on a working day is not an off day', not private.offday(t.id('d_r5')));
+  update public.sites set days_off = array[v_dow] where id = t.id('td');
+  perform t.ok('day: off-day: R5 on the site day off: 50 man-hours x 1.5 x 8 = 600', (select round(cost, 2) from private.report_costs(array[t.id('d_r5')])) = 600);
+  update public.sites set days_off = '{}' where id = t.id('td');
+  insert into public.site_stops (site_id, from_date, to_date, location_ids, reason) values
+    (t.id('td'), (select report_date from public.reports where id = t.id('d_r5')), (select report_date from public.reports where id = t.id('d_r5')), array[t.id('td_ta')], 'holiday');
+  perform t.ok('day: off-day: R5 on a public holiday for Tower A: 600', (select round(cost, 2) from private.report_costs(array[t.id('d_r5')])) = 600);
+  update public.sites set offday_factor = 2 where id = t.id('td');
+  perform t.ok('day: off-day: the site''s own factor (2): 50 x 2 x 8 = 800', (select round(cost, 2) from private.report_costs(array[t.id('d_r5')])) = 800);
+  update public.sites set offday_factor = 1.5 where id = t.id('td');
+  delete from public.site_stops where site_id = t.id('td') and reason = 'holiday';
+  update public.sites set days_off = '{5}' where id = t.id('td');
+  perform t.ok('day: off-day: back on a working day: 408 again', (select round(cost, 2) from private.report_costs(array[t.id('d_r5')])) = 408);
+end $$;
+select t.fails('day: off-day factor must be 1 to 3', $q$ update public.sites set offday_factor = 4 where id = t.id('td') $q$, 'sites_b41_ok');

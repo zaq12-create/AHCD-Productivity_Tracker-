@@ -649,8 +649,8 @@ async function newPage(){
     await shot(page, '43-plant-report');
     await closeModal(page);
     // build 3.9: the plant manager's summary over any dates
-    await page.click('#plTabs [data-t=summary]'); await page.waitForSelector('#psBody .kpis');
-    ok('the plant summary shows machine hours and plant cost', (await text(page, '#psBody')).includes('TC-01') && (await text(page, '#psBody')).includes('1,500'));
+    await page.click('#plTabs [data-t=summary]'); await page.waitForFunction(() => { const v = document.querySelector('#view').textContent; return v.includes('By machine') && v.includes('1,500'); }, null, { timeout: 8000 }).catch(() => {});
+    ok('the plant summary shows machine hours and plant cost', (await text(page, '#view')).includes('TC-01') && (await text(page, '#view')).includes('1,500'));
     await shot(page, '47-plant-summary');
     // build 3.8: a hired machine that comes with its own operator
     await page.click('#plTabs [data-t=machines]'); await page.waitForSelector('[data-mc]');
@@ -747,6 +747,33 @@ async function newPage(){
     ok('and slides back when scrolling up', await page.evaluate(() => { const n = document.querySelector('nav.tabs-phone'); return !n.classList.contains('hid') && n.getBoundingClientRect().bottom <= innerHeight; }));
     await shot(page, '26-phone-menu-back');
     await page.waitForTimeout(600);
+    await ctx.close();
+    // ------------------------------------------- build 4.1: reports in progress through the day, kept through sign-out
+    ({ page, ctx } = await newPage());
+    await signIn(page, 'F100'); await page.waitForSelector('#hNew');
+    ok('4.1: no reports in progress to start with', !(await page.$('#drafts')));
+    await page.click('#hNew'); await page.waitForSelector('#eTrades');
+    await page.selectOption('#eAg', { label: 'Al Noor Contracting' });
+    await (await (await trade(page, 0)).$('input')).fill('6');
+    await page.click('#eAddWork'); await page.waitForTimeout(200);
+    await page.evaluate(() => scrollTo(0, 0)); await page.waitForTimeout(500); await page.click('nav:visible [data-v=home]'); await page.waitForSelector('#drafts');
+    ok('4.1: Home lists the report in progress, with its contractor and work lines', (await text(page, '#drafts')).includes('Al Noor') && (await text(page, '#drafts')).includes('work lines: 1'));
+    await page.click('#hNew'); await page.waitForSelector('#eTrades');
+    ok('4.1: New report starts a fresh one and shows the other in progress on top', (await page.$$eval('#eTrades input', (is) => is.every((i) => !i.value))) && (await page.$$('#eWork [data-i]')).length === 0 && (await page.$$('#drafts [data-dopen]')).length === 1);
+    await (await (await trade(page, 1)).$('input')).fill('3'); await page.waitForTimeout(200);
+    await page.reload(); await page.waitForSelector('#hNew'); await page.waitForSelector('#drafts');
+    ok('4.1: both reports are still there after closing the app', (await page.$$('#drafts [data-dopen]')).length === 2);
+    await shot(page, '54-reports-in-progress'); await fits(page, 'reports in progress');
+    await signOutUI(page); await signIn(page, 'F100'); await page.waitForSelector('#drafts');
+    ok('4.1: and after signing out and in again', (await page.$$('#drafts [data-dopen]')).length === 2);
+    const alNoor = await page.$$eval('#drafts [data-dopen]', (bs) => bs.map((b) => b.parentElement.parentElement.textContent.includes('Al Noor')));
+    await (await page.$$('#drafts [data-dopen]'))[alNoor.indexOf(true)].click(); await page.waitForSelector('#eTrades');
+    ok('4.1: Continue opens it where it was left', (await page.$eval('#eAg', (x) => x.options[x.selectedIndex].text)).includes('Al Noor') && (await page.$$('#eWork [data-i]')).length === 1);
+    await page.evaluate(() => scrollTo(0, 0)); await page.waitForTimeout(500); await page.click('nav:visible [data-v=home]'); await page.waitForSelector('#drafts');
+    await (await page.$$('#drafts [data-ddel]'))[0].click(); await page.click('#cOk'); await page.waitForTimeout(300);
+    ok('4.1: a report in progress can be thrown away', (await page.$$('#drafts [data-dopen]')).length === 1);
+    await (await page.$$('#drafts [data-ddel]'))[0].click(); await page.click('#cOk'); await page.waitForTimeout(300);
+    ok('4.1: and then none are left', !(await page.$('#drafts')));
     await ctx.close();
     // ------------------------------------------- build 4.0: screen audit, the PM and executive at three widths
     for(const [w, h, tag] of [[1366, 860, 'desktop'], [820, 1100, 'tablet'], [390, 844, 'phone']]){

@@ -3,7 +3,7 @@
    Every read and write goes through a database function (see sql/001_setup.sql),
    so the rules live in one place and each screen needs one request. */
 'use strict';
-const APP_BUILD = '4.0';
+const APP_BUILD = '4.1';
 const CFG = window.WF_CONFIG || {};
 const sb = window.supabase.createClient(CFG.url, CFG.anonKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'wf-auth' }
@@ -189,7 +189,8 @@ async function signOut(){
   if(n && !confirm(t('signout_waiting', { n }))) return;
   try{ await sb.auth.signOut(); }catch(e){}
   ['wf-cache-v1', 'wf-site'].forEach(store.del);
-  Object.keys(localStorage).filter((k) => k.startsWith('wf-draft')).forEach(store.del);
+  // build 4.1: reports in progress are kept per person and stay through sign-out; only old drafts kept per site go
+  Object.keys(localStorage).filter((k) => k.startsWith('wf-draft-v1')).forEach(store.del);
   location.reload();
 }
 
@@ -974,12 +975,13 @@ async function renderHome(){
     (can('submit') ? '<button class="bigbtn" id="hNew"><span class="pic" aria-hidden="true">📝</span><span><b>' + esc(t('new_report')) + '</b><small>' + esc(t('new_report_sub')) + '</small></span></button>'
       // build 4.0: whoever does not write reports gets today's site figures beside the greeting, so the top row is not half empty
       : (can('loc_dashboard') || can('exec_dashboard') ? '<div class="card site-today tap" id="hSite"' + tapAttr({ go: 'dash' }, t('today_on_site')) + '><h2>📊 ' + esc(t('today_on_site')) + '</h2><div class="kpis" id="hSiteK">' + skeleton() + '</div></div>' : '')) + '</section>' +
-    queuedHtml() +
+    (can('submit') ? draftsHtml(null) : '') + queuedHtml() +
     '<div class="home-tiles" id="hTiles">' + skeleton() + '</div>' +
     '<div id="hStops"></div><div id="hPlant"></div><div class="home-cols"><div class="home-main"><div id="hTargets"></div><div id="hToday"></div><div id="hRecent" class="desk-only"></div></div>' +
     '<div class="home-side"><div id="hAnn"></div>' + (can('submit') ? '<div id="hWeek"></div>' : '') + '<div id="hTip"></div></div></div></div>';
   homeWeather(st); homeAnn(); homeStops(); homePlant(); homeSite();
-  const nb = $('#hNew'); if(nb) nb.addEventListener('click', () => go('new'));
+  const nb = $('#hNew'); if(nb) nb.addEventListener('click', () => { saveDraftIfUsed(); entry = null; go('new'); });
+  bindDrafts();
   const qb = $('#queued'); if(qb) qb.addEventListener('click', (e) => { const b = e.target.closest('[data-qedit]'); if(b) editQueued(b.dataset.qedit); });
   const lr = (f) => rpc('list_reports', { p_site: state.siteId, f, p_offset: 0, p_limit: 20 }).catch(() => null);
   const writer = can('submit');
@@ -1134,7 +1136,47 @@ function annForm(a){
 }
 
 /* ========================================================= REPORT ENTRY */
-const draftKey = () => 'wf-draft-v1:' + state.siteId;
+/* build 4.1: reports in progress. A foreman can keep several reports open through the day (one per place or contractor),
+   adding work as it is done; each is saved on the phone with every change, per person and site, through sign-out,
+   closing the app and no signal, until it is sent or thrown away. */
+const draftsKey = () => 'wf-drafts-v2:' + ((state.me && state.me.id) || '') + ':' + state.siteId;
+const dKey = (e) => e.client_id || e.id;
+function drafts(){
+  const m = store.get(draftsKey(), null);
+  if(m) return m;
+  const old = store.get('wf-draft-v1:' + state.siteId), out = {};
+  if(old && dKey(old)){ old.saved_at = old.saved_at || Date.now(); out[dKey(old)] = old; store.set(draftsKey(), out); }
+  store.del('wf-draft-v1:' + state.siteId);
+  return out;
+}
+function dropDraft(e){ if(!e || !dKey(e)) return; const m = drafts(); delete m[dKey(e)]; store.set(draftsKey(), m); }
+function draftList(){ return Object.values(drafts()).filter((x) => x && x.site_id === state.siteId).sort((a, b) => (b.saved_at || 0) - (a.saved_at || 0)); }
+function draftsHtml(skipId){
+  const list = draftList().filter((x) => dKey(x) !== skipId);
+  if(!list.length) return '';
+  return '<div class="card" id="drafts" style="border-color:var(--brand)"><h2>📝 ' + esc(t('in_progress')) + '</h2>' + list.map((x) => {
+    const loc = (state.data.locations || []).find((l) => l.id === x.location_id), ag = (state.data.agencies || []).find((a) => a.id === x.agency_id);
+    const old = x.report_date && x.report_date < todayStr();
+    return '<div class="row" style="justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding:6px 0"><span>' +
+      (x.mode === 'edit' ? '<span class="badge">' + esc(t('edit_report')) + '</span> ' : '') +
+      '<b>' + esc(loc ? loc.name : t('no_place_yet')) + '</b>' + (x.floor ? ' ' + esc(x.floor) : '') + (ag ? ' · ' + esc(ag.name) : '') +
+      '<br><small class="mute"><span' + (old ? ' class="badge b-warn"' : '') + '>' + esc(fmtDate(x.report_date)) + '</span> · ' +
+      esc(t('n_work_lines', { n: (x.work || []).length })) + (x.saved_at ? ' · ' + esc(t('saved_at', { t: new Intl.DateTimeFormat('en-GB', { timeZone: CFG.timeZone || 'Asia/Dubai', hour: '2-digit', minute: '2-digit' }).format(new Date(x.saved_at)) })) : '') + '</small></span>' +
+      '<span class="row" style="gap:6px;flex-wrap:nowrap"><button class="btn s" data-dopen="' + esc(dKey(x)) + '">' + esc(t('continue')) + '</button>' +
+      '<button class="btn s" data-ddel="' + esc(dKey(x)) + '" aria-label="' + esc(t('throw_away')) + '">🗑</button></span></div>';
+  }).join('') + '<p class="hint">' + esc(t('in_progress_help')) + '</p></div>';
+}
+function bindDrafts(){
+  const box = $('#drafts'); if(!box) return;
+  box.addEventListener('click', async (ev) => {
+    const o = ev.target.closest('[data-dopen]');
+    if(o){ const d = drafts()[o.dataset.dopen]; if(d){ if(entry && state.view === 'new') saveDraftIfUsed(); entry = d; if(state.view === 'new') renderEntry(); else go('new'); } return; }
+    const x = ev.target.closest('[data-ddel]');
+    if(x && await confirmBox(t('throw_away_q'), t('throw_away'))){ const d = drafts()[x.dataset.ddel]; if(d) dropDraft(d); if(entry && dKey(entry) === x.dataset.ddel) entry = null; render(); }
+  });
+}
+// a blank report nobody has typed into is not kept as in progress
+function saveDraftIfUsed(){ if(entry && (entry.saved_at || Object.keys(entry.labour || {}).length || (entry.work || []).length)) saveDraft(); }
 let entry = null;
 function blankEntry(){
   const mine = (state.data.locations || []).filter((l) => l.mine);
@@ -1153,7 +1195,12 @@ function normEntry(e){
   delete e.idle_workers; delete e.idle_reason_id; delete e.idle_other;
   return e;
 }
-function saveDraft(){ if(entry && !store.set(draftKey(), entry)){ entry.photos = []; store.set(draftKey(), entry); toast(t('storage_full')); } }
+function saveDraft(){
+  if(!entry || !dKey(entry)) return;
+  entry.saved_at = Date.now();
+  const m = drafts(); m[dKey(entry)] = entry;
+  if(!store.set(draftsKey(), m)){ entry.photos = []; m[dKey(entry)] = entry; store.set(draftsKey(), m); toast(t('storage_full')); }
+}
 function actById(id){ return (state.data.activities || []).find((a) => a.id === id); }
 // build 4.0: the trade of those who stayed longer: one of the crew's own trades (the biggest unless the foreman picks)
 function lateTrade(e){
@@ -1192,7 +1239,7 @@ function calcEntry(e){
 }
 function renderEntry(){
   if(!can('submit') && !(entry && entry.mode === 'edit')){ go('reg'); return; }
-  if(!entry || entry.site_id !== state.siteId){ entry = store.get(draftKey()) || blankEntry(); entry.site_id = state.siteId; }
+  if(!entry || entry.site_id !== state.siteId){ entry = blankEntry(); entry.site_id = state.siteId; }
   normEntry(entry);
   const d = state.data, e = entry, st = siteSettings();
   const mine = d.locations.filter((l) => l.mine || l.id === e.location_id);
@@ -1202,6 +1249,8 @@ function renderEntry(){
       '<h1 style="font-size:20px">' + esc(e.mode === 'edit' ? t('edit_report') : t('new_report')) + '</h1>' +
       (e.mode === 'new' ? '<div class="row"><button class="btn s" id="eCopy">⎘ ' + esc(t('copy_yesterday')) + '</button><button class="btn s" id="eClear">' + esc(t('start_over')) + '</button></div>'
                         : '<button class="btn s" id="eCancel">' + esc(t('cancel_edit')) + '</button>') + '</div>' +
+    draftsHtml(dKey(e)) +
+    (e.mode === 'new' && e.report_date && e.report_date < todayStr() ? '<div class="card" id="eOldDate" style="border-color:var(--amber)">📅 ' + esc(t('draft_old_date', { d: fmtDate(e.report_date) })) + '</div>' : '') +
     (e.return_comment ? '<div class="card" style="border-color:var(--rose)"><b>' + esc(t('returned_because')) + '</b><p style="margin:4px 0 0">' + esc(e.return_comment) + '</p></div>' : '') +
     '<div class="entry-cols">' +
     '<div class="card c-where">' + step(1, '📍', t('step_where'), 'h_where') +
@@ -1491,8 +1540,9 @@ function bindEntry(){
   const delFile = (ev) => { const b = ev.target.closest('[data-i]'); if(!b) return; e.photos.splice(+b.dataset.i, 1); saveDraft(); drawPhotos(); };
   $('#ePhotos').addEventListener('click', delFile); $('#eFiles').addEventListener('click', delFile);
   const copy = $('#eCopy'); if(copy) copy.addEventListener('click', copyYesterday);
-  const clr = $('#eClear'); if(clr) clr.addEventListener('click', async () => { if(await confirmBox(t('start_over_q'), t('start_over'))){ entry = blankEntry(); entry.site_id = state.siteId; store.del(draftKey()); renderEntry(); } });
-  const cancel = $('#eCancel'); if(cancel) cancel.addEventListener('click', () => { entry = null; store.del(draftKey()); go('reg'); });
+  const clr = $('#eClear'); if(clr) clr.addEventListener('click', async () => { if(await confirmBox(t('start_over_q'), t('start_over'))){ dropDraft(entry); entry = blankEntry(); entry.site_id = state.siteId; renderEntry(); } });
+  const cancel = $('#eCancel'); if(cancel) cancel.addEventListener('click', () => { dropDraft(entry); entry = null; go('reg'); });
+  bindDrafts();
   $('#eSubmit').addEventListener('click', submitEntry);
 }
 async function copyYesterday(){
@@ -1578,7 +1628,7 @@ async function submitEntry(){
     const loc = (state.data.locations || []).find((l) => l.id === payload.location_id);
     if(loc && payload.floor && !(loc.floors || []).some((f) => f.toLowerCase() === payload.floor.toLowerCase())) loc.floors = (loc.floors || []).concat(payload.floor);
     store.set('wf-last-entry:' + state.siteId, { location_id: e.location_id, agency_id: e.agency_id, normal_hours: e.normal_hours, ot_hours: e.ot_hours });
-    store.del(draftKey()); entry = null;
+    dropDraft(e); entry = null;
     toast(sent ? (sentCode ? t('sent_code', { code: sentCode }) : t('sent')) : t('saved_offline'), 3500);
     go('reg');
   }catch(x){ err.textContent = errText(x); btn.disabled = false; }
@@ -2140,7 +2190,8 @@ function adminSettings(el){
         '<div class="grow" style="min-width:200px"><label class="f" for="ssCut">' + esc(t('cutoff_time')) + helpBtn('h_s_cutoff') + '</label><input id="ssCut" data-s="cutoff_time" type="time" value="' + esc(S.cutoff_time || '') + '"></div></div>' +
       '<p class="hint" id="ssPrefixEg"></p><p class="hint">' + esc(t('cutoff_help')) + '</p>' +
       '<label class="f">' + esc(t('days_off')) + helpBtn('h_s_days_off') + '</label><div class="chips" id="ssDaysOff">' + [1, 2, 3, 4, 5, 6, 7].map((k) => '<button type="button" class="chip" data-off="' + k + '" aria-pressed="' + (S.days_off || [5]).includes(k) + '">' + esc(dayName(k)) + '</button>').join('') + '</div>' +
-      '<div style="max-width:320px;margin-top:8px"><label class="f" for="ssOt">' + esc(t('ot_factor')) + helpBtn('h_s_ot_factor') + '</label><input id="ssOt" type="number" inputmode="decimal" min="1" max="3" step="0.05" value="' + esc(S.ot_factor ?? 1.25) + '"></div>') +
+      '<div style="max-width:320px;margin-top:8px"><label class="f" for="ssOt">' + esc(t('ot_factor')) + helpBtn('h_s_ot_factor') + '</label><input id="ssOt" type="number" inputmode="decimal" min="1" max="3" step="0.05" value="' + esc(S.ot_factor ?? 1.25) + '"></div>' +
+      '<div style="max-width:320px;margin-top:8px"><label class="f" for="ssOff">' + esc(t('offday_factor')) + helpBtn('h_s_offday_factor') + '</label><input id="ssOff" type="number" inputmode="decimal" min="1" max="3" step="0.05" value="' + esc(S.offday_factor ?? 1.5) + '"></div>') +
     group('⏱ ' + t('sg_deadlines'), t('sg_deadlines_sub'),
       '<div class="row"><div class="grow" style="min-width:200px"><label class="f" for="ssAreaDue">' + esc(t('area_due')) + helpBtn('h_s_area_due') + '</label><input id="ssAreaDue" data-s="area_due_time" type="time" value="' + esc(S.area_due_time || '') + '"></div>' +
       '<div class="grow" style="min-width:200px"><label class="f" for="ssMgrDue">' + esc(t('manager_due')) + helpBtn('h_s_manager_due') + '</label><input id="ssMgrDue" data-s="manager_due_time" type="time" value="' + esc(S.manager_due_time || '') + '"></div></div>' +
@@ -2177,6 +2228,9 @@ function adminSettings(el){
     const ot = parseFloat($('#ssOt', el).value);
     if(!(ot >= 1 && ot <= 3)){ err.textContent = t('ot_factor_bad'); return; }
     p.ot_factor = ot;
+    const off = parseFloat($('#ssOff', el).value);
+    if(!(off >= 1 && off <= 3)){ err.textContent = t('offday_factor_bad'); return; }
+    p.offday_factor = off;
     p.report_prefix = (p.report_prefix || '').toUpperCase();
     if(p.report_prefix === (S.code || '')) p.report_prefix = '';
     const b = $('#ssSave', el); b.disabled = true;

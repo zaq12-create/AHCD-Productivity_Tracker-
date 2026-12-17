@@ -448,6 +448,10 @@ alter table public.sites add column if not exists manager_due_time time;
 -- build 3.4: the weekly day off (no report expected) and the overtime pay factor for labour cost
 alter table public.sites add column if not exists days_off smallint[] not null default '{5}';
 alter table public.sites add column if not exists ot_factor numeric(4,2) not null default 1.25;
+-- build 4.1: every hour worked on a site day off or a public holiday is paid at this factor (no overtime factor on top)
+alter table public.sites add column if not exists offday_factor numeric(4,2) not null default 1.5;
+do $$ begin alter table public.sites add constraint sites_b41_ok check (offday_factor between 1 and 3);
+exception when duplicate_object then null; end $$;
 -- build 3.7: the plant team logs machines (foremen stop), and when plant logs are due
 alter table public.sites add column if not exists plant_team boolean not null default false;
 alter table public.sites add column if not exists plant_due_time time;
@@ -2163,7 +2167,7 @@ returns jsonb language sql stable set search_path = '' as $$
     'default_hours', s.default_hours, 'cutoff_time', to_char(s.cutoff_time, 'HH24:MI'), 'photos_required', s.photos_required,
     'idle_remark_pct', s.idle_remark_pct, 'latitude', s.latitude, 'longitude', s.longitude, 'midday_break', s.midday_break,
     'area_due_time', to_char(s.area_due_time, 'HH24:MI'), 'manager_due_time', to_char(s.manager_due_time, 'HH24:MI'),
-    'days_off', to_jsonb(s.days_off), 'ot_factor', s.ot_factor, 'plant_team', s.plant_team, 'plant_due_time', to_char(s.plant_due_time, 'HH24:MI'),
+    'days_off', to_jsonb(s.days_off), 'ot_factor', s.ot_factor, 'offday_factor', s.offday_factor, 'plant_team', s.plant_team, 'plant_due_time', to_char(s.plant_due_time, 'HH24:MI'),
     'updated_at', s.settings_updated_at, 'updated_by', s.settings_updated_by)
 $$;
 
@@ -2227,6 +2231,7 @@ begin
     manager_due_time = case when p ? 'manager_due_time' then nullif(trim(p ->> 'manager_due_time'), '')::time else manager_due_time end,
     days_off = case when p ? 'days_off' then coalesce((select array_agg(distinct x::smallint order by x::smallint) from jsonb_array_elements_text(p -> 'days_off') x), '{}') else days_off end,
     ot_factor = case when p ? 'ot_factor' then (p ->> 'ot_factor')::numeric else ot_factor end,
+    offday_factor = case when p ? 'offday_factor' then (p ->> 'offday_factor')::numeric else offday_factor end,
     plant_team = case when p ? 'plant_team' then coalesce((p ->> 'plant_team')::boolean, false) else plant_team end,
     plant_due_time = case when p ? 'plant_due_time' then nullif(trim(p ->> 'plant_due_time'), '')::time else plant_due_time end,
     settings_updated_at = now(), settings_updated_by = (select full_name from public.profiles where id = (select auth.uid()))
@@ -2244,6 +2249,31 @@ returns boolean language sql stable security definer set search_path = '' as $$
   select exists (select 1 from public.site_stops s where s.site_id = p_site and p_date between s.from_date and s.to_date
     and (s.location_ids is null or (p_loc is not null and p_loc = any (s.location_ids))))
 $$;
+
+-- build 4.1: was a report's day a site day off, or a public holiday (a 'holiday' stop) for its place?
+create or replace function private.offday(p_report uuid)
+returns boolean language plpgsql stable security definer set search_path = '' as $$
+begin
+  return coalesce((select extract(isodow from r.report_date)::smallint = any (s.days_off)
+      or exists (select 1 from public.site_stops x where x.site_id = r.site_id and x.reason = 'holiday'
+                 and r.report_date between x.from_date and x.to_date
+                 and (x.location_ids is null or r.location_id = any (x.location_ids)))
+    from public.reports r join public.sites s on s.id = r.site_id where r.id = p_report), false);
+end $$;
+
+-- build 4.1: paid hours of one worker of a trade on a report, with the premiums: normal + overtime x the overtime
+-- factor on a working day; every hour x the off-day factor on a day off or a holiday.
+create or replace function private.pay_h(p_report uuid, p_trade uuid)
+returns numeric language plpgsql stable security definer set search_path = '' as $$
+declare v_n numeric; v_o numeric; v_ot numeric; v_off numeric;
+begin
+  select r.normal_hours + private.late_n(r.id, p_trade), r.ot_hours + private.late_ot(r.id, p_trade), s.ot_factor, s.offday_factor
+    into v_n, v_o, v_ot, v_off
+    from public.reports r join public.sites s on s.id = r.site_id where r.id = p_report;
+  if v_n is null then return 0; end if;
+  if private.offday(p_report) then return (v_n + v_o) * v_off; end if;
+  return v_n + v_o * v_ot;
+end $$;
 
 -- build 3.5: a working day for a place: not a site day off and not stopped.
 create or replace function private.work_day(p_site uuid, p_loc uuid, p_date date)
@@ -3525,7 +3555,7 @@ language sql stable security definer set search_path = '' as $$
   -- build 3.8: a subcontractor's report costs its quantities x the subcontractor's unit rates, never hours x rate;
   -- "missing" then counts work lines with no unit rate
   select r.id,
-         case when g.kind = 'sub' then max(sw.cost) else sum(rl.workers * (r.normal_hours + private.late_n(r.id, rl.trade_id) + (r.ot_hours + private.late_ot(r.id, rl.trade_id)) * s.ot_factor) * rr.rate) end,
+         case when g.kind = 'sub' then max(sw.cost) else sum(rl.workers * private.pay_h(r.id, rl.trade_id) * rr.rate) end,
          sum(rl.workers * (r.normal_hours + r.ot_hours + private.late_h(r.id, rl.trade_id))),
          (case when g.kind = 'sub' then max(sw.missing) else count(*) filter (where rr.rate is null) end)::integer
   from public.reports r join public.sites s on s.id = r.site_id join public.report_labour rl on rl.report_id = r.id
@@ -3543,7 +3573,7 @@ $$;
 create or replace function private.report_plant_crew(p_ids uuid[])
 returns table (report_id uuid, cost numeric, manhours numeric, missing integer)
 language sql stable security definer set search_path = '' as $$
-  select r.id, sum(rl.workers * (r.normal_hours + private.late_n(r.id, rl.trade_id) + (r.ot_hours + private.late_ot(r.id, rl.trade_id)) * s.ot_factor) * rr.rate), sum(rl.workers * (r.normal_hours + r.ot_hours + private.late_h(r.id, rl.trade_id))),
+  select r.id, sum(rl.workers * private.pay_h(r.id, rl.trade_id) * rr.rate), sum(rl.workers * (r.normal_hours + r.ot_hours + private.late_h(r.id, rl.trade_id))),
          count(*) filter (where rr.rate is null)::integer
   from public.reports r join public.sites s on s.id = r.site_id join public.report_labour rl on rl.report_id = r.id
   join public.trades tr on tr.id = rl.trade_id and tr.plant
@@ -3590,7 +3620,7 @@ begin
       'per_mh', (select round(sum(cost) / nullif(sum(manhours) filter (where cost is not null), 0), 2) from hc),
       'sub_cost', round(coalesce((select sum(cost) from c) - (select coalesce(sum(cost), 0) from hc), 0), 2),
       'missing_rates', coalesce((select sum(missing) from c), 0),
-      'ot_factor', (select ot_factor from public.sites where id = p_site),
+      'ot_factor', (select ot_factor from public.sites where id = p_site), 'offday_factor', (select offday_factor from public.sites where id = p_site),
       -- build 3.4: crew time not booked to any activity (idle time included), so the table adds up to the total
       'unbooked', round(coalesce((select sum(cost) from c), 0) - coalesce((select sum(cost) from lines), 0), 2),
       'unbooked_mh', coalesce((select sum(manhours) from c), 0) - coalesce((select sum(w.workers * coalesce(w.hours, r.normal_hours + r.ot_hours))
@@ -3927,7 +3957,8 @@ begin
   select language into v_lang from public.profiles where id = (select auth.uid());
   return private.qs_mark('manhours', (with x as (
       select r.agency_id, rl.trade_id, r.status, rl.workers, rl.workers * (r.normal_hours + private.late_n(r.id, rl.trade_id)) nmh, rl.workers * (r.ot_hours + private.late_ot(r.id, rl.trade_id)) omh,
-             rl.workers * (r.normal_hours + private.late_n(r.id, rl.trade_id) + (r.ot_hours + private.late_ot(r.id, rl.trade_id)) * s.ot_factor) * rr.rate cost, ag.kind is distinct from 'sub' and rr.rate is null no_rate
+             case when private.offday(r.id) then rl.workers * (r.normal_hours + r.ot_hours + private.late_h(r.id, rl.trade_id)) else 0 end dmh,
+             rl.workers * private.pay_h(r.id, rl.trade_id) * rr.rate cost, ag.kind is distinct from 'sub' and rr.rate is null no_rate
       from public.reports r join public.sites s on s.id = r.site_id join public.report_labour rl on rl.report_id = r.id
       left join public.agencies ag on ag.id = r.agency_id
       cross join lateral (select case when ag.kind = 'sub' then null else private.rate_on(r.site_id, rl.trade_id, r.agency_id, r.report_date) end rate) rr
@@ -3939,19 +3970,20 @@ begin
                   where r2.site_id = p_site and r2.report_date between p_from and p_to and r2.status <> 'returned'
                     and r2.location_id in (select private.my_locations(p_site)))) k
            join public.reports r on r.id = k.report_id group by 1),
-    g as (select agency_id, trade_id, sum(workers) wd, sum(nmh) nmh, sum(omh) omh,
+    g as (select agency_id, trade_id, sum(workers) wd, sum(nmh) nmh, sum(omh) omh, sum(dmh) dmh,
             coalesce(sum(nmh + omh) filter (where status = 'approved'), 0) amh, sum(cost) cost, bool_or(no_rate) no_rate
           from x group by 1, 2)
     select jsonb_build_object('from', p_from, 'to', p_to, 'costs', v_cost, 'ot_factor', (select ot_factor from public.sites where id = p_site),
+      'offday_factor', (select offday_factor from public.sites where id = p_site),
       'contractors', (select coalesce(jsonb_agg(jsonb_build_object('agency_id', z.agency_id, 'contractor', coalesce(c.name, '—'), 'kind', c.kind,
-            'worker_days', z.wd, 'normal', z.nmh, 'ot', z.omh, 'total', z.nmh + z.omh, 'approved', z.amh,
+            'worker_days', z.wd, 'normal', z.nmh, 'ot', z.omh, 'offday', z.dmh, 'total', z.nmh + z.omh, 'approved', z.amh,
             'cost', case when v_cost then round(coalesce(z.cost, sc.cost), 2) end, 'missing_rates', v_cost and (z.no_rate or coalesce(sc.miss, 0) > 0),
             'unit_rates', c.kind = 'sub',
             'trades', (select jsonb_agg(jsonb_build_object('trade', private.label(t.labels, t.key, v_lang), 'worker_days', g.wd,
-                  'normal', g.nmh, 'ot', g.omh, 'total', g.nmh + g.omh, 'approved', g.amh, 'cost', case when v_cost then round(g.cost, 2) end)
+                  'normal', g.nmh, 'ot', g.omh, 'offday', g.dmh, 'total', g.nmh + g.omh, 'approved', g.amh, 'cost', case when v_cost then round(g.cost, 2) end)
                   order by t.sort_order) from g join public.trades t on t.id = g.trade_id where g.agency_id is not distinct from z.agency_id))
             order by c.name nulls last), '[]')
-          from (select agency_id, sum(wd) wd, sum(nmh) nmh, sum(omh) omh, sum(amh) amh, sum(cost) cost, bool_or(no_rate) no_rate from g group by 1) z
+          from (select agency_id, sum(wd) wd, sum(nmh) nmh, sum(omh) omh, sum(dmh) dmh, sum(amh) amh, sum(cost) cost, bool_or(no_rate) no_rate from g group by 1) z
           left join public.agencies c on c.id = z.agency_id left join sc on sc.agency_id = z.agency_id),
       'signoffs', private.qs_signoff_list(p_site, 'manhours', p_from, p_to))));
 end $$;
