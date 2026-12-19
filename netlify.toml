@@ -1,0 +1,33 @@
+# Netlify: no build step. The site is this folder as it is.
+[build]
+  publish = "."
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "same-origin"
+    # Only this app and Netlify's own preview pane may show the app inside a frame.
+    Content-Security-Policy = "frame-ancestors 'self' https://app.netlify.com https://*.netlify.com"
+
+[[headers]]
+  for = "/sw.js"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+# Setup and test files stay in the repo but are not served.
+[[redirects]]
+  from = "/sql/*"
+  to = "/index.html"
+  status = 404
+  force = true
+[[redirects]]
+  from = "/tests/*"
+  to = "/index.html"
+  status = 404
+  force = true
+[[redirects]]
+  from = "/supabase/*"
+  to = "/index.html"
+  status = 404
+  force = true
