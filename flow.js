@@ -23,7 +23,8 @@ async function renderInbox(){
     '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:4px"><h1 style="font-size:20px">' + esc(t('reports_for_me')) + '</h1>' +
       '<div class="row" style="gap:8px">' + (can('crew_reports') || isAdmin() ? '<button class="btn s" data-go="reg">👷 ' + esc(t('crew_reports')) + '</button>' : '') +
       (can('area_report') ? '<button class="btn s p" id="ibNewA">+ ' + esc(t('new_area_report')) + '</button>' : '') +
-      (can('manager_report') ? '<button class="btn s p" id="ibNewM">+ ' + esc(t('new_manager_report')) + '</button>' : '') + '</div></div>' +
+      (can('manager_report') ? '<button class="btn s p" id="ibNewM">+ ' + esc(t('new_manager_report')) + '</button>' : '') +
+      (can('manager_report') || can('area_report') ? '<button class="btn s" id="ibCatch">📅 ' + esc(t('catch_up')) + '</button>' : '') + '</div></div>' +
     '<p class="mute" style="margin:0 0 8px">' + esc(t(top ? 'inbox_sub_top' : 'inbox_sub_cm')) + '</p>' +
     '<div class="filters"><div class="row">' +
       '<div class="grow"><label class="f" for="ibWho">' + esc(t('whose_report')) + '</label><select id="ibWho"><option value="">' + esc(t('all')) + '</option>' +
@@ -35,6 +36,7 @@ async function renderInbox(){
   $('#ibRange').addEventListener('change', (e) => { f.range = e.target.value; renderInbox(); });
   const na = $('#ibNewA'); if(na) na.addEventListener('click', () => newRollup('area'));
   const nm = $('#ibNewM'); if(nm) nm.addEventListener('click', () => newRollup('manager'));
+  const ic = $('#ibCatch'); if(ic) ic.addEventListener('click', () => catchUpRollups(can('manager_report') ? 'manager' : 'area'));
   const today = todayStr();
   const [from, to] = f.range === 'last30' ? [addDays(today, -29), today] : rangeDates({ range: f.range });
   const want = (k) => kinds.some(([x]) => x === k) && (!f.who || f.who === k);
@@ -154,7 +156,8 @@ async function renderRollups(){
     '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px"><h1 style="font-size:20px">🧩 ' + esc(t('combined_reports')) + helpBtn('h_combined') + '</h1>' +
       '<div class="row" style="gap:8px"><button class="btn s" data-go="reg">← ' + esc(t('crew_reports')) + '</button>' +
       (can('area_report') ? '<button class="btn s p" id="ruNewA">+ ' + esc(t('new_area_report')) + '</button>' : '') +
-      (can('manager_report') ? '<button class="btn s p" id="ruNewM">+ ' + esc(t('new_manager_report')) + '</button>' : '') + '</div></div>' +
+      (can('manager_report') ? '<button class="btn s p" id="ruNewM">+ ' + esc(t('new_manager_report')) + '</button>' : '') +
+      (can('area_report') || can('manager_report') ? '<button class="btn s" id="ruCatch">📅 ' + esc(t('catch_up')) + '</button>' : '') + '</div></div>' +
     '<p class="mute" style="margin:0 0 8px">' + esc(t('combined_sub')) + '</p>' +
     '<div class="filters"><div class="row">' +
       '<div class="grow"><label class="f" for="ruLevel">' + esc(t('show')) + '</label><select id="ruLevel">' + [['', t('all')], ['area', t('area_reports')], ['manager', t('manager_reports')]]
@@ -166,6 +169,7 @@ async function renderRollups(){
   $('#ruRange').addEventListener('change', (e) => { f.range = e.target.value; renderRollups(); });
   const a = $('#ruNewA'); if(a) a.addEventListener('click', () => newRollup('area'));
   const m = $('#ruNewM'); if(m) m.addEventListener('click', () => newRollup('manager'));
+  const cu = $('#ruCatch'); if(cu) cu.addEventListener('click', () => catchUpRollups(can('manager_report') ? 'manager' : 'area'));
   const today = todayStr();
   const [from, to] = f.range === 'last30' ? [addDays(today, -29), today] : rangeDates({ range: f.range });
   let list;
@@ -174,11 +178,62 @@ async function renderRollups(){
   if(state.view !== 'rollups') return;
   $('#ruList').innerHTML = list.length ? '<div class="sheet cards"><table class="reg"><thead><tr><th>' + esc(t('report_no')) + '</th><th>' + esc(t('date')) + '</th><th>' + esc(t('ru_title')) + '</th><th class="n">' + esc(t('workers')) + '</th><th>' + esc(t('eff_short')) + '</th><th>' + esc(t('status')) + '</th><th>' + esc(t('by')) + '</th></tr></thead><tbody>' +
     list.map((x) => '<tr tabindex="0" class="tap"' + tapAttr({ rollup: x.id }, x.code) + '><td class="num"><b>' + esc(x.code || '') + '</b><br><span class="mute">' + esc(t(x.level === 'area' ? 'area_report' : 'manager_report')) + '</span></td><td class="num">' + esc(fmtDate(x.date)) + '</td><td>' + esc(x.title) + '</td>' +
-      '<td class="n num">' + num(x.totals && x.totals.workers) + '</td><td>' + effBadge(x.totals && x.totals.eff) + '</td><td>' + ruBadge(x.status) + (x.late ? ' <span class="badge b-warn">' + esc(t('late')) + '</span>' : '') +
+      '<td class="n num">' + num(x.totals && x.totals.workers) + '</td><td>' + effCell(x.totals && x.totals.eff, true) + '</td><td>' + ruBadge(x.status) + (x.late ? ' <span class="badge b-warn">' + esc(t('late')) + '</span>' : '') +
       (x.waiting_on_me ? ' <span class="badge b-bad">⏳ ' + esc(t('waiting_on_me')) + '</span>' : '') + (+x.open_questions ? ' <span class="badge b-warn">❓ ' + num(x.open_questions) + '</span>' : '') + '</td><td>' + esc(x.author) + '</td></tr>').join('') + '</tbody></table></div>'
     : '<div class="card empty">' + esc(t('no_combined')) + '</div>';
 }
 
+/* build 4.6: catch up missed days. Pick the dates; each day gets its own daily report holding only that day's
+   approved reports (nothing is mixed across days). One signature sends them all. */
+async function catchUpRollups(level){
+  const today = todayStr();
+  const { box, close } = openModal(modalHead('📅 ' + esc(t('catch_up'))) +
+    '<p class="hint" style="margin-top:0">' + esc(t('catch_up_help')) + '</p>' +
+    '<div class="row"><div class="grow"><label class="f" for="cuFrom">' + esc(t('from')) + '</label><input type="date" id="cuFrom" value="' + addDays(today, -6) + '" max="' + today + '"></div>' +
+      '<div class="grow"><label class="f" for="cuTo">' + esc(t('to')) + '</label><input type="date" id="cuTo" value="' + today + '" max="' + today + '"></div></div>' +
+    '<div id="cuList" style="margin-top:10px"></div>' +
+    '<label class="f" style="margin-top:12px">' + esc(t('sign_here')) + ' *</label><canvas class="sigpad" id="cuPad" aria-label="' + esc(t('sign_here')) + '"></canvas>' +
+    '<div class="row" style="margin-top:6px"><button class="btn s" id="cuClear" type="button">' + esc(t('clear')) + '</button><span class="mute grow">' + esc(t('sign_help')) + '</span></div>' +
+    '<p class="err" id="cuErr" role="alert"></p><button class="btn p block" id="cuSend" disabled>✍️ ' + esc(t('catch_up_send')) + '</button>', null, { sticky: true, noFocus: true });
+  box.parentNode.classList.add('wide');
+  let days = [];
+  const pad = sigPad($('#cuPad', box), () => upd());
+  const upd = () => { $('#cuSend', box).disabled = !pad.drawn() || !days.some((d) => d.ids.length + d.own.length); };
+  $('#cuClear', box).addEventListener('click', () => { pad.clear(); upd(); });
+  const free = (x) => !x.used_in;
+  const load = async () => {
+    const from = $('#cuFrom', box).value, to = $('#cuTo', box).value;
+    if(!from || !to || to < from || dayDiff(from, to) > 31){ $('#cuList', box).innerHTML = '<p class="err">' + esc(t('catch_up_range')) + '</p>'; days = []; upd(); return; }
+    $('#cuList', box).innerHTML = '<p class="empty">' + esc(t('loading')) + '</p>';
+    days = [];
+    for(let d = from; d <= to; d = addDays(d, 1)){
+      let c; try{ c = await rpc('rollup_candidates', { p_site: state.siteId, p_level: level, p_date: d }); }catch(e){ continue; }
+      let ids = [], own = [], waiting = 0, done = (c.mine || []).filter((x) => x.status !== 'returned').map((x) => x.code);
+      if(level === 'area') (c.locations || []).forEach((l) => l.reports.forEach((r) => { if(r.status === 'approved' && free(r)) ids.push(r.id); else if(r.status !== 'approved') waiting++; }));
+      else { (c.areas || []).forEach((x) => { if(x.status === 'approved' && free(x)) ids.push(x.id); else if(x.status !== 'approved') waiting++; }); (c.own || []).forEach((r) => { if(free(r)) own.push(r.id); }); }
+      days.push({ d, ids, own, waiting, done });
+    }
+    $('#cuList', box).innerHTML = '<div class="scroll"><table><thead><tr><th>' + esc(t('date')) + '</th><th class="n">' + esc(t('catch_up_ready')) + '</th><th class="n">' + esc(t('catch_up_waiting')) + '</th><th>' + esc(t('catch_up_sent')) + '</th></tr></thead><tbody>' +
+      days.map((x) => '<tr><td class="num">' + esc(fmtDate(x.d)) + '</td><td class="n num"><b>' + num(x.ids.length + x.own.length) + '</b></td><td class="n num">' + (x.waiting ? '⏳ ' + num(x.waiting) : '') + '</td><td>' + esc(x.done.join(', ')) + '</td></tr>').join('') + '</tbody></table></div>' +
+      '<p class="hint">' + esc(t('catch_up_will', { n: days.filter((x) => x.ids.length + x.own.length).length })) + '</p>';
+    upd();
+  };
+  $('#cuFrom', box).addEventListener('change', load); $('#cuTo', box).addEventListener('change', load);
+  load();
+  $('#cuSend', box).addEventListener('click', async () => {
+    $('#cuSend', box).disabled = true; $('#cuErr', box).textContent = '';
+    const sent = [], failed = [];
+    for(const x of days.filter((y) => y.ids.length + y.own.length)){
+      const p = { level, report_date: x.d, title: '', notes: '', signature: pad.data() };
+      if(level === 'area') p.report_ids = x.ids; else { p.child_ids = x.ids; p.report_ids = x.own; }
+      try{ const r = await rpc('send_rollup', { p_site: state.siteId, p }); sent.push(r.code); }catch(e){ failed.push(fmtDate(x.d) + ': ' + errText(e)); }
+    }
+    if(failed.length){ $('#cuErr', box).textContent = failed.join(' · '); }
+    else close();
+    toast(t('catch_up_done', { n: sent.length }));
+    if(state.view === 'rollups') renderRollups(); else if(state.view === 'inbox') renderInbox();
+  });
+}
 // Make an area report (engineer: approved crew reports of a day) or a manager report (manager: approved area reports).
 async function newRollup(level, prev){
   const { box, close } = openModal(modalHead('🧩 ' + esc(t(level === 'area' ? 'new_area_report' : 'new_manager_report'))) +
@@ -215,8 +270,10 @@ async function newRollup(level, prev){
       const areas = c.areas || [], own = c.own || [];
       h = '<h3 class="ru-h">🧩 ' + esc(t('area_reports')) + '</h3>' + (areas.length ? areas.map((x) => pick(x.id, x.status === 'approved' && free(x), '<b class="num">' + esc(x.code || '') + '</b> ' + esc(x.title) + ' · ' + esc(x.author) + ' · <span class="num">' + num(x.totals && x.totals.workers) + '</span> ' + esc(t('workers')), ' ' + ruBadge(x.status) + usedTag(x))).join('')
         : '<p class="mute">' + esc(t('no_area_reports_day')) + '</p>');
-      if(own.length) h += '<h3 class="ru-h">👷 ' + esc(t('ru_own')) + helpBtn('h_ru_own') + '</h3>' + own.map((r) => pick(r.id, free(r), '<b class="num">' + esc(r.code || '') + '</b> ' + esc(r.location) + (r.floor ? ' · ' + esc(r.floor) : '') + ' · <span class="num">' + num(r.workers) + '</span> ' + esc(t('workers')),
-          ' <span class="badge b-good">' + esc(t('self_approved')) + '</span>' + usedTag(r), true)).join('');
+      // build 4.6: crew reports no engineer has sent up yet (the engineer was away); filed under that place's engineer
+      if(own.length) h += '<h3 class="ru-h">👷 ' + esc(t('ru_loose')) + helpBtn('h_ru_loose') + '</h3>' + own.map((r) => pick(r.id, free(r), '<b class="num">' + esc(r.code || '') + '</b> ' + esc(r.location) + (r.floor ? ' · ' + esc(r.floor) : '') + ' · ' + esc(r.author || '') + ' · <span class="num">' + num(r.workers) + '</span> ' + esc(t('workers')) +
+          (r.engineer ? '<br><small class="mute">' + esc(t('ru_filed_under', { n: r.engineer })) + '</small>' : ''),
+          ' ' + statusBadge(r.status) + usedTag(r), true)).join('');
     }
     if((c.mine || []).length && !prev) h += '<p class="hint">' + esc(t('ru_already', { n: c.mine.map((x) => x.code).join(', ') })) + '</p>';
     $('#ruPick', box).innerHTML = h; upd();
@@ -243,9 +300,9 @@ function actTableHtml(list, period){
       return '<tr' + (first && i ? ' class="grp"' : '') + '><td>' + (first ? '<b>' + esc(a.label) + '</b> <span class="mute">(' + esc(a.unit) + ')</span>' : '<span class="mute">〃</span>') + '</td><td>' + esc(a.contractor || '—') + (a.kind ? ' <span class="mute">(' + esc(t('kind_' + a.kind)) + ')</span>' : '') + '</td>' +
         '<td class="n num">' + num(a.workers) + '</td><td class="n num">' + num(a.quantity, 1) + '</td><td class="n num">' + expCell(a) + '</td><td>' + effBadge(a.eff, false, a.target == null) + '</td></tr>'; }).join('') + '</tbody></table></div>';
 }
-function figuresHtml(f, withAuthors){
+function figuresHtml(f, withAuthors, noKpis){
   const k = f.totals || {};
-  let h = '<div class="kpis">' +
+  let h = noKpis ? '' : '<div class="kpis">' +
     '<div class="kpi hero"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b>' + effNote(k.eff, +k.reports) + '</div>' +
     '<div class="kpi"><span>' + esc(t('k_labour')) + '</span><b class="num">' + num(k.workers) + '</b></div>' +
     '<div class="kpi"><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(k.manhours, 1) + '</b></div>' +
@@ -253,7 +310,7 @@ function figuresHtml(f, withAuthors){
     '<div class="kpi"><span>' + esc(t('k_lost')) + '</span><b class="num">' + num(k.lost, 1) + '</b></div></div>';
   if(withAuthors) h += (f.by_author || []).map((a) => '<div class="ru-sec"><h3>👷 ' + esc(a.author_name) + ' <small class="mute"><span class="num">' + num(a.workers) + '</span> ' + esc(t('workers')) + ' · <span class="num">' + num(a.manhours, 1) + '</span> ' + esc(t('manhrs')) + ' · ' + pct(a.eff) + '</small></h3>' +
     '<div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('report_no')) + '</th><th>' + esc(t('agency')) + '</th><th>' + esc(t('location')) + '</th><th>' + esc(t('floor_zone')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th>' + esc(t('k_eff')) + '</th><th>' + esc(t('status')) + '</th></tr></thead><tbody>' +
-    a.reports.map((r) => '<tr class="tap"' + tapAttr({ report: r.id }, r.code) + '><td class="num">' + esc(r.code || '') + '</td><td><b>' + esc(r.contractor || '—') + '</b>' + (r.kind ? '<br><span class="mute">' + esc(t('kind_' + r.kind)) + '</span>' : '') + '</td><td>' + esc(r.location) + '</td><td>' + esc(r.floor || '') + '</td><td class="n num">' + num(r.workers) + '</td><td class="n num">' + num(r.manhours, 1) + '</td><td>' + pct(r.eff) + '</td><td>' + (ST_ICON[r.status] || '') + ' ' + esc(t('st_' + r.status)) + '</td></tr>').join('') + '</tbody></table></div></div>').join('');
+    a.reports.map((r) => '<tr class="tap"' + tapAttr({ report: r.id }, r.code) + '><td class="num">' + esc(r.code || '') + '</td><td><b>' + esc(r.contractor || '—') + '</b>' + (r.kind ? '<br><span class="mute">' + esc(t('kind_' + r.kind)) + '</span>' : '') + '</td><td>' + esc(r.location) + '</td><td>' + esc(r.floor || '') + '</td><td class="n num">' + num(r.workers) + '</td><td class="n num">' + num(r.manhours, 1) + '</td><td>' + effCell(r.eff, true) + '</td><td>' + statusIcon(r.status) + '</td></tr>').join('') + '</tbody></table></div></div>').join('') + ((f.by_author || []).length ? tableLegend(true) : '');
   h += actTableHtml(f.by_activity) + contractorTableHtml(f.by_contractor);
   return h;
 }
@@ -281,6 +338,8 @@ async function openRollup(id){
         '<tr><td><b>' + esc(t('total')) + '</b></td><td class="n num"><b>' + num(ch.figures.totals.workers) + '</b></td><td class="n num"><b>' + num(ch.figures.totals.manhours, 1) + '</b></td><td><b>' + pct(ch.figures.totals.eff) + '</b></td></tr></tbody></table></div>' +
         actTableHtml(ch.figures.by_activity) + contractorTableHtml(ch.figures.by_contractor) +
         '<button class="btn s noprint" data-ru="' + ch.id + '">' + esc(t('open')) + '</button></div>').join('') : '') +
+    (!isArea ? (d.loose || []).map((g) => '<div class="ru-sec"><h3>👷 ' + esc(g.location) + ' <small class="mute">' + esc(g.engineer ? t('ru_filed_under', { n: g.engineer }) : t('ru_no_area_report')) + '</small></h3>' +
+        '<p class="hint" style="margin:0 0 6px">' + esc(t('ru_loose_note')) + '</p>' + figuresHtml(g.figures, true, true) + '</div>').join('') : '') +
     (x.notes ? '<div class="card"><h2>📝 ' + esc(t('ru_notes')) + '</h2><p style="white-space:pre-wrap;margin:0">' + esc(x.notes) + '</p></div>' : '') +
     '<div class="card signoffs"><h2>' + esc(t('signoffs')) + '</h2><div class="scroll"><table><thead><tr><th>' + esc(t('step')) + '</th><th>' + esc(t('name')) + '</th><th>' + esc(t('signature')) + '</th><th>' + esc(t('date_time')) + '</th><th>' + esc(t('comment')) + '</th></tr></thead><tbody>' +
       d.events.map((ev) => '<tr><td><b>' + esc(STEP[ev.action] || ev.action) + '</b></td><td>' + esc(ev.name) + '<br><span class="mute">' + esc(roleName(ev.role)) + '</span></td><td>' + sigCell(ev) + '</td><td class="num">' + esc(fmtTime(ev.at)) + '</td><td>' + esc(ev.comment || '') + '</td></tr>').join('') +
