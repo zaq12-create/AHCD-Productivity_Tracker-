@@ -118,10 +118,10 @@ async function newPage(){
     await page.setViewportSize({ width: 360, height: 740 });
     await signIn(page, 'abdul@example.com');
     await page.waitForSelector('.home-hello');
-    ok('the app opens on Home with a big New report button', await page.isVisible('#hNew'));
+    ok('4.6: a manager opens on Home without a New report button (crew reports come from foremen and engineers)', !(await page.isVisible('#hNew')));
     ok('the top bar shows the logo and the menu, without the app name', !(await page.isVisible('header .brand b')) && await page.isVisible('#hLogo'));
     const navLabels = await page.$$eval('nav:visible button > span.lbl', (els) => els.map((e) => e.textContent));
-    ok('manager nav: Home, New report, Reports, Dashboard, More', navLabels.join('|') === 'Home|New report|Reports|Dashboard|More', navLabels.join('|'));
+    ok('4.6: manager nav: Home first, Reports, Dashboard and More, no New report', navLabels[0] === 'Home' && !navLabels.includes('New report') && ['Reports', 'Dashboard', 'More'].every((x) => navLabels.includes(x)), navLabels.join('|'));
     await page.waitForSelector('#hTiles .htile');
     await shot(page, '01-home-admin'); await fits(page, 'home');
     await page.click('nav:visible [data-v=more]'); await page.click('[data-go=admin]');
@@ -298,8 +298,16 @@ async function newPage(){
     // 4.4: with two trades in the crew the line asks how many of each did it; its workers are their sum
     const wt0 = await page.evaluate(() => state.data.trades[0].id), wt3 = await page.evaluate(() => state.data.trades[3].id);
     ok('4.4: a two-trade crew\'s work line asks how many of each trade did it, and works out the workers', (await page.$$('#eWork [data-wt]')).length === 2 && await page.$eval('#eWork [data-k=workers]', (i) => i.readOnly));
-    await page.fill('#eWork [data-wt="' + wt0 + '"]', '19'); await page.fill('#eWork [data-wt="' + wt3 + '"]', '3'); await page.fill('#eWork [data-k=hours]', '8');   // 22 x 8 + idle 4 x 2 = 184 = 23 x 8, every hour booked
+    // 4.6: the line fills in by itself from the crew, and follows the crew when it changes
+    ok('4.6: the work line takes the whole crew by itself (20 + 3)', await page.$eval('#eWork [data-wt="' + wt0 + '"]', (i) => i.value) === '20' && await page.$eval('#eWork [data-wt="' + wt3 + '"]', (i) => i.value) === '3' && await page.$eval('#eWork [data-k=workers]', (i) => i.value) === '23');
+    await (await st3.$('button[data-d="1"]')).click();
+    ok('4.6: adding a worker to the crew updates the work line at once', await page.$eval('#eWork [data-wt="' + wt3 + '"]', (i) => i.value) === '4' && await page.$eval('#eWork [data-k=workers]', (i) => i.value) === '24');
+    await (await st3.$('button[data-d="-1"]')).click();
+    ok('4.6: taking one off updates it too', await page.$eval('#eWork [data-wt="' + wt3 + '"]', (i) => i.value) === '3');
+    ok('4.6: the line\'s hours are worked out (8)', await page.$eval('#eWork [data-k=hours]', (i) => i.value) === '8');
+    await page.fill('#eWork [data-wt="' + wt0 + '"]', '19');
     ok('4.4: the line\'s workers are the sum of the trades (19 + 3 = 22)', await page.$eval('#eWork [data-k=workers]', (i) => i.value) === '22');
+    await page.fill('#eWork [data-wt="' + wt0 + '"]', '20');
     await shot(page, '57-work-line-trades');
     ok('the bar adds up workers', (await text(page, '#eSum')).includes('23'), await text(page, '#eSum'));
     ok('a foreman sees no norm figures on the form', !(await text(page, '#eWork')).includes('No norm set'));
@@ -309,14 +317,19 @@ async function newPage(){
     ok('idle causes are big picture tiles', (await page.$$('.tiles .tile')).length >= 5);
     await shot(page, '10-idle-tiles'); await fits(page, 'idle tiles');
     await page.click('.tile[data-id="' + other + '"]');
-    await page.fill('.idle-line [data-k=workers]', '4'); await page.fill('.idle-line [data-k=hours]', '2');
-    // 4.3: whose time was lost: the crew's trades are listed; nothing is picked while the crew has two trades
-    ok('4.3: the idle line lists the crew\'s two trades to pick from', (await page.$$eval('.idle-line [data-k=trade_id] option', (os) => os.filter((o) => o.value).length)) === 2
-      && await page.$eval('.idle-line [data-k=trade_id]', (x) => x.value === ''));
+    await page.fill('.idle-line [data-k=hours]', '2');
+    // 4.6: whose time was lost: the crew's trades are ticks; nothing is ticked while the crew has two trades
+    ok('4.6: the idle line lists the crew\'s two trades as ticks', (await page.$$('.idle-line [data-itick]')).length === 2 && !(await page.$('.idle-line [data-itick]:checked')));
     await sign(page, '#ePad'); await page.click('#eSubmit');
     ok('4.3: an idle line with no trade is stopped', (await text(page, '#eErr')).includes('pick the trade'), await text(page, '#eErr'));
-    await page.selectOption('.idle-line [data-k=trade_id]', await page.evaluate(() => state.data.trades[0].id));
+    await page.check('.idle-line [data-itick="' + wt0 + '"]');
+    ok('4.6: a ticked trade counts all its workers', await page.$eval('.idle-line [data-it="' + wt0 + '"]', (i) => i.value) === '20');
+    await page.check('.idle-line [data-itick="' + wt3 + '"]');
+    ok('4.6: one idle line can cover two trades (20 + 3 = 23 workers x 2 h = 46)', (await text(page, '.idle-line')).includes('46'), await text(page, '.idle-line'));
+    await page.uncheck('.idle-line [data-itick="' + wt3 + '"]');
+    await page.fill('.idle-line [data-it="' + wt0 + '"]', '4');
     ok('the idle line shows the lost man-hours', (await text(page, '.idle-line')).includes('8'));
+    ok('4.6: the work line\'s hours drop by the idle time at once (8 - 8/23 = 7.65)', await page.$eval('#eWork [data-k=hours]', (i) => i.value) === '7.65', await page.$eval('#eWork [data-k=hours]', (i) => i.value));
     await sign(page, '#ePad'); await page.click('#eSubmit');
     ok('Other with nothing typed is stopped', (await text(page, '#eErr')).includes('type the reason'), await text(page, '#eErr'));
     await page.fill('.idle-line [data-k=note]', 'Waiting for the hoist');
@@ -340,7 +353,7 @@ async function newPage(){
     ok('idle line, crane hours, line hours and the PDF are saved',
       (await A('select count(*)::int n from public.report_idle where report_id = $1 and note = $2', [r1, 'Waiting for the hoist']))[0].n === 1
       && (await A('select hours_used::float h from public.report_equipment where report_id = $1', [r1]))[0].h === 8
-      && (await A('select hours::float h from public.report_work where report_id = $1', [r1]))[0].h === 8
+      && Math.abs((await A('select hours::float h from public.report_work where report_id = $1', [r1]))[0].h - (8 - 8 / 23)) < 0.001
       && (await A("select count(*)::int n from public.report_photos where mime = 'application/pdf'"))[0].n === 1);
     await shot(page, '12-register-phone'); await fits(page, 'register');
     // a submitted report cannot be changed by the foreman
@@ -506,7 +519,10 @@ async function newPage(){
     await page.waitForFunction(() => document.querySelector('.modal') && document.querySelector('.modal').textContent.includes('Approved'));
     ok('the manager approves with a signature', (await A("select count(*)::int n from public.reports where status = 'approved'"))[0].n === 1);
     await closeModal(page);
-    // build 3.6: the manager's own crew report counts as approved when sent and goes into his own daily report
+    ok('4.6: the construction manager has no New report by default', !(await page.$('nav:visible [data-v=new]')));
+    // build 3.6: where the admin ticks it, the manager's own crew report counts as approved when sent and goes into his own daily report
+    await A("update public.role_permissions set allowed = true where role = 'manager' and perm = 'submit'");
+    await signOutUI(page); await signIn(page, 'm300'); await page.waitForSelector('nav:visible [data-v=new]');
     await page.click('nav:visible [data-v=new]'); await page.waitForSelector('#eTrades');
     if(await page.$('#eLoc')){ const lv = await page.$eval('#eLoc', (s) => [...s.options].map((o) => o.value).filter(Boolean)[0]); await page.selectOption('#eLoc', lv); }
     if(await page.$('#eFloorSel')) await page.selectOption('#eFloorSel', { index: 1 });
@@ -518,8 +534,12 @@ async function newPage(){
     ok('the manager\'s own crew report is approved when sent', (await A("select count(*)::int n from public.reports r join public.profiles p on p.id = r.author_id where p.role = 'manager' and r.status = 'approved' and r.self_approved"))[0].n === 1);
     await page.click('nav:visible [data-v=more]'); await page.click('[data-go=rollups]'); await page.waitForSelector('#ruNewM');
     ok('the menu says Daily reports up the line', (await text(page, '#view')).includes('Daily reports up the line'));
+    await page.click('#ruCatch'); await page.waitForSelector('#cuList table');
+    ok('4.6: catch up missed days lists the last 7 days, one daily report per day', (await page.$$('#cuList tbody tr')).length === 7 && (await page.$eval('#cuSend', (b) => b.disabled)));
+    await shot(page, '37c-catch-up');
+    await closeModal(page);
     await page.click('#ruNewM'); await page.waitForSelector('#ruPick input[data-own]');
-    ok('his own crew report is in the manager\'s daily report, ticked and marked', (await page.$eval('#ruPick input[data-own]', (i) => i.checked)) && (await text(page, '#ruPick')).includes('My own crew reports'));
+    ok('4.6: his own crew report sits with reports no engineer sent up, filed under the engineer, ticked', (await page.$eval('#ruPick input[data-own]', (i) => i.checked)) && (await text(page, '#ruPick')).includes('no engineer has sent up') && (await text(page, '#ruPick')).includes('Filed under engineer'));
     await shot(page, '37-manager-own-reports');
     await sign(page, '#ruPad'); await page.click('#ruSend'); await page.waitForSelector('.modal .signoffs');
     ok('4.5: the manager report shows activities with a Contractor column, and the contractor table', !!(await page.$('.modal .acttbl')) && (await page.$$eval('.modal .acttbl th', (a) => a.map((x) => x.textContent))).some((x) => x.startsWith('Contractor')) && (await text(page, '.modal')).includes('Contractors'));

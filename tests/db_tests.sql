@@ -933,7 +933,7 @@ do $$ declare d date := (now() at time zone 'Asia/Dubai')::date; dm date; tg uui
   perform t.ok('no target is due on a stopped day', not exists (select 1 from jsonb_array_elements(public.target_progress(t.id('wf'), dm, dm, t.id('loc_tb'))) x
       where (x ->> 'location_id')::uuid = t.id('loc_tb') and (x ->> 'target')::numeric > 0));
   select (x ->> 'target')::numeric into wk1 from jsonb_array_elements(public.target_progress(t.id('wf'), dm, dm + 6, t.id('loc_tb'))) x where (x ->> 'id')::uuid = tg;
-  perform t.ok('a weekly target shrinks by its stopped days', wk0 = 70 and abs(wk1 - 70.0 * (7 - (d - dm + 1)) / 7) < 0.05);
+  perform t.ok('a weekly target shrinks by its stopped days (none left on a Sunday)', wk0 = 70 and abs(coalesce(wk1, 0) - 70.0 * (7 - (d - dm + 1)) / 7) < 0.05);
   perform t.ok('the daily share after the stop is the rest of the shrunk week spread over the days left', d - dm >= 6 or abs(coalesce((select (x ->> 'target')::numeric
       from jsonb_array_elements(public.target_progress(t.id('wf'), d + 1, d + 1, t.id('loc_tb'))) x where (x ->> 'id')::uuid = tg), 0)
       - greatest(0, round((70.0 * (7 - (d - dm + 1)) / 7 - coalesce((select sum(w.quantity) from public.report_work w join public.reports r on r.id = w.report_id
@@ -990,6 +990,11 @@ select t.ok('adding and removing stops is kept in the log', exists (select 1 fro
 -- ================================================================ build 3.6
 -- a crew report from someone who sends the manager's daily report counts as approved when sent,
 -- goes up only in his own manager's daily report, and only once
+-- build 4.6: a construction manager sends no crew reports unless admin ticks it for him
+select t.login(t.id('mgr'));
+select t.fails('4.6: a construction manager cannot send a crew report by default', $q$ select public.save_report(t.report(gen_random_uuid(), t.id('loc_tb'), 6, 5) || '{"attachments":1}') $q$, 'NOT_ALLOWED_SUBMIT');
+select t.logout();
+update public.role_permissions set allowed = true where role = 'manager' and perm = 'submit' and site_id = t.id('wf');
 select t.login(t.id('mgr'));
 do $$ declare r jsonb; c jsonb; d date := (now() at time zone 'Asia/Dubai')::date; begin
   r := public.save_report(t.report(gen_random_uuid(), t.id('loc_tb'), 6, 5) || '{"attachments":1}');
@@ -1566,4 +1571,31 @@ end $$;
 select t.logout();
 select t.login(t.id('f1'));
 select t.fails('4.0: only a site admin can take a backup', $q$ select public.admin_backup(t.id('wf')) $q$, 'ADMINS_ONLY');
+select t.logout();
+
+-- ================================================================ build 4.6
+select t.login(t.id('eng'));
+do $$ declare r jsonb; c jsonb; d date := (now() at time zone 'Asia/Dubai')::date; begin
+  r := public.save_report((t.report(gen_random_uuid(), t.id('loc_ta'), 10, 14) - 'idle_workers') || jsonb_build_object('floor', 'L46', 'attachments', 1,
+    'work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 100, 'workers', 14, 'hours', 9.67)),
+    'idle', jsonb_build_array(jsonb_build_object('reason_id', t.id('idle_mat'), 'trade_id', t.id('trade_carp'), 'workers', 10, 'hours', 0.33),
+                              jsonb_build_object('reason_id', t.id('idle_mat'), 'trade_id', t.id('trade_help'), 'workers', 4, 'hours', 0.33))));
+  insert into t.ids values ('eown', (r ->> 'id')::uuid);
+  perform t.ok('4.6: an engineer''s own crew report is sent and approved by him', r ->> 'status' = 'approved'
+    and exists (select 1 from public.report_events where report_id = t.id('eown') and action = 'approve' and actor_id = t.id('eng')));
+  perform t.ok('4.6: work hours keep their decimals (9.67, worked out on the phone)', (select hours from public.report_work where report_id = t.id('eown')) = 9.67);
+  perform t.ok('4.6: idle time can be 20 minutes (0.33 h), one line per trade', (select count(*) from public.report_idle where report_id = t.id('eown') and hours = 0.33) = 2);
+  c := public.rollup_candidates(t.id('wf'), 'area', d);
+  perform t.ok('4.6: it is offered for his own area report', exists (select 1 from jsonb_array_elements(c -> 'locations') l, jsonb_array_elements(l -> 'reports') x
+    where (x ->> 'id')::uuid = t.id('eown') and (x ->> 'own')::boolean));
+  perform t.ok('4.6: an engineer''s list of reports up the line has no manager''s reports',
+    not exists (select 1 from jsonb_array_elements(public.list_rollups(t.id('wf'), '{}')) x where x ->> 'level' = 'manager'));
+end $$;
+select t.logout();
+select t.login(t.id('mgr'));
+do $$ declare c jsonb; d date := (now() at time zone 'Asia/Dubai')::date; begin
+  c := public.rollup_candidates(t.id('wf'), 'manager', d);
+  perform t.ok('4.6: a crew report no engineer has sent up is offered to the manager, filed under the engineer',
+    exists (select 1 from jsonb_array_elements(c -> 'own') x where (x ->> 'id')::uuid = t.id('eown') and not (x ->> 'mine')::boolean and x ? 'engineer'));
+end $$;
 select t.logout();

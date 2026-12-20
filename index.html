@@ -189,9 +189,16 @@ tr.tap:hover td{background:var(--soft)}
 svg.trend{width:100%;height:170px;display:block}
 .scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
 table{width:100%;border-collapse:collapse;font-size:14.5px}
-th{text-align:start;font-size:12.5px;color:var(--muted);font-weight:700;padding:7px 6px;border-bottom:1.5px solid var(--line);white-space:nowrap}
-td{padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:middle}
-td.n,th.n{text-align:end;white-space:nowrap}
+/* build 4.6: every table has lines round every cell, so each figure stays in its own box; headers wrap */
+th{text-align:start;font-size:12.5px;color:var(--muted);font-weight:700;padding:7px 8px;border:1px solid #d9d2cb;background:#f6f2ee;white-space:normal;vertical-align:bottom;line-height:1.25}
+td{padding:8px 8px;border:1px solid #e3ddd7;vertical-align:middle;overflow-wrap:anywhere}
+td.n,th.n{text-align:end}
+td.n{white-space:nowrap}
+td .badge{white-space:nowrap}
+.eff-c{display:inline-block;min-width:44px;text-align:center;font-weight:800;border-radius:6px;padding:2px 6px}
+.st-ic{font-size:18px;line-height:1}
+.tlegend{font-size:12.5px;color:var(--muted);margin:6px 2px 0;display:flex;flex-wrap:wrap;gap:4px 14px}
+.tlegend span{white-space:nowrap}
 
 /* register: spreadsheet-like */
 .sheet{border:1px solid var(--line);border-radius:10px;background:#fff;overflow:auto;max-height:calc(100vh - 250px)}
@@ -313,6 +320,14 @@ tr.subrow td{font-size:13px;color:var(--muted);padding-top:0;border-top:0}
 tr.subrow b{color:var(--ink);font-weight:600}
 .acttbl tr.grp td{border-top:2px solid var(--line)}
 .idlewho{margin-top:8px;font-size:13.5px}.idlewho p{margin:3px 0}
+/* build 4.6: worked-out values look different from typed ones; idle lines tick several trades */
+input.autov{background:#f3f8f4;color:#24553a;font-weight:600}
+.wtrades .wt.auto input{background:#f3f8f4;color:#24553a}
+.itrades{display:flex;flex-wrap:wrap;gap:8px}
+.itrades .it{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:10px;padding:4px 8px;background:#fff}
+.itrades .it.on{border-color:var(--green);background:#f3f8f4}
+.itrades .it .chk{margin:0;min-height:40px}
+.itrades .it input[type=number]{width:72px;min-height:40px}
 .tip{display:flex;gap:8px;align-items:flex-start;background:#fff8e6;border:1px solid #e9c46a;border-radius:10px;padding:9px 11px;margin:6px 0 10px;font-size:14.5px;font-weight:500;color:var(--ink)}
 .card.c-where{border-top:4px solid #5b7fa6} .card.c-labour{border-top:4px solid var(--red)} .card.c-work{border-top:4px solid var(--green)}
 .card.c-idle{border-top:4px solid var(--amber)} .card.c-equip{border-top:4px solid #6c5b9e} .card.c-notes{border-top:4px solid var(--muted)}
@@ -411,6 +426,7 @@ header.top .brand b,header.top .brand button{display:block;max-width:100%;overfl
   .sheet.cards tbody tr{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;border:1px solid var(--line);border-radius:12px;margin-bottom:8px;padding:8px 10px}
   .sheet.cards tbody tr:nth-child(even){background:#fff}
   .sheet.cards td{border:0;padding:2px 0;white-space:normal}
+  .sheet.cards th{border:0}
   .sheet.cards td.wrap{min-width:0}
   .bar{grid-template-columns:minmax(70px,38%) minmax(0,1fr) 50px}
   .kpis{gap:8px}
@@ -605,6 +621,7 @@ h3.rk{font-size:14px;margin:12px 0 4px;color:var(--muted)}
 <script src="supabase.js"></script>
 <script src="lang.js"></script>
 <script src="tools.js"></script>
+<script src="glossary.js"></script>
 <script src="flow.js"></script>
 <script src="app.js"></script>
 </body>

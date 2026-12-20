@@ -1,6 +1,6 @@
 # AHCD Productivity Tracker
 
-Build 4.5. A phone app for daily labour and productivity reports on construction sites. It runs on
+Build 4.6. A phone app for daily labour and productivity reports on construction sites. It runs on
 **Netlify** (the app) and **Supabase** (the database, sign-in and photos), the same way as the Site
 Observation Tracker, and installs on a phone from the browser. It has no build step and no other server.
 
@@ -80,6 +80,20 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
     and Consultant each on its own line. The daily summary prints on one A4 page.
   - Netlify's "Powered by Netlify" badge: turn it off under Project configuration › General › Powered by Netlify
     badge (if the plan allows); it is kept out of prints.
+- **Build 4.6 (figures that follow each other, simpler norms, managers approve instead of reporting):**
+  - The report form updates live: change the crew and each activity's "who did it" counts follow, up or down;
+    change or fix idle time and the hours follow. Work-line hours are worked out for you (10 h with 1 h idle gives 9),
+    per trade, so idle for masons does not take hours off the helpers. Type your own hours and ↺ brings back the worked-out figure.
+  - One idle line can cover several trades: tick the trades, and each defaults to the whole of that trade (change the count if fewer).
+  - Norms say plainly what they are: work ONE worker does in ONE hour, not money, with a worked example that updates as you type.
+  - Units come from a dropdown; the site admin keeps the list (Settings, Units).
+  - New activities: type the English name and Hindi, Urdu and Arabic fill in from a built-in site glossary (words it does not know stay empty to type).
+  - Every table has grid lines and wrapping headers; efficiency shows only the coloured %, status only an icon, with a legend under the table.
+  - Construction managers no longer write crew reports (the admin can tick it back). A manager can approve crew reports in an
+    engineer's place; those stay filed under that engineer and show in the manager's daily report as "no engineer has sent up".
+  - An engineer's own crew report is approved when he sends it and goes into his area report; engineers see their own and their
+    crews' daily reports, not the manager's. The up-the-line picker shows only that day's reports, today by default.
+  - Catch up missed days: pick a date range, sign once, and one daily report is sent for each day with that day's reports only.
 - **Build 4.5 (who did what, reports by level, one-tap sign-off, tips on every number):**
   - Verify and approve in one tap, on crew reports and area reports: review, comment, sign once. The sign-offs show
     one "Verified and approved" line with one signature. "Verify only" stays for passing a report up.
@@ -298,7 +312,7 @@ using the norm in force on the report date. It is never an average of percentage
 
 | Path | What it is |
 | --- | --- |
-| `index.html`, `app.js`, `tools.js`, `flow.js`, `lang.js`, `config.js`, `supabase.js`, `sw.js`, `manifest.json`, icons, `vendor/` | The app. Upload these to Netlify. |
+| `index.html`, `app.js`, `tools.js`, `glossary.js`, `flow.js`, `lang.js`, `config.js`, `supabase.js`, `sw.js`, `manifest.json`, icons, `vendor/` | The app. Upload these to Netlify. |
 | `vendor/qrcode.js` | QR code maker (MIT licence, Kazuhiko Arase). |
 | `config.js` | Your Supabase project URL and publishable key. The only file you edit. |
 | `lang.js` | Screen words in four languages (Hindi, Urdu, Arabic machine-translated: please have them checked). |
@@ -337,8 +351,8 @@ an ID that was switched off is brought back.
 
 ## Checks
 
-- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (518 checks).
-- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (237 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
+- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (525 checks).
+- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (246 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
 
 ## Planned (not built yet)
 
@@ -349,7 +363,7 @@ an ID that was switched off is brought back.
 
 ## Status
 
-Build 4.5 is ready to field-test. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
+Build 4.6 is ready to field-test. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
 re-run). It has been checked on a local copy of the database and in phone-sized and computer-sized browsers,
 not yet on a live Supabase project or on real phones. The productivity norms start empty and are agreed per activity, and Hindi, Urdu and
 Arabic need checking by site staff.

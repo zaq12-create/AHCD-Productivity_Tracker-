@@ -299,6 +299,8 @@ create index if not exists notifications_user on public.notifications (user_id, 
 alter table public.report_work add column if not exists hours numeric(4,1);
 alter table public.report_work drop constraint if exists report_work_hours_ok;
 alter table public.report_work add constraint report_work_hours_ok check (hours is null or hours between 0.5 and 28);
+-- build 4.6: a work line's hours are worked out for you (idle time taken off), so they keep more decimals
+alter table public.report_work alter column hours type numeric(8,4);
 
 -- Idle time, one line per cause: how many workers stood idle and for how long. Lost man-hours = workers x hours.
 -- reports.idle_workers / idle_reason_id / idle_other stay filled (total and first cause) for older screens.
@@ -312,6 +314,10 @@ create table if not exists public.report_idle (
   line_no integer not null default 0
 );
 create index if not exists report_idle_report on public.report_idle (report_id);
+-- build 4.6: idle time can be a quarter of an hour (20 minutes = 0.33 h)
+alter table public.report_idle alter column hours type numeric(6,2);
+alter table public.report_idle drop constraint if exists report_idle_hours_check;
+alter table public.report_idle add constraint report_idle_hours_check check (hours between 0.25 and 28);
 -- build 4.3: whose time was lost: the trade of the idle workers (e.g. steel fixers waiting for material while the
 -- carpenters worked). Costed at that trade's rate. Lines sent before 4.3 have none and use the crew's average.
 alter table public.report_idle add column if not exists trade_id uuid references public.trades (id);
@@ -467,6 +473,8 @@ alter table public.sites add column if not exists plant_team boolean not null de
 -- build 4.5: each Reports tab shows what comes up to that person (engineer: crew reports; construction manager:
 -- engineers' area reports; PM and executives: the manager report, plant and QS reports). Off: everyone sees crew reports.
 alter table public.sites add column if not exists reports_by_level boolean not null default true;
+-- build 4.6: the units an activity can be measured in, picked from a list that admin keeps
+alter table public.sites add column if not exists units text[] not null default array['m²','m³','m','kg','t','no','set','bag'];
 alter table public.sites add column if not exists plant_due_time time;
 do $$ begin alter table public.sites add constraint sites_b34_ok check (ot_factor between 1 and 3 and days_off <@ '{1,2,3,4,5,6,7}'::smallint[]);
 exception when duplicate_object then null; end $$;
@@ -707,7 +715,7 @@ on conflict (key) do update set label = excluded.label, sort_order = excluded.so
 create or replace function private.default_allowed(p_role text, p_perm text)
 returns boolean language sql immutable set search_path = '' as $$
   select case p_perm
-    when 'submit'         then p_role in ('chargehand','super_foreman','engineer','manager')
+    when 'submit'         then p_role in ('chargehand','super_foreman','engineer')   -- build 4.6: not the construction manager
     when 'view_location'  then true
     when 'edit_own'       then p_role in ('engineer','manager')   -- charge hands and foremen change a report only when it is returned to them
     when 'verify'         then p_role in ('engineer','manager')   -- build 3.3: the engineer checks and approves crew reports,
@@ -1125,7 +1133,7 @@ begin
   end if;
   if exists (select 1 from jsonb_array_elements(v_idle) x where coalesce((x ->> 'workers')::integer, 0) > v_workers) then raise exception 'TOO_MANY_IDLE'; end if;
   if exists (select 1 from jsonb_array_elements(v_idle) x where coalesce((x ->> 'workers')::integer, 0) < 1
-             or coalesce((x ->> 'hours')::numeric, 0) < 0.5 or (x ->> 'hours')::numeric > greatest(v_hours + greatest(v_late_h, 0), 0.5)) then
+             or coalesce((x ->> 'hours')::numeric, 0) < 0.25 or (x ->> 'hours')::numeric > greatest(v_hours + greatest(v_late_h, 0), 0.5)) then
     raise exception 'IDLE_LINE_INCOMPLETE' using hint = 'Every idle line needs workers and hours (up to the hours worked).';
   end if;
   -- build 4.3: an idle line's trade must be in the crew (not operators or riggers); no more idle people than the trade has,
@@ -1157,7 +1165,7 @@ begin
     raise exception 'WORK_TRADES' using hint = 'Each activity: how many of each trade of the crew worked on it, adding up to its workers.';
   end if;
   if exists (select 1 from (
-         select y ->> 'trade_id' tid, sum((y ->> 'workers')::integer * coalesce(nullif(w ->> 'hours', '')::numeric, v_hours)) mh
+         select y ->> 'trade_id' tid, sum((y ->> 'workers')::integer * coalesce(nullif(y ->> 'hours', '')::numeric, nullif(w ->> 'hours', '')::numeric, v_hours)) mh
          from jsonb_array_elements(coalesce(p -> 'work', '[]')) w cross join lateral jsonb_array_elements(coalesce(w -> 'trades', '[]')) y group by 1) z
        where z.mh + coalesce((select sum((x ->> 'workers')::integer * (x ->> 'hours')::numeric) from jsonb_array_elements(v_idle) x where x ->> 'trade_id' = z.tid), 0)
              > (select coalesce(sum((l ->> 'workers')::integer), 0) from jsonb_array_elements(coalesce(p -> 'labour', '[]')) l
@@ -1278,7 +1286,8 @@ begin
 
   insert into public.report_work (report_id, activity_id, quantity, workers, line_no, hours, trades)
   select v_id, a.id, (x.v ->> 'quantity')::numeric, (x.v ->> 'workers')::integer, x.n, nullif(x.v ->> 'hours', '')::numeric,
-         (select coalesce(jsonb_agg(jsonb_build_object('trade_id', (y ->> 'trade_id')::uuid, 'workers', (y ->> 'workers')::integer)), '[]')
+         (select coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('trade_id', (y ->> 'trade_id')::uuid, 'workers', (y ->> 'workers')::integer,
+                                          'hours', round(nullif(y ->> 'hours', '')::numeric, 4)))), '[]')
           from jsonb_array_elements(coalesce(x.v -> 'trades', '[]')) y where coalesce((y ->> 'workers')::integer, 0) > 0)
   from jsonb_array_elements(coalesce(p -> 'work', '[]')) with ordinality x(v, n)
   join public.activities a on a.id = (x.v ->> 'activity_id')::uuid and (a.site_id is null or a.site_id = v_loc.site_id);
@@ -1310,7 +1319,8 @@ begin
           left(coalesce(p ->> 'note', ''), 1000));
   -- build 3.6: whoever sends the manager's daily report needs no one to approve his own crew report:
   -- it counts as approved when he signs and sends it, is marked self-approved, and goes into his own daily report
-  if v_action in ('submit', 'resubmit') and private.can(v_loc.site_id, 'manager_report') then
+  -- build 4.6: the same for the engineer: his own crew report is sent and approved by him, and goes into his area report
+  if v_action in ('submit', 'resubmit') and (private.can(v_loc.site_id, 'manager_report') or private.can(v_loc.site_id, 'area_report')) then
     update public.reports set status = 'approved', self_approved = true, updated_at = now() where id = v_id;
     insert into public.report_events (report_id, action, actor_id, actor_name, actor_role, signature, comment)
     values (v_id, 'approve', v_me.id, v_me.full_name, v_me.role, p ->> 'signature', 'Own report: counts as approved when sent');
@@ -1476,7 +1486,7 @@ begin
              from public.report_late x join public.trades t on t.id = x.trade_id where x.report_id = v_r.id),
     'work', (select coalesce(jsonb_agg(jsonb_build_object('activity_id', a.id, 'key', a.key, 'labels', a.labels, 'unit', a.unit,
                 'quantity', wl.quantity, 'workers', wl.workers, 'hours', wl.hours, 'own_hours', rw.hours, 'rate', wl.rate, 'target', round(wl.target, 2),
-                'trades', (select coalesce(jsonb_agg(jsonb_build_object('trade_id', t.id, 'key', t.key, 'labels', t.labels, 'workers', (y ->> 'workers')::integer) order by t.sort_order), '[]')
+                'trades', (select coalesce(jsonb_agg(jsonb_build_object('trade_id', t.id, 'key', t.key, 'labels', t.labels, 'workers', (y ->> 'workers')::integer, 'hours', (y ->> 'hours')::numeric) order by t.sort_order), '[]')
                            from jsonb_array_elements(rw.trades) y join public.trades t on t.id = (y ->> 'trade_id')::uuid),
                 'eff', case when wl.target > 0 then round(wl.quantity / wl.target, 4) end) order by rw.line_no), '[]')
              from private.work_lines(array[v_r.id]) wl join public.report_work rw on rw.id = wl.work_id join public.activities a on a.id = wl.activity_id),
@@ -1554,6 +1564,15 @@ create or replace function private.late_h(p_report uuid, p_trade uuid)
 returns numeric language plpgsql stable security definer set search_path = '' as $$
 begin return private.late_ot(p_report, p_trade) + private.late_n(p_report, p_trade); end $$;
 revoke execute on function private.late_h(uuid, uuid), private.late_ot(uuid, uuid), private.late_n(uuid, uuid) from public, anon, authenticated;
+
+-- build 4.6: the engineer(s) looking after a place, for crew reports a manager files in the engineer's place
+create or replace function private.location_engineers(p_loc uuid)
+returns text language sql stable security definer set search_path = '' as $$
+  select coalesce(string_agg(p.full_name, ', ' order by p.full_name), '')
+  from public.user_locations ul join public.profiles p on p.id = ul.user_id and p.active and p.role = 'engineer'
+  where ul.location_id = p_loc
+$$;
+revoke execute on function private.location_engineers(uuid) from public, anon, authenticated;
 
 create or replace function private.contractor_table(p_ids uuid[], p_lang text)
 returns jsonb language sql stable security definer set search_path = '' as $$
@@ -2307,7 +2326,7 @@ returns jsonb language sql stable set search_path = '' as $$
     'default_hours', s.default_hours, 'cutoff_time', to_char(s.cutoff_time, 'HH24:MI'), 'photos_required', s.photos_required,
     'idle_remark_pct', s.idle_remark_pct, 'latitude', s.latitude, 'longitude', s.longitude, 'midday_break', s.midday_break,
     'area_due_time', to_char(s.area_due_time, 'HH24:MI'), 'manager_due_time', to_char(s.manager_due_time, 'HH24:MI'),
-    'days_off', to_jsonb(s.days_off), 'ot_factor', s.ot_factor, 'offday_factor', s.offday_factor, 'plant_team', s.plant_team, 'reports_by_level', s.reports_by_level, 'plant_due_time', to_char(s.plant_due_time, 'HH24:MI'),
+    'days_off', to_jsonb(s.days_off), 'ot_factor', s.ot_factor, 'offday_factor', s.offday_factor, 'plant_team', s.plant_team, 'reports_by_level', s.reports_by_level, 'units', to_jsonb(s.units), 'plant_due_time', to_char(s.plant_due_time, 'HH24:MI'),
     'updated_at', s.settings_updated_at, 'updated_by', s.settings_updated_by)
 $$;
 
@@ -2374,6 +2393,8 @@ begin
     offday_factor = case when p ? 'offday_factor' then (p ->> 'offday_factor')::numeric else offday_factor end,
     plant_team = case when p ? 'plant_team' then coalesce((p ->> 'plant_team')::boolean, false) else plant_team end,
     reports_by_level = case when p ? 'reports_by_level' then coalesce((p ->> 'reports_by_level')::boolean, true) else reports_by_level end,
+    units = case when jsonb_typeof(p -> 'units') = 'array' and jsonb_array_length(p -> 'units') between 1 and 40
+                 then (select array_agg(distinct left(trim(u), 12)) from jsonb_array_elements_text(p -> 'units') u where trim(u) <> '') else units end,
     plant_due_time = case when p ? 'plant_due_time' then nullif(trim(p ->> 'plant_due_time'), '')::time else plant_due_time end,
     settings_updated_at = now(), settings_updated_by = (select full_name from public.profiles where id = (select auth.uid()))
   where id = p_site;
@@ -3208,9 +3229,11 @@ begin
     return jsonb_build_object(
       'locations', (select coalesce(jsonb_agg(jsonb_build_object('id', l.id, 'name', l.name, 'code', l.code,
           'reports', (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'code', r.report_code, 'author', r.author_name, 'floor', r.floor,
-                         'workers', r.workers, 'status', r.status,
-                         'used_in', (select x.code from public.rollups x where r.id = any (x.report_ids) and x.level = 'area' and x.status <> 'returned' limit 1)) order by r.report_code), '[]')
-                      from public.reports r where r.location_id = l.id and r.report_date = p_date and r.status <> 'returned' and not r.self_approved
+                         'workers', r.workers, 'status', r.status, 'own', r.author_id = v_me,
+                         'used_in', (select x.code from public.rollups x where r.id = any (x.report_ids) and x.status <> 'returned'
+                                       and (x.level = 'area' or not exists (select 1 from public.rollups c where c.id = any (x.child_ids) and r.id = any (c.report_ids))) limit 1)) order by r.report_code), '[]')
+                      from public.reports r where r.location_id = l.id and r.report_date = p_date and r.status <> 'returned'
+                        and (not r.self_approved or r.author_id = v_me)
                         and private.can_see_report(r.id))
         ) order by l.sort_order, l.code), '[]')
         from public.locations l where l.site_id = p_site and l.active and l.id in (select private.my_locations(p_site))),
@@ -3224,11 +3247,16 @@ begin
                     'used_in', (select m.code from public.rollups m where x.id = any (m.child_ids) and m.level = 'manager' and m.status <> 'returned' limit 1)) order by x.title), '[]')
                 from public.rollups x where x.site_id = p_site and x.level = 'area' and x.report_date = p_date
                   and (x.author_id in (select private.team_of(p_site, v_me)) or private.can(p_site, 'review_area'))),
-      -- build 3.6: my own crew reports of the day go straight into my daily report
+      -- build 4.6: approved crew reports of the day that are in no engineer's report (the engineer was away), and the
+      -- manager's own from before 4.6. They are filed under the engineer of that place.
       'own', (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'code', r.report_code, 'location', l.name, 'floor', r.floor, 'workers', r.workers, 'status', r.status,
-                    'used_in', (select m.code from public.rollups m where r.id = any (m.report_ids) and m.level = 'manager' and m.status <> 'returned' limit 1)) order by r.report_code), '[]')
+                    'author', r.author_name, 'mine', r.author_id = v_me, 'engineer', private.location_engineers(l.id),
+                    'used_in', (select m.code from public.rollups m where r.id = any (m.report_ids) and m.level = 'manager' and m.status <> 'returned' limit 1)) order by l.sort_order, r.report_code), '[]')
               from public.reports r join public.locations l on l.id = r.location_id
-              where r.site_id = p_site and r.report_date = p_date and r.author_id = v_me and r.self_approved and r.status = 'approved'),
+              where r.site_id = p_site and r.report_date = p_date and r.status = 'approved'
+                and ((r.author_id = v_me and r.self_approved)
+                     or (l.id in (select private.my_locations(p_site))
+                         and not exists (select 1 from public.rollups x where x.level = 'area' and x.status <> 'returned' and r.id = any (x.report_ids))))),
       'mine', (select coalesce(jsonb_agg(jsonb_build_object('id', x.id, 'title', x.title, 'status', x.status, 'code', x.code)), '[]')
                from public.rollups x where x.site_id = p_site and x.level = 'manager' and x.report_date = p_date and x.author_id = v_me));
   end if;
@@ -3257,8 +3285,11 @@ begin
       and private.can_see_report(r.id);
     if cardinality(v_ids) = 0 then raise exception 'NOTHING_TO_SEND' using hint = 'Pick at least one crew report.'; end if;
     -- build 3.6: a crew report goes up in one engineer's daily report only; self-approved reports go in the manager's own
-    if exists (select 1 from public.reports where id = any (v_ids) and self_approved) then raise exception 'NOT_ALLOWED'; end if;
-    if exists (select 1 from public.rollups x where x.level = 'area' and x.status <> 'returned' and x.id is distinct from v_id and x.report_ids && v_ids) then
+    if exists (select 1 from public.reports where id = any (v_ids) and self_approved and author_id <> v_me.id) then raise exception 'NOT_ALLOWED'; end if;
+    if exists (select 1 from public.rollups x where x.level = 'area' and x.status <> 'returned' and x.id is distinct from v_id and x.report_ids && v_ids)
+       -- build 4.6: or the manager already put it in his report while the engineer was away
+       or exists (select 1 from public.rollups m cross join unnest(m.report_ids) u where m.level = 'manager' and m.status <> 'returned' and u = any (v_ids)
+                  and not exists (select 1 from public.rollups c where c.id = any (m.child_ids) and u = any (c.report_ids))) then
       raise exception 'ALREADY_SENT' using hint = 'One of these reports is already in another daily report.'; end if;
     if exists (select 1 from public.reports where id = any (v_ids) and status <> 'approved') then
       raise exception 'NOT_ALL_APPROVED' using hint = 'Approve every crew report first, or leave it out.'; end if;
@@ -3268,8 +3299,12 @@ begin
     select coalesce(array_agg(x.id), '{}') into v_kids from public.rollups x
     where x.site_id = p_site and x.level = 'area' and x.report_date = v_date and x.id in (select (jsonb_array_elements_text(coalesce(p -> 'child_ids', '[]')))::uuid);
     -- build 3.6: plus the manager's own self-approved crew reports of that day
+    -- build 4.6: and approved crew reports that are in no engineer's report (the engineer was away)
     select coalesce(array_agg(r.id), '{}') into v_own from public.reports r
-    where r.site_id = p_site and r.report_date = v_date and r.author_id = v_me.id and r.self_approved and r.status = 'approved'
+    where r.site_id = p_site and r.report_date = v_date and r.status = 'approved'
+      and ((r.author_id = v_me.id and r.self_approved)
+           or (r.location_id in (select private.my_locations(p_site))
+               and not exists (select 1 from public.rollups x where x.level = 'area' and x.status <> 'returned' and r.id = any (x.report_ids))))
       and r.id in (select (jsonb_array_elements_text(coalesce(p -> 'report_ids', '[]')))::uuid);
     if cardinality(v_kids) + cardinality(v_own) = 0 then raise exception 'NOTHING_TO_SEND' using hint = 'Pick at least one report.'; end if;
     if exists (select 1 from public.rollups where id = any (v_kids) and status <> 'approved') then
@@ -3335,7 +3370,7 @@ begin
     from (select * from public.rollups x where x.site_id = p_site
             and (f ->> 'from' is null or x.report_date >= (f ->> 'from')::date) and (f ->> 'to' is null or x.report_date <= (f ->> 'to')::date)
             and (coalesce(f ->> 'level', '') = '' or x.level = f ->> 'level')
-            and (x.author_id = v_me or x.author_id in (select private.team_of(p_site, v_me)) or private.can(p_site, 'review_area')
+            and (x.author_id = v_me or (x.level = 'area' and x.author_id in (select private.team_of(p_site, v_me))) or private.can(p_site, 'review_area')
                  or private.can(p_site, 'exec_dashboard') or private.can(p_site, 'send_back') or private.can(p_site, 'flag') or private.is_site_admin(p_site)
                  or (x.level = 'area' and private.can(p_site, 'manager_report')))
             order by x.report_date desc, x.sent_at desc limit least(coalesce((f ->> 'limit')::integer, 100), 300)) x);
@@ -3356,6 +3391,13 @@ begin
     'figures', private.crew_figures(x.report_ids, v_lang),
     'children', (select coalesce(jsonb_agg(jsonb_build_object('id', c.id, 'code', c.code, 'title', c.title, 'author', c.author_name, 'status', c.status,
                    'figures', private.crew_figures(c.report_ids, v_lang)) order by c.title), '[]') from public.rollups c where c.id = any (x.child_ids)),
+    -- build 4.6: crew reports in a manager report with no engineer's report, by place and its engineer
+    'loose', (select coalesce(jsonb_agg(jsonb_build_object('location', z.name, 'engineer', private.location_engineers(z.location_id),
+                   'figures', private.crew_figures(z.ids, v_lang)) order by z.sort_order), '[]')
+              from (select r.location_id, l.name, l.sort_order, array_agg(r.id) ids from public.reports r join public.locations l on l.id = r.location_id
+                    where x.level = 'manager' and r.id = any (x.report_ids)
+                      and not exists (select 1 from public.rollups c where c.id = any (x.child_ids) and r.id = any (c.report_ids))
+                    group by 1, 2, 3) z),
     'changed', exists (select 1 from unnest(x.report_ids) u left join public.reports r on r.id = u where r.id is null or r.updated_at > x.sent_at or r.status <> 'approved'),
     'events', (select coalesce(jsonb_agg(jsonb_build_object('action', e.action, 'name', e.actor_name, 'role', e.actor_role, 'signature', e.signature,
                  'comment', e.comment, 'at', e.at) order by e.at), '[]') from public.rollup_events e where e.rollup_id = x.id),
@@ -3776,7 +3818,7 @@ language sql stable security definer set search_path = '' as $$
   w as (select w.id, w.report_id, w.workers * coalesce(w.hours, r.normal_hours + r.ot_hours) mh,
                (select case when count(*) > 0 and bool_and(k.v is not null) then sum(k.v) end
                 from jsonb_array_elements(w.trades) y
-                cross join lateral (select (y ->> 'workers')::integer * coalesce(w.hours, r.normal_hours + r.ot_hours) * private.trade_mh_cost(r.id, (y ->> 'trade_id')::uuid) v) k) own
+                cross join lateral (select (y ->> 'workers')::integer * coalesce((y ->> 'hours')::numeric, w.hours, r.normal_hours + r.ot_hours) * private.trade_mh_cost(r.id, (y ->> 'trade_id')::uuid) v) k) own
         from public.report_work w join public.reports r on r.id = w.report_id left join public.agencies g on g.id = r.agency_id
         where w.report_id = any (p_ids) and g.kind is distinct from 'sub'),
   pool as (select c.report_id, (c.cost - coalesce(ic.cost, 0) - coalesce(sum(w.own), 0))
@@ -5207,6 +5249,12 @@ do $$ begin
     update public.role_permissions set allowed = private.default_allowed(role, perm)
     where perm in ('see_costs', 'set_rates', 'set_norms', 'qs_edit', 'qs_approve');
     insert into private.applied_changes (key) values ('b40_cost_rates_norms');
+  end if;
+end $$;
+do $$ begin
+  if not exists (select 1 from private.applied_changes where key = 'b46_manager_no_crew') then
+    update public.role_permissions set allowed = false where role = 'manager' and perm = 'submit';
+    insert into private.applied_changes (key) values ('b46_manager_no_crew');
   end if;
 end $$;
 do $$ begin
