@@ -1,0 +1,5 @@
+# A tunnel program carries visitors to this server; no port is open to the internet.
+services:
+  web:
+    ports:
+      - "127.0.0.1:${AHCD_LOCAL_PORT}:80"

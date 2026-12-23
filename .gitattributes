@@ -1,0 +1,5 @@
+server/ahcd-windows.cmd -text
+server/ahcd text eol=lf
+server/*.yml text eol=lf
+server/caddy/* text eol=lf
+sql/*.sql text eol=lf
