@@ -1,0 +1,31 @@
+# The app and its data on one address: the three data paths go to the database services,
+# everything else is an app file.
+(app) {
+	encode zstd gzip
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		Referrer-Policy same-origin
+		Content-Security-Policy "frame-ancestors 'self'"
+	}
+
+	# Used only inside the server, when files are moved over.
+	@inside path /storage/v1/s3 /storage/v1/s3/*
+	handle @inside {
+		respond 404
+	}
+
+	@data path /auth/v1/* /rest/v1/* /storage/v1/*
+	handle @data {
+		reverse_proxy api-gw:8000 {
+			header_up X-Real-IP {client_ip}
+		}
+	}
+
+	handle {
+		root * /srv
+		# Phones ask each time whether a file changed, so a new build shows at once.
+		header Cache-Control no-cache
+		file_server
+	}
+}

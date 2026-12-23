@@ -341,6 +341,19 @@ Only two things to do: run one SQL file in Supabase, and drag one folder into Ne
 There is no Edge Function: adding people, resetting passwords and switching people off are database functions
 that only site admins can use, so no secret key exists anywhere in the app.
 
+## Hosting it yourself
+
+The `server` folder runs the app, the database, sign-in and photos on one computer of your own, with free
+software: Docker Engine, self-hosted Supabase (pinned release) and Caddy. The app files are the same; the server
+fills in `config.js` for itself.
+
+- **Trial on a Windows PC:** install Ubuntu inside Windows (`wsl --install -d Ubuntu`), then double-click
+  `server/ahcd-windows.cmd` and choose 1. It gives a temporary link for phones.
+- **Real server on Ubuntu Server LTS:** `sudo bash server/ahcd install`, then `sudo ahcd help` for the rest:
+  `move-data` (copies people, passwords, reports and photos from Supabase cloud, which is only read),
+  `backup`, `restore`, `update`, `status`.
+- **Check a server:** `ADDRESS=... LOGIN=... PASSWORD=... node tests/server_smoke.js fill` on a test server only.
+
 ## Adding people
 
 More › Admin › People › **Add a person**: employee ID (for example `WF1234`) or email, name, role, locations

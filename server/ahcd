@@ -1,0 +1,367 @@
+#!/usr/bin/env bash
+# AHCD Productivity Tracker on your own server: one command for everything.
+# Run "sudo bash server/ahcd help" for the list. The guide explains each step in plain words.
+set -euo pipefail
+
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"; HERE="$(dirname "$SELF")"
+export AHCD_DIR="${AHCD_DIR:-/opt/ahcd-productivity}"
+SB="$AHCD_DIR/supabase"; ENVF="$SB/.env"; BACKUPS="$AHCD_DIR/backups"
+SUPABASE_TAG="self-hosted/v0.8.7"      # the Supabase release this was tested with
+APP_FILES="index.html app.js flow.js tools.js lang.js glossary.js config.js supabase.js sw.js manifest.json icon-192.png icon-512.png logo.png vendor"
+KEEP_DAYS=14
+WORK=""                                # a scratch folder while data is moved; always removed at the end
+
+say(){ printf '\n\033[1m%s\033[0m\n' "$*"; }
+die(){ printf '\nSTOPPED: %s\n' "$*" >&2; exit 1; }
+ask(){ local v; read -r -p "$1 " v; printf '%s' "$v"; }
+ask_secret(){ local v; read -r -s -p "$1 " v; echo >&2; printf '%s' "$v"; }
+on_windows(){ grep -qi microsoft /proc/version; }     # inside Ubuntu on Windows, for the trial
+installed(){ [ -f "$AHCD_DIR/.installed" ]; }
+tidy(){ rm -rf "$WORK"; dc up -d --wait >/dev/null 2>&1 || echo "The server did not start again. Run: sudo ahcd start"; }
+need_install(){ installed || die "The server is not set up yet. Run: sudo bash server/ahcd install"; }
+dc(){ ( cd "$SB" && docker compose "$@" ); }
+getv(){ sed -n "s/^$1=//p" "$ENVF" | tail -1; }
+setv(){ # setv NAME VALUE: writes one line of the settings file, whatever characters the value has
+  local tmp; tmp="$(mktemp "$SB/.env.XXXX")"; grep -v "^$1=" "$ENVF" > "$tmp" || true
+  printf '%s=%s\n' "$1" "$2" >> "$tmp"; chmod 600 "$tmp"; mv "$tmp" "$ENVF"; }
+# The database role "postgres" is the one Supabase's own SQL Editor uses.
+sql(){ dc exec -T db psql -X -q -U postgres -d postgres -v ON_ERROR_STOP=1 "$@"; }
+
+# ------------------------------------------------------------------ setting up
+check_machine(){
+  [ "$(id -u)" = 0 ] || die "Run this with sudo in front."
+  local mem disk; mem=$(awk '/MemTotal/{print int($2/1048576+0.5)}' /proc/meminfo)
+  mkdir -p "$AHCD_DIR"; disk=$(df -BG --output=avail "$AHCD_DIR" | tail -1 | tr -dc 0-9)
+  [ "$mem" -ge 4 ] || die "This computer has ${mem} GB of memory. It needs at least 4 GB, better 8 GB."
+  [ "$disk" -ge 20 ] || die "Only ${disk} GB of disk is free. It needs at least 20 GB, better 80 GB."
+}
+get_docker(){
+  if on_windows && [ ! -d /run/systemd/system ]; then
+    printf '[boot]\nsystemd=true\n' >> /etc/wsl.conf
+    die "Ubuntu needs one restart first. In PowerShell type: wsl --shutdown   Then choose the same number again."
+  fi
+  if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; then
+    command -v apt-get >/dev/null || die "Docker is missing. Install Docker Engine with the Compose plugin, then run this again."
+    say "Installing Docker"; apt-get update -q && apt-get install -y -q docker.io docker-compose-v2
+  fi
+  local miss=""; for c in git openssl curl; do command -v $c >/dev/null || miss="$miss $c"; done
+  [ -z "$miss" ] || { apt-get update -q && apt-get install -y -q $miss; }
+  docker info >/dev/null 2>&1 || systemctl enable --now docker
+  local v; v="$(docker compose version --short | sed 's/^v//')"
+  [ "$(printf '%s\n2.24.4\n' "$v" | sort -V | head -1)" = 2.24.4 ] || die "Docker Compose $v is too old; 2.24.4 or newer is needed."
+}
+get_supabase(){
+  [ -f "$ENVF" ] && return 0
+  say "Getting Supabase (the open source database, sign-in and photo storage)"
+  local tmp; tmp="$(mktemp -d)"
+  git clone -q --filter=blob:none --no-checkout --depth=1 --branch "$SUPABASE_TAG" https://github.com/supabase/supabase "$tmp/s"
+  ( cd "$tmp/s" && git sparse-checkout init --cone && git sparse-checkout set docker && git checkout -q )
+  rm -rf "$SB"; cp -r "$tmp/s/docker" "$SB"; rm -rf "$tmp"
+  cp "$SB/.env.example" "$SB/.env.new"; mv "$SB/.env.new" "$ENVF"; chmod 600 "$ENVF"
+  ( cd "$SB" && sh utils/generate-keys.sh --update-env >/dev/null ); rm -f "$SB/.env.old"; chmod 600 "$ENVF"
+  setv COMPOSE_PROJECT_NAME "${AHCD_NAME:-ahcd}"
+  setv DISABLE_SIGNUP true               # people are added by admins inside the app
+  setv PGRST_DB_SCHEMAS public
+  setv STUDIO_DEFAULT_ORGANIZATION AHCD
+  setv STUDIO_DEFAULT_PROJECT "AHCD Productivity"
+  setv AHCD_DIR "$AHCD_DIR"
+  setv AHCD_DASHBOARD_PORT "${AHCD_DASHBOARD_PORT:-8000}"
+  setv AHCD_LOCAL_PORT "${AHCD_LOCAL_PORT:-8080}"
+}
+set_address(){ # set_address direct|tunnel|cloudflare|trial NAME [CLOUDFLARE TOKEN]
+  local how="$1" name="$2" files="docker-compose.yml:compose.ahcd.yml" caddy=tunnel header=X-Forwarded-For
+  name="$(printf '%s' "$name" | tr 'A-Z' 'a-z' | sed 's#^https\?://##; s#/.*$##')"
+  [[ "$name" =~ ^[a-z0-9.-]+$ ]] || die "\"$name\" is not a web address. Example: ahcd-productivity.duckdns.org"
+  case "$how" in
+    direct) files="$files:compose.direct.yml"; caddy=direct ;;
+    tunnel) files="$files:compose.tunnel.yml" ;;
+    cloudflare) files="$files:compose.tunnel.yml:compose.cloudflare.yml"; header=CF-Connecting-IP
+      setv AHCD_CLOUDFLARE_TOKEN "${3:?the Cloudflare tunnel token is missing}" ;;
+    trial) files="$files:compose.tunnel.yml:compose.trial.yml"; header=CF-Connecting-IP ;;
+    *) die "Choose direct, tunnel, cloudflare or trial." ;;
+  esac
+  setv COMPOSE_FILE "$files"; setv AHCD_ROUTE "$how"; setv AHCD_DOMAIN "$name"; setv AHCD_IP_HEADER "$header"
+  setv SUPABASE_PUBLIC_URL "https://$name"; setv API_EXTERNAL_URL "https://$name/auth/v1"; setv SITE_URL "https://$name"
+  cp "$AHCD_DIR/program/caddy/app.caddy" "$AHCD_DIR/caddy/app.caddy"
+  cp "$AHCD_DIR/program/caddy/Caddyfile.$caddy" "$AHCD_DIR/caddy/Caddyfile"
+}
+put_program(){ # keep a copy of these server files, so the download folder can be deleted
+  mkdir -p "$AHCD_DIR/program" "$AHCD_DIR/caddy" "$AHCD_DIR/site" "$BACKUPS"; chmod 700 "$BACKUPS"
+  if [ "$HERE" != "$AHCD_DIR/program" ]; then
+    cp -r "$HERE/." "$AHCD_DIR/program/"; cp "$HERE/../sql/001_setup.sql" "$AHCD_DIR/program/setup.sql"
+  fi
+  chmod 755 "$AHCD_DIR/program/ahcd"; cp "$AHCD_DIR"/program/compose.*.yml "$SB/"
+  [ "$AHCD_DIR" != /opt/ahcd-productivity ] || ln -sf "$AHCD_DIR/program/ahcd" /usr/local/bin/ahcd
+}
+put_app(){
+  local src new f; src="$(readlink -f "$HERE/..")"; [ -f "$src/index.html" ] || die "The app files are not next to the server folder."
+  new="$(mktemp -d "$AHCD_DIR/site.XXXX")"
+  for f in $APP_FILES; do cp -r "$src/$f" "$new/"; done
+  # The app talks to the address it was opened from, with this server's own public key.
+  sed -i "s|^  url: .*|  url: location.origin,|; s|^  anonKey: .*|  anonKey: '$(getv ANON_KEY)',|" "$new/config.js"
+  grep -q "url: location.origin" "$new/config.js" && grep -q "anonKey: 'ey" "$new/config.js" || die "config.js could not be filled in."
+  chmod -R a+rX "$new"
+  # The folder itself stays (the web server holds on to it); only what is in it changes.
+  find "$AHCD_DIR/site" -mindepth 1 -delete; cp -r "$new/." "$AHCD_DIR/site/"; rm -rf "$new"
+}
+up(){
+  dc up -d --wait --wait-timeout 300 --remove-orphans || { dc ps; die "Something did not start. Run \"sudo ahcd logs\" and send me the text."; }
+}
+trial_link(){
+  [ "$(getv AHCD_ROUTE)" = trial ] || return 0
+  local l="" i; for i in $(seq 1 30); do
+    # Only the newest start counts: each start gets a new address.
+    l="$(dc logs --no-log-prefix --since "$(docker inspect -f '{{.State.StartedAt}}' "$(dc ps -q cloudflared)")" cloudflared 2>&1 | grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' | grep -v '//api\.' | tail -1 || true)"
+    [ -n "$l" ] && break; sleep 1; done
+  echo "On this PC:   http://localhost:$(getv AHCD_LOCAL_PORT)"
+  if [ -n "$l" ]; then echo "On any phone: $l   (a trial link: it changes at every start)"
+  else echo "No phone link yet. Check the internet connection, then choose Start again."; fi
+}
+run_setup_sql(){
+  local out; out="$(sql < "$AHCD_DIR/program/setup.sql" 2>&1)" || { echo "$out" | tail -20; die "The database setup failed."; }
+  ! grep -q MISSING <<<"$out" || { echo "$out"; die "The database setup check found something missing."; }
+  sql -c "notify pgrst, 'reload schema'"
+}
+add_admin(){
+  say "The main admin (you). This person can create sites and add everyone else."
+  local email name pw pw2; email="$(ask 'Your email:')"; name="$(ask 'Your full name:')"
+  while :; do pw="$(ask_secret 'Choose a password (8 or more characters, nothing shows while you type):')"; pw2="$(ask_secret 'Type it again:')"
+    [ "$pw" = "$pw2" ] && [ "${#pw}" -ge 8 ] && break; echo "They differ, or it is too short. Try again."; done
+  # The values travel as text on standard input, never on a command line other users could see.
+  { printf '%s\n%s\n%s\n' "$email" "$name" "$pw"; } | dc exec -T db bash -c '
+    IFS= read -r E; IFS= read -r N; IFS= read -r P; export E N P
+    psql -X -q -U postgres -d postgres -v ON_ERROR_STOP=1 -At <<"Q"
+\getenv e E
+\getenv n N
+\getenv p P
+select public.setup_main_admin(:'"'e'"', :'"'n'"', '"'manager'"', :'"'p'"');
+Q'
+}
+timers(){
+  if on_windows; then return; fi          # a trial: backups are made from the menu
+  if [ ! -d /run/systemd/system ] || [ "$AHCD_DIR" != /opt/ahcd-productivity ]; then echo "Note: no nightly backup timer was set on this machine."; return; fi
+  cat > /etc/systemd/system/ahcd-backup.service <<U
+[Unit]
+Description=AHCD Productivity nightly backup
+[Service]
+Type=oneshot
+ExecStart=$AHCD_DIR/program/ahcd backup
+U
+  cat > /etc/systemd/system/ahcd-backup.timer <<U
+[Unit]
+Description=AHCD Productivity nightly backup
+[Timer]
+OnCalendar=*-*-* 02:30
+Persistent=true
+[Install]
+WantedBy=timers.target
+U
+  cat > /etc/systemd/system/ahcd-duckdns.service <<U
+[Unit]
+Description=Tell DuckDNS this server's current internet address
+[Service]
+Type=oneshot
+ExecStart=$AHCD_DIR/program/ahcd duckdns
+U
+  cat > /etc/systemd/system/ahcd-duckdns.timer <<U
+[Unit]
+Description=Tell DuckDNS this server's current internet address
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+[Install]
+WantedBy=timers.target
+U
+  systemctl daemon-reload; systemctl enable --now ahcd-backup.timer >/dev/null 2>&1
+  if [ -n "$(getv AHCD_DUCKDNS_TOKEN)" ]; then systemctl enable --now ahcd-duckdns.timer >/dev/null 2>&1
+  else systemctl disable --now ahcd-duckdns.timer >/dev/null 2>&1 || true; fi
+}
+duckdns(){
+  local t r; t="$(getv AHCD_DUCKDNS_TOKEN)"; [ -n "$t" ] || die "No DuckDNS token is set."
+  r="$(printf 'url = "https://www.duckdns.org/update?domains=%s&token=%s&ip="' "$(getv AHCD_DOMAIN | sed 's/\.duckdns\.org$//')" "$t" | curl -fsS --max-time 20 -K -)" || die "DuckDNS could not be reached."
+  [ "$r" = OK ] || die "DuckDNS refused the update. Check the name and the token."
+}
+choose_address(){
+  local how="${1:-}" name="${2:-}" token="${3:-}"
+  [ "$how" != trial ] || name=localhost
+  if [ -z "$how" ]; then
+    say "How will people reach this server?"
+    echo "  1  Cloudflare Tunnel (needs your own domain name on Cloudflare; works on any internet line)"
+    echo "  2  Straight over the office internet line (free DuckDNS name; the line needs a public address)"
+    echo "  3  Another tunnel program that you run yourself, such as Tailscale Funnel"
+    case "$(ask 'Type 1, 2 or 3:')" in 1) how=cloudflare ;; 2) how=direct ;; 3) how=tunnel ;; *) die "Type 1, 2 or 3." ;; esac
+  fi
+  # Ubuntu inside Windows sits behind Windows, so visitors cannot reach it straight from the internet line.
+  if on_windows && [ "$how" = direct ]; then die "On a Windows PC people must come in through a tunnel. Choose another way."; fi
+  [ -n "$name" ] || name="$(ask 'The web address (for example ahcd-productivity.duckdns.org):')"
+  if [ "$how" = cloudflare ] && [ -z "$token" ]; then token="$(ask_secret 'Paste the Cloudflare tunnel token:')"; fi
+  set_address "$how" "$name" "$token"
+  setv AHCD_DUCKDNS_TOKEN ""
+  if [ "$how" = direct ] && [[ "$(getv AHCD_DOMAIN)" == *.duckdns.org ]]; then
+    [ -n "$token" ] || token="$(ask_secret 'Paste your DuckDNS token:')"
+    setv AHCD_DUCKDNS_TOKEN "$token"; duckdns
+  fi
+}
+cmd_install(){
+  installed && die "Already set up. To put a new build of the app on it: sudo bash server/ahcd update"
+  check_machine; get_docker; get_supabase; put_program; choose_address "$@"; put_app
+  say "Starting (the first time downloads about 2 GB and can take a while)"; up
+  say "Setting up the database"; run_setup_sql; touch "$AHCD_DIR/.installed"; timers
+  say "The server is running."
+  if [ "$(getv AHCD_ROUTE)" = trial ]; then trial_link; echo "Next: create the main admin (sudo ahcd admin, or number 2 in the Windows menu)."; return; fi
+  echo "Address:  https://$(getv AHCD_DOMAIN)"
+  echo "Next:     sudo ahcd admin       if you are starting fresh"
+  echo "     or:  sudo ahcd move-data   if you are bringing your data over from Supabase cloud"
+}
+cmd_address(){ need_install; choose_address "$@"; up; dc restart web >/dev/null 2>&1; timers
+  if [ "$(getv AHCD_ROUTE)" = trial ]; then trial_link; return; fi
+  say "The address is now https://$(getv AHCD_DOMAIN)"; }
+cmd_start(){
+  need_install
+  up; trial_link
+}
+cmd_update(){
+  need_install; [ "$HERE" != "$AHCD_DIR/program" ] || die "Unzip the new build, go into its folder, and run: sudo bash server/ahcd update"
+  say "Backing up first"; cmd_backup
+  put_program; run_setup_sql; put_app; say "Updated. Phones pick up the new build the next time the app is opened."
+}
+
+# ------------------------------------------------- copying data out and back in
+# Everything the app owns is in the schemas "public" and "private", plus its sign-ins.
+export_db(){ # export_db FOLDER [CONNECTION]: without a connection, this server's own database
+  local dir="$1" src="${2:-}" t cols
+  x(){ if [ -n "$src" ]; then printf '%s\n' "$src" | dc exec -T db bash -c 'IFS= read -r S; "$@" -d "$S"' _ "$@"; else dc exec -T db "$@" -U postgres -d postgres; fi; }
+  : > "$dir/auth.sql"
+  for t in users identities; do
+    # Only columns both sides have, so a slightly newer Supabase cloud still fits.
+    local q="select string_agg(quote_ident(column_name), ', ' order by column_name) from information_schema.columns where table_schema = 'auth' and table_name = '$t' and is_generated = 'NEVER'"
+    comm -12 <(x psql -X -At -c "$q" | sed 's/, /\n/g' | LC_ALL=C sort) <(sql -At -c "$q" | sed 's/, /\n/g' | LC_ALL=C sort) > "$dir/.cols"
+    cols="$(paste -sd, "$dir/.cols")"; rm -f "$dir/.cols"; [ -n "$cols" ] || die "Could not read the sign-ins."
+    { echo "copy auth.$t ($cols) from stdin;"; x psql -X -q -c "copy (select $cols from auth.$t) to stdout"; echo '\.'; } >> "$dir/auth.sql"
+  done
+  x pg_dump --schema=public --schema=private --no-owner --no-comments > "$dir/app.sql"
+  x psql -X -At -c "select 'people ' || (select count(*) from auth.users) || ', reports ' || (select count(*) from public.reports) || ', photos and files ' || (select count(*) from storage.objects where bucket_id = 'report-photos')" > "$dir/counts.txt"
+}
+import_db(){ # import_db FOLDER: all or nothing, so a failure leaves the old data as it was
+  { cat <<'Q'
+set client_min_messages = warning;
+drop schema if exists private cascade;
+drop schema if exists public cascade;
+create schema public;
+grant usage on schema public to anon, authenticated, service_role;
+delete from auth.users;
+Q
+    cat "$1/auth.sql"; grep -vE '^(CREATE SCHEMA public;$|ALTER DEFAULT PRIVILEGES FOR ROLE )' "$1/app.sql"; } | sql --single-transaction > /dev/null
+  run_setup_sql
+}
+cmd_backup(){
+  need_install; local tmp name
+  name="ahcd-$(date +%Y-%m-%d-%H%M%S).tar.gz"; tmp="$(mktemp -d "$BACKUPS/.tmp.XXXX")"
+  export_db "$tmp"
+  # Photo records first, then the files, so every record in the backup has its file.
+  { echo 'copy storage.objects (id, bucket_id, name, owner_id, created_at, updated_at, last_accessed_at, metadata, version, user_metadata) from stdin;'
+    dc exec -T db psql -X -q -U postgres -d postgres -c "copy (select id, bucket_id, name, owner_id, created_at, updated_at, last_accessed_at, metadata, version, user_metadata from storage.objects where bucket_id = 'report-photos') to stdout"; echo '\.'; } > "$tmp/objects.sql"
+  mkdir -p "$SB/volumes/storage"
+  tar --xattrs --xattrs-include='user.*' -C "$SB/volumes" -cf "$tmp/files.tar" storage
+  tar -C "$tmp" -czf "$BACKUPS/.$name" auth.sql app.sql objects.sql counts.txt files.tar
+  chmod 600 "$BACKUPS/.$name"; mv "$BACKUPS/.$name" "$BACKUPS/$name"
+  echo "Backup saved: $BACKUPS/$name ($(du -h "$BACKUPS/$name" | cut -f1); $(cat "$tmp/counts.txt"))"
+  rm -rf "$tmp"
+  find "$BACKUPS" -maxdepth 1 -name 'ahcd-*.tar.gz' -mtime +$KEEP_DAYS -delete
+  if [ -n "${1:-}" ]; then cp "$BACKUPS/$name" "$1/"; echo "Also copied to: $(readlink -f "$1")/$name"; return; fi
+  local to; to="$(getv AHCD_BACKUP_COPY)"
+  if [ -n "$to" ]; then
+    [ -d "$to" ] && mountpoint -q "$to" || die "The backup is on this computer, but the second disk ($to) is not connected, so no second copy was made."
+    cp "$BACKUPS/$name" "$to/"; find "$to" -maxdepth 1 -name 'ahcd-*.tar.gz' -mtime +$KEEP_DAYS -delete; echo "Second copy: $to/$name"
+  fi
+}
+cmd_backup_copy(){ need_install; [ -d "${1:-}" ] && mountpoint -q "$1" || die "Give the folder where the second disk is mounted, for example: sudo ahcd backup-copy /mnt/backup"; setv AHCD_BACKUP_COPY "$1"; cmd_backup; }
+cmd_restore(){
+  need_install; local f="${1:-}" tmp; [ -f "$f" ] || { ls -1 "$BACKUPS"; die "Say which backup, for example: sudo ahcd restore $BACKUPS/NAME.tar.gz"; }
+  f="$(readlink -f "$f")"
+  say "This replaces everything on this server with the backup $(basename "$f")."
+  [ "$(ask 'Type REPLACE to go on:')" = REPLACE ] || die "Nothing was changed."
+  tmp="$(mktemp -d "$AHCD_DIR/.restore.XXXX")"; WORK="$tmp"; trap tidy EXIT
+  tar -C "$tmp" -xzf "$f"; [ -s "$tmp/app.sql" ] && [ -s "$tmp/files.tar" ] || die "That file is not a complete backup."
+  mkdir "$tmp/files"; tar --xattrs --xattrs-include='user.*' -C "$tmp/files" -xf "$tmp/files.tar"
+  say "Saving what is here now"; cmd_backup
+  dc stop web storage >/dev/null 2>&1
+  import_db "$tmp"
+  { echo "set local storage.allow_delete_query = 'true'; delete from storage.objects where bucket_id = 'report-photos';"; cat "$tmp/objects.sql"; } | sql --single-transaction
+  find "$SB/volumes/storage" -mindepth 1 -delete; cp -a --preserve=all "$tmp/files/storage/." "$SB/volumes/storage/"
+  say "Restored: $(cat "$tmp/counts.txt")"
+}
+cmd_move_data(){
+  need_install; local src ref key secret region tmp s3
+  say "Copy everything from Supabase cloud to this server"
+  echo "The cloud project is only read, never changed. What is on THIS server now is replaced."
+  [ "$(ask 'Type REPLACE to go on:')" = REPLACE ] || die "Nothing was changed."
+  src="$(ask_secret 'Paste the connection string (Supabase > Connect > Session pooler, with your database password in it):')"
+  ref="$(sed -nE 's#^postgres(ql)?://postgres\.([a-z0-9]+):.*#\2#p' <<<"$src")"
+  [ -n "$ref" ] || [ -n "${AHCD_SOURCE_S3:-}" ] || die "That is not a Session pooler connection string. It starts with postgresql://postgres.xxxx:"
+  [[ "$src" != *"[YOUR-PASSWORD]"* ]] || die "Put your database password in place of [YOUR-PASSWORD]."
+  key="$(ask 'Storage access key ID (Supabase > Storage > S3 > New access key):')"
+  secret="$(ask_secret 'Storage secret access key:')"; region="$(ask 'Storage region (same page, for example ap-south-1):')"
+  s3="${AHCD_SOURCE_S3:-https://$ref.storage.supabase.co/storage/v1/s3}"
+  tmp="$(mktemp -d "$AHCD_DIR/.move.XXXX")"; WORK="$tmp"; trap tidy EXIT
+  say "Reading the cloud database"; export_db "$tmp" "$src"; cat "$tmp/counts.txt"
+  say "Saving what is on this server now"; cmd_backup
+  dc stop web >/dev/null 2>&1
+  say "Loading it here"; import_db "$tmp"
+  say "Copying photos and files"
+  local envs="$tmp/rclone.env"; (umask 077; cat > "$envs" <<R
+RCLONE_CONFIG_CLOUD_TYPE=s3
+RCLONE_CONFIG_CLOUD_PROVIDER=Other
+RCLONE_CONFIG_CLOUD_ACCESS_KEY_ID=$key
+RCLONE_CONFIG_CLOUD_SECRET_ACCESS_KEY=$secret
+RCLONE_CONFIG_CLOUD_REGION=$region
+RCLONE_CONFIG_CLOUD_ENDPOINT=$s3
+RCLONE_CONFIG_HERE_TYPE=s3
+RCLONE_CONFIG_HERE_PROVIDER=Other
+RCLONE_CONFIG_HERE_ACCESS_KEY_ID=$(getv S3_PROTOCOL_ACCESS_KEY_ID)
+RCLONE_CONFIG_HERE_SECRET_ACCESS_KEY=$(getv S3_PROTOCOL_ACCESS_KEY_SECRET)
+RCLONE_CONFIG_HERE_REGION=$(getv REGION)
+RCLONE_CONFIG_HERE_ENDPOINT=http://storage:5000/s3
+R
+)
+  rc(){ docker run --rm --network "$(getv COMPOSE_PROJECT_NAME)_default" --env-file "$envs" rclone/rclone:1.74 "$@"; }
+  rc sync cloud:report-photos here:report-photos --transfers 4 --stats-one-line
+  rc check cloud:report-photos here:report-photos --size-only 2>&1 | tail -3
+  export_db "$tmp"
+  say "Done. This server now has: $(cat "$tmp/counts.txt")"
+  echo "Everyone keeps their ID and password. They open the new address and sign in once."
+}
+cmd_status(){
+  need_install; dc ps --format 'table {{.Service}}\t{{.Status}}'
+  local name; name="$(getv AHCD_DOMAIN)"; echo; trial_link
+  if [ "$(getv AHCD_ROUTE)" = trial ]; then :
+  elif curl -fsS -o /dev/null --max-time 15 "https://$name/" 2>/dev/null; then echo "https://$name opens from this computer."
+  else echo "https://$name does NOT open from this computer. Try it on a phone with Wi-Fi off before you worry: some routers block their own address from inside."; fi
+  echo "Last backup: $(ls -1t "$BACKUPS"/ahcd-*.tar.gz 2>/dev/null | head -1 || true)"
+  df -h "$AHCD_DIR" | awk 'NR==2{print "Disk used: " $5 ", free: " $4}'
+}
+cmd_dashboard(){ need_install; echo "On this computer open http://localhost:$(getv AHCD_DASHBOARD_PORT)"; echo "User: $(getv DASHBOARD_USERNAME)   Password: $(getv DASHBOARD_PASSWORD)"; }
+
+[ "$(id -u)" = 0 ] || [ "${1:-help}" = help ] || die "Run this with sudo in front."
+c="${1:-help}"; shift || true
+case "$c" in
+  install) cmd_install "$@" ;; update) cmd_update ;; address) cmd_address "$@" ;; admin) need_install; add_admin ;;
+  move-data) cmd_move_data ;; backup) cmd_backup "$@" ;; backup-copy) cmd_backup_copy "$@" ;; restore) cmd_restore "$@" ;;
+  status) cmd_status ;; dashboard) cmd_dashboard ;; duckdns) duckdns ;; start) cmd_start ;; stop) need_install; dc stop; pkill -f 'ahcd keep-open' || true ;;
+  keep-open) echo "The server runs while this window is open. You can make it small."; while :; do sleep 3600; done ;;
+  logs) need_install; dc logs --tail 60 "$@" ;;
+  *) cat <<'H'
+sudo ahcd install      set everything up on this computer
+sudo ahcd admin        create the main admin, or reset their password
+sudo ahcd move-data    copy the people, reports and photos over from Supabase cloud
+sudo ahcd status       is everything running, is the address open, when was the last backup
+sudo ahcd backup [FOLDER]  make a backup now, and copy it to FOLDER (one is also made every night at 02:30)
+sudo ahcd backup-copy FOLDER   also keep a copy of each backup on a second disk
+sudo ahcd restore FILE put a backup back
+sudo ahcd address      change the web address or the way people reach the server
+sudo ahcd update       put a new build of the app on (run it from the new build's folder)
+sudo ahcd dashboard    show the address and password of the database dashboard
+sudo ahcd start | stop | logs
+H
+  ;;
+esac

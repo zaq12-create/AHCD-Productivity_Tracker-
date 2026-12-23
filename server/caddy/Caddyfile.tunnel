@@ -1,0 +1,13 @@
+# HTTPS ends at the tunnel; the tunnel passes the visitor's address in a header.
+{
+	servers {
+		trusted_proxies static private_ranges
+		trusted_proxies_strict
+		client_ip_headers {$AHCD_IP_HEADER}
+	}
+}
+import app.caddy
+
+:80 {
+	import app
+}

@@ -1,0 +1,7 @@
+# Caddy gets and renews the HTTPS certificate for this name by itself.
+import app.caddy
+
+{$AHCD_DOMAIN} {
+	header Strict-Transport-Security "max-age=31536000"
+	import app
+}

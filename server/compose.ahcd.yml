@@ -1,0 +1,58 @@
+# Laid on top of Supabase's own docker-compose.yml. It switches off the parts this app never uses,
+# keeps the database and dashboard off the network, and adds the web server for the app itself.
+services:
+  db:
+    container_name: ${COMPOSE_PROJECT_NAME}-db
+  auth:
+    container_name: ${COMPOSE_PROJECT_NAME}-auth
+    environment:
+      # Slows down password guessing, counted per visitor address (30 tries at once, then one a second).
+      GOTRUE_RATE_LIMIT_HEADER: X-Real-IP
+      GOTRUE_RATE_LIMIT_TOKEN_REFRESH: "300"
+  rest:
+    container_name: ${COMPOSE_PROJECT_NAME}-rest
+  storage:
+    container_name: ${COMPOSE_PROJECT_NAME}-storage
+    depends_on: !override
+      db:
+        condition: service_healthy
+    environment:
+      ENABLE_IMAGE_TRANSFORMATION: "false"
+      # Only move-data talks to storage by this name; phones always use the web address.
+      STORAGE_PUBLIC_URL: http://storage:5000
+  meta:
+    container_name: ${COMPOSE_PROJECT_NAME}-meta
+  studio:
+    container_name: ${COMPOSE_PROJECT_NAME}-studio
+  api-gw:
+    container_name: ${COMPOSE_PROJECT_NAME}-gateway
+    # The database dashboard, on this computer only. Never open this port to the internet.
+    ports: !override
+      - "127.0.0.1:${AHCD_DASHBOARD_PORT}:8000"
+
+  # Not used by this app.
+  realtime:
+    profiles: [unused]
+  functions:
+    profiles: [unused]
+  imgproxy:
+    profiles: [unused]
+  supavisor:
+    profiles: [unused]
+
+  web:
+    container_name: ${COMPOSE_PROJECT_NAME}-web
+    image: caddy:2.11
+    restart: unless-stopped
+    environment:
+      AHCD_DOMAIN: ${AHCD_DOMAIN}
+      AHCD_IP_HEADER: ${AHCD_IP_HEADER}
+    volumes:
+      - ${AHCD_DIR}/caddy:/etc/caddy:ro
+      - ${AHCD_DIR}/site:/srv:ro
+      - web-data:/data
+      - web-config:/config
+
+volumes:
+  web-data:
+  web-config:

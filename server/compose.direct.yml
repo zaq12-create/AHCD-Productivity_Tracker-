@@ -1,0 +1,7 @@
+# People reach this server straight from the internet, on its own domain name.
+services:
+  web:
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
