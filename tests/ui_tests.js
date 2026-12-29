@@ -1085,7 +1085,7 @@ async function newPage(){
     ok('5.0: what is not shared to towers yet is shown while typing', (await text(page, '#planRows .plan-row:nth-child(1) [data-note]')).includes('4,000 m² not shared'));
     await page.fill('#planRows .plan-row:nth-child(4) [data-k=q]', 'abc'); await page.click('#planSave');
     ok('5.0: a box that is not a number is refused, with its name', (await text(page, '#planErr')).includes('above zero')); await page.fill('#planRows .plan-row:nth-child(4) [data-k=q]', '');
-    await page.click('#planSave'); await page.waitForFunction(() => !Object.keys(planState.draft).length);
+    await page.click('#planSave'); await page.waitForFunction(() => !Object.keys(planState.draft).length); await page.waitForTimeout(400);
     await page.click('#plNew'); await page.waitForSelector('#aaEn'); await page.fill('#aaEn', 'Curtain wall'); await page.selectOption('#aaUnit', 'm²');
     ok('5.0: adding an activity here does not ask for a norm', !(await page.isVisible('#aaRate')));
     await page.click('#aaSave'); await page.waitForFunction(() => (document.activeElement.getAttribute('aria-label') || '').startsWith('Curtain wall'));
@@ -1183,6 +1183,108 @@ async function newPage(){
     ({ page, ctx } = await newPage()); await signIn(page, 'abdul@example.com'); await page.waitForSelector('nav:visible [data-v=more]'); await page.click('nav:visible [data-v=more]'); await page.click('[data-go=admin]');
     await page.click('#aTabs [data-tab=settings]'); await page.waitForSelector('#ssOver', { state: 'attached' }); await page.evaluate(() => { for(let d = document.querySelector('#ssOver').closest('details'); d; d = d.parentElement.closest('details')) d.open = true; });
     ok('5.2: the admin sets the percentage', (await page.inputValue('#ssOver')) === '10'); await fits(page, 'site settings'); await shot(page, '85-board-setting');
+    // ---------------------------------------------------- build 5.3: figures and open screens keep themselves up to date
+    ({ page, ctx } = await newPage());
+    await signIn(page, 'f500'); await page.waitForFunction(() => state.data && state.data.activities); await page.click('nav:visible [data-v=new]'); await page.waitForSelector('#eAddTrade');
+    {
+      const tid = await page.evaluate(() => ['mason', 'carpenter'].map((k) => state.data.trades.find((x) => x.key === k).id)), [m, c] = tid;
+      const crew = async (id, n) => { if(!(await page.$('#eTrades [data-trade="' + id + '"]'))) await page.selectOption('#eAddTrade', id); await page.fill('#eTrades [data-trade="' + id + '"] input', String(n)); };
+      const fig = () => page.evaluate(() => { const x = calcEntry(entry); return [x.bookMh, Math.round(x.workMh * 10) / 10, x.idleMh, x.gap].join(' '); });
+      const val = (s) => page.$eval(s, (i) => i.value), crewText = () => text(page, '#eCrew');
+      await page.evaluate(() => { entry.labour = {}; entry.work = []; entry.idle = []; entry.late = []; store.del('wf-trades:' + state.me.id + ':' + state.siteId); renderEntry(); });
+      await page.fill('#eNh', '10'); await page.fill('#eOt', '0'); await crew(m, 10); await page.click('#eAddWork');
+      await page.click('#eAddIdle'); await page.waitForSelector('.tiles .tile'); await page.click('.tiles .tile'); await page.fill('.idle-line [data-k=hours]', '10');
+      await page.fill('#eWork [data-k=workers]', '8'); await page.fill('.idle-line [data-it]', '2');
+      ok('5.3: 8 working and 2 idle all day is everyone accounted for', await fig() === '100 80 20 0' && (await page.$('.crew-good')) !== null, await fig() + ' ' + await crewText());
+      const sent = await page.evaluate(async (l) => { const p = Object.assign(entryPayload(entry), { location_id: l, floor: 'AU1', signature: 'data:image/png;base64,' + 'iVBORw0KGgo'.repeat(40), attachments: 1, remarks: 'Auto figures' });
+        p.work[0].activity_id = state.data.activities[0].id; p.work[0].quantity = 5; p.client_id = '10000000-1000-4000-8000-100000000000'.replace(/[01]/g, () => Math.floor(Math.random() * 10));
+        const r = await rpc('save_report', { p }).catch((x) => { throw new Error(x.message); }), d = await rpc('get_report', { p_report: r.id }); return JSON.stringify({ gaps: r.gaps, h: +d.work[0].hours, w: d.work[0].workers }); }, loc.TB).catch((x) => x.message);
+      ok('5.3: the database agrees: nothing missing, 8 workers at 10 hours', /"gaps":(\[\]|null)/.test(sent) && /"h":10,"w":8/.test(sent), sent);
+      await crew(m, 12);
+      ok('5.3: a bigger crew shows the extra people at once', await fig() === '120 80 20 20' && (await crewText()).includes('20 man-hours are not'), await fig());
+      await crew(m, 10);
+      ok('5.3: and back again', await fig() === '100 80 20 0', await fig());
+      await page.fill('#eTrades [data-trade="' + m + '"] input', ''); await page.keyboard.type('10');
+      ok('5.3: clearing the crew box to type a new number keeps what was typed below', await fig() === '100 80 20 0' && await val('#eWork [data-k=workers]') === '8' && await val('.idle-line [data-it]') === '2', await fig());
+      await page.fill('#eWork [data-k=workers]', '15'); await page.click('#eRem'); await page.waitForTimeout(50);
+      ok('5.3: more than the crew is corrected in the box when you leave it', await val('#eWork [data-k=workers]') === '10', await val('#eWork [data-k=workers]'));
+      await page.fill('#eWork [data-k=workers]', '10'); await crew(m, 12);
+      ok('5.3: a line that has the whole crew keeps following it', await val('#eWork [data-k=workers]') === '12', await val('#eWork [data-k=workers]'));
+      await crew(m, 10); await page.fill('#eNh', '8');
+      ok('5.3: changing the day\'s hours updates the check at once', (await fig()).startsWith('80 ') && (await crewText()).includes('80'), await fig());
+      await page.fill('#eNh', '10'); await crew(c, 4); await page.click('#eRem');
+      await page.check('.idle-line [data-itick="' + c + '"]'); await page.fill('.idle-line [data-it="' + c + '"]', '1');
+      const two = await fig(); await page.fill('#eTrades [data-trade="' + c + '"] input', ''); await page.keyboard.type('4'); await page.click('#eRem');
+      ok('5.3: with two trades the idle ticks and numbers survive retyping the crew', await fig() === two && await page.isChecked('.idle-line [data-itick="' + c + '"]') && await val('.idle-line [data-it="' + c + '"]') === '1', two + ' / ' + await fig());
+      await page.fill('.idle-line [data-k=hours]', '5'); const h5 = await fig(); await page.fill('.idle-line [data-k=hours]', '2');
+      ok('5.3: changing the idle hours updates the check at once', h5 !== await fig() && (await fig()).endsWith(' 0'), h5 + ' / ' + await fig());
+      await page.click('#eLateBox summary'); await page.selectOption('#eLate select', c); await page.fill('#eLate [data-k=workers]', '2'); await page.fill('#eLate [data-k=hours]', '2');
+      ok('5.3: people who stayed longer are added to the check', await fig() === '144 138 6 0', await fig());
+      await page.click('[data-rmtrade="' + c + '"]');
+      ok('5.3: taking a trade off takes its idle and extra time off too', (await fig()).startsWith('100 ') && (await fig()).endsWith(' 0') && !(await page.evaluate((x) => JSON.stringify([entry.late, entry.idle, entry.work]).includes(x), c)), await fig());
+      // a report opened again follows its crew
+      const back = await page.evaluate((x) => { const e = { labour: { [x]: 5 }, normal_hours: 10, ot_hours: 0, v46: true, checkAutoHours: true, late: [], idle: [], equipment: [], work: [{ activity_id: 'a', hours: 10, workers: 5, trades: { [x]: 5 }, mt: { [x]: true }, mH: true }] };
+        autoFill(e); e.labour[x] = 7; const g = calcEntry((autoFill(e), e)); return [e.work[0].workers, g.gap].join(' '); }, m);
+      ok('5.3: correcting the crew of a sent report updates its work line', back === '7 0', back);
+      // today's targets follow the place
+      const act = await page.evaluate(() => state.data.activities[0].id);
+      await A("insert into public.user_locations select id, $1 from public.profiles where login_id = 'f500' on conflict do nothing", [loc.TA]);
+      await A("delete from public.targets where site_id = $1", [site]);
+      await A("insert into public.targets (site_id, activity_id, location_id, period, quantity, days, start_date) values ($1, $2, $3, 'day', 77, '{1,2,3,4,5,6,7}', current_date - 1)", [site, act, loc.TA]);
+      await page.evaluate(async () => { await loadSite(); renderEntry(); });
+      await page.selectOption('#eLoc', loc.TB); await page.waitForTimeout(300); const tb = await text(page, '#eTargets');
+      await page.selectOption('#eLoc', loc.TA); await page.waitForFunction(() => document.querySelector('#eTargets').textContent.includes('77'), null, { timeout: 4000 }).catch(() => {});
+      ok('5.3: today\'s targets follow the place chosen on the form', !tb.includes('77') && (await text(page, '#eTargets')).includes('77'), tb + ' / ' + await text(page, '#eTargets'));
+      await page.evaluate(() => { dropDraft(entry); entry = null; });
+    }
+    {
+      // someone else sends a report while a screen is open
+      const boss = await newPage(), b = boss.page, soon = () => b.evaluate(() => { live.last = 0; });
+      await signIn(b, 'm300'); await b.waitForFunction(() => state.data && state.data.activities);
+      await b.evaluate(() => go('dash')); await b.waitForSelector('#dashBody .kpis'); await b.waitForTimeout(600);
+      const kpi = () => b.$eval('#dashBody .kpi:nth-child(2) b', (x) => +x.textContent.replace(/,/g, ''));
+      const before = await kpi(); await b.evaluate(() => { scrollTo(0, 500); new MutationObserver((l) => l.forEach((x) => { if(x.addedNodes.length && document.querySelector('#view')) window.__draws = (window.__draws || 0) + 1; })).observe(document.querySelector('#view'), { childList: true }); });
+      await b.waitForTimeout(400); await b.evaluate(() => { window.__y = scrollY; });
+      await soon(); await b.waitForTimeout(4500);
+      ok('5.3: nothing new, nothing is redrawn', !(await b.evaluate(() => window.__draws)));
+      await b.evaluate(() => { window.__grey = 0; const f = () => { if(document.querySelector('#view .skel')) window.__grey++; requestAnimationFrame(f); }; f(); });
+      await rwSend(5, 0, 6); await soon();
+      await b.waitForFunction((n) => +document.querySelector('#dashBody .kpi:nth-child(2) b').textContent.replace(/,/g, '') === n, before + 6, { timeout: 9000 }).catch(() => {});
+      ok('5.3: the open dashboard takes in a new report by itself', await kpi() === before + 6, before + ' > ' + await kpi());
+      ok('5.3: without a flash of the grey loading boxes', !(await b.evaluate(() => window.__grey)), String(await b.evaluate(() => window.__grey)));
+      ok('5.3: and stays where it was scrolled to', await b.evaluate(() => Math.abs(scrollY - window.__y) < 3), await b.evaluate(() => scrollY + ' ' + window.__y));
+      await b.evaluate(() => { scrollTo(0, 0); go('reg'); }); await b.waitForSelector('#rBody tr[data-id]'); const rows = await text(b, '#rCount');
+      await b.focus('#rSearch'); await rwSend(5, 0, 3); await soon(); await b.waitForTimeout(4500);
+      ok('5.3: a screen waits while someone is typing on it', await text(b, '#rCount') === rows);
+      await b.evaluate(() => document.activeElement.blur()); await b.waitForFunction((x) => document.querySelector('#rCount').textContent !== x, rows, { timeout: 9000 }).catch(() => {});
+      ok('5.3: the register takes in the new report once they are done', await text(b, '#rCount') !== rows, rows);
+      await b.evaluate(() => go('home')); await b.waitForSelector('#hTiles .htile'); await b.waitForTimeout(500); const tiles = await text(b, '#hTiles');
+      await rwSend(5, 0, 2); await soon(); await b.waitForFunction((x) => document.querySelector('#hTiles .htile') && document.querySelector('#hTiles').textContent !== x, tiles, { timeout: 9000 }).catch(() => {});
+      ok('5.3: the counts on Home update by themselves', await text(b, '#hTiles') !== tiles, tiles);
+      const pm = await newPage(), q = pm.page; await signIn(q, 'p900'); await q.waitForFunction(() => state.data && state.data.activities);
+      await q.evaluate(() => go('exec')); await q.waitForSelector('#bdR_today'); await q.click('#bdR_today'); await q.waitForFunction(() => document.querySelector('#bdPlaces') && !document.querySelector('#dashBody .skel')); await q.waitForTimeout(400);
+      const board = await text(q, '#dashBody'); await rwSend(5, 0, 4); await q.evaluate(() => { live.last = 0; });
+      await q.waitForFunction((x) => document.querySelector('#dashBody').textContent !== x, board, { timeout: 9000 }).catch(() => {});
+      ok('5.3: the project manager\'s dashboard takes in a new report by itself', await text(q, '#dashBody') !== board);
+      await q.evaluate(() => { window.__draws = 0; new MutationObserver(() => window.__draws++).observe(document.querySelector('#dashBody'), { childList: true }); live.last = 0; }); await q.waitForTimeout(4500);
+      ok('5.3: and is then left alone', !(await q.evaluate(() => window.__draws))); await pm.ctx.close();
+      // a new norm reaches a form that is already open
+      await A("update public.sites set name = name || ' X' where id = $1", [site]).catch(() => {});
+      await page.evaluate(() => go('new')); await page.waitForSelector('#eLoc'); await page.selectOption('#eLoc', loc.TB);
+      await A("update public.locations set name = 'Tower B renamed' where id = $1", [loc.TB]); await page.evaluate(() => { document.activeElement.blur(); live.siteLast = 0; });
+      await page.waitForFunction(() => /renamed/.test(document.querySelector('#eLoc').textContent), null, { timeout: 9000 }).catch(() => {});
+      ok('5.3: lists changed by an admin reach a form that is open, with its answers kept', (await text(page, '#eLoc')).includes('Tower B renamed') && await page.$eval('#eLoc', (x) => x.value) === loc.TB);
+      await boss.ctx.close();
+    }
+    await ctx.close();
+    // the plant crew's hours follow the machine's
+    ({ page, ctx } = await newPage());
+    await signIn(page, 's800'); await page.waitForFunction(() => state.data); await page.evaluate(() => { plantState.tab = 'today'; go('plant'); });
+    await page.waitForSelector('[data-log]'); await page.click('[data-log]'); await page.fill('#plW', '8');
+    await page.selectOption('#plAddCrew', { index: 1 }); await page.fill('#plW', '6'); await page.fill('#plI', '3');
+    ok('5.3: the plant crew\'s hours follow the machine\'s hours', await page.$eval('#plCrew [data-k=hours]', (i) => i.value) === '9');
+    await page.fill('#plCrew [data-k=hours]', '7'); await page.fill('#plI', '4');
+    ok('5.3: until they are typed', await page.$eval('#plCrew [data-k=hours]', (i) => i.value) === '7');
     await ctx.close();
 
     // build 5.4: the main admin cleans the site; it empties the site, so it stays last

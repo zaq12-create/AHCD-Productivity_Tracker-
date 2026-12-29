@@ -533,11 +533,11 @@ let entryTargets = { key: '', rows: [] };
 async function loadEntryTargets(){
   if(!entry || !entry.location_id || !entry.report_date) { entryTargets = { key: '', rows: [] }; paintEntryTargets(); return; }
   const key = entry.location_id + ':' + entry.report_date;
-  if(entryTargets.key !== key){
-    entryTargets = { key, rows: [] };
-    try{ entryTargets.rows = await rpc('target_progress', { p_site: state.siteId, p_from: entry.report_date, p_to: entry.report_date, p_location: entry.location_id }); }catch(e){ entryTargets.rows = []; }
-  }
+  // build 5.3: asked again every time the form opens or its place or date changes; the last answer shows meanwhile
+  if(entryTargets.key !== key) entryTargets = { key, rows: [] };
   paintEntryTargets();
+  let rows; try{ rows = await rpc('target_progress', { p_site: state.siteId, p_from: entry.report_date, p_to: entry.report_date, p_location: entry.location_id }); }catch(e){ return; }
+  if(entryTargets.key === key){ entryTargets.rows = rows; paintEntryTargets(); }
 }
 function paintEntryTargets(){
   $$('#eWork [data-tgt]').forEach((el) => {
@@ -1303,7 +1303,7 @@ function plantToday(body, b){
 // One machine's log: shift, where it worked (a note), working hours split over the activities served,
 // hours standing and why, and the crew. Build 3.9: plant is for the whole site, so no location to pick.
 function plantLogForm(b, m, log){
-  const d = state.data, crew = log ? log.crew.map((x) => Object.assign({}, x)) : [];
+  const d = state.data, crew = log ? log.crew.map((x) => Object.assign({ auto: +x.hours === (+log.hours_working || 0) + (+log.hours_idle || 0) }, x)) : [];
   const shift = log ? log.shift : (m.logs.some((l) => l.shift === 'day') ? 'night' : 'day');
   const opt = (arr, sel, lab, none) => (none ? '<option value="">' + esc(none) + '</option>' : '') + arr.map((x) => '<option value="' + x.id + '"' + (x.id === sel ? ' selected' : '') + '>' + esc(lab(x)) + '</option>').join('');
   const { box, close } = openModal(modalHead(picSpan('equipment', m.type_key) + ' <span class="num">' + esc(m.code) + '</span> · ' + esc(fmtDate(b.date))) +
@@ -1332,11 +1332,14 @@ function plantLogForm(b, m, log){
   };
   drawCrew();
   const wTot = () => +$('#plW', box).value || 0;
+  // build 5.3: the crew's hours follow the machine's (working + standing) until someone types them
+  const crewH = () => (wTot() + (+$('#plI', box).value || 0)) || siteSettings().default_hours || 8;
+  ['#plW', '#plI'].forEach((k) => $(k, box).addEventListener('input', () => crew.forEach((x, i) => { if(!x.auto) return; x.hours = crewH(); const el = $('#plCrew [data-ci="' + i + '"][data-k=hours]', box); if(el) el.value = x.hours; })));
   let sh = shift;
   $('#plShift', box).addEventListener('click', (e) => { const x = e.target.closest('[data-v]'); if(!x) return; sh = x.dataset.v; $$('#plShift button', box).forEach((y) => y.setAttribute('aria-pressed', y === x)); });
-  $('#plAddCrew', box).addEventListener('change', (e) => { if(!e.target.value) return; const w = wTot(), i = +$('#plI', box).value || 0;
-    crew.push({ trade_id: e.target.value, workers: 1, hours: (w + i) || siteSettings().default_hours || 8 }); drawCrew(); });
-  $('#plCrew', box).addEventListener('input', (e) => { const x = e.target.closest('[data-ci]'); if(x) crew[+x.dataset.ci][x.dataset.k] = x.value; });
+  $('#plAddCrew', box).addEventListener('change', (e) => { if(!e.target.value) return;
+    crew.push({ trade_id: e.target.value, workers: 1, hours: crewH(), auto: true }); drawCrew(); });
+  $('#plCrew', box).addEventListener('input', (e) => { const x = e.target.closest('[data-ci]'); if(!x) return; const c = crew[+x.dataset.ci]; c[x.dataset.k] = x.value; if(x.dataset.k === 'hours') c.auto = false; });
   $('#plCrew', box).addEventListener('click', (e) => { const x = e.target.closest('[data-rc]'); if(x){ crew.splice(+x.dataset.rc, 1); drawCrew(); } });
   $('#plSave', box).addEventListener('click', async () => {
     const p = { id: log ? log.id : null, machine_id: m.id, log_date: b.date, shift: sh, place: $('#plPlace', box).value.trim(),

@@ -3,7 +3,7 @@
    Every read and write goes through a database function (see sql/001_setup.sql),
    so the rules live in one place and each screen needs one request. */
 'use strict';
-const APP_BUILD = '5.3';
+const APP_BUILD = '5.4';
 const CFG = window.WF_CONFIG || {};
 const sb = window.supabase.createClient(CFG.url, CFG.anonKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'wf-auth' }
@@ -100,9 +100,11 @@ function errText(e){
   return (e && e.hint) || m;
 }
 async function rpc(fn, args){
-  const { data, error } = await sb.rpc(fn, args || {});
-  if(error) throw error;
-  return data;
+  return liveRead(fn, args, async () => {   // build 5.3: open screens keep themselves up to date (live.js)
+    const { data, error } = await sb.rpc(fn, args || {});
+    if(error) throw error;
+    return data;
+  });
 }
 
 /* ------------------------------------------------------- offline queue */
@@ -360,6 +362,7 @@ function clearBell(){
   if(bellData.unread) rpc('read_notifications', { p_ids: null }).then(() => { bellData.unread = 0; }, () => {});
 }
 function startBell(){
+  liveStart();
   refreshBell();
   clearInterval(bellTimer); bellTimer = setInterval(() => { if(document.visibilityState === 'visible' || reminderDue()) refreshBell(); }, 60000);
 }
@@ -1270,7 +1273,7 @@ function crewTradeList(e){
   return Object.entries(e.labour || {}).filter(([id, v]) => +v > 0 && !plant.has(id));
 }
 const lateUsed = (x) => x && (+x.workers > 0 || +x.hours > 0 || x.trade_id);
-function lateLines(e){ return (e.late || []).filter((x) => +x.workers > 0 && +x.hours > 0 && x.trade_id); }
+function lateLines(e){ const l = e.labour || {}; return (e.late || []).filter((x) => +x.workers > 0 && +x.hours > 0 && x.trade_id && +l[x.trade_id] > 0); }
 function lateOptions(e, x){
   const tr = (id) => (state.data.trades || []).find((y) => y.id === id) || {};
   const list = crewTradeList(e);
@@ -1443,38 +1446,71 @@ async function drawWeather(){
    - a work line's hours are automatic unless typed (w.mH): the report's hours, less the idle time and plus the extra
      time of the trades on it, shared over their workers, so every paid man-hour is booked exactly once;
    - an idle line covers one or more trades (x.trades = { trade: workers }); a ticked trade is the whole trade unless
-     the number is typed (x.mt[trade]). Counts are kept within the crew. */
+     the number is typed (x.mt[trade]). Counts are kept within the crew.
+   build 5.3: a typed number is kept as typed (w.tt, x.tt) and a tick as ticked (x.pick), apart from the figure used, so
+   clearing a crew box to type a new number, or lowering it for a moment, no longer loses them. People on no work line
+   take the idle time first (10 in the crew, 8 working, 2 idle all day = nobody missing). */
 function crewMap(e){ return Object.fromEntries(crewTradeList(e).map(([id, v]) => [id, +v || 0])); }
 const sumVals = (o) => Object.values(o || {}).reduce((a, b) => a + (+b || 0), 0);
+function keepTyped(x){ if(!x.tt) x.tt = {}; Object.keys(x.mt).forEach((id) => { if(x.mt[id] && x.tt[id] == null) x.tt[id] = Math.max(0, parseInt(x.trades[id], 10) || 0); }); }
+// a report opened again to be corrected: a number that is just what the form would fill in itself follows the crew again
+function followCrew(e, crew){
+  Object.keys(crew).forEach((id) => {
+    (e.idle || []).forEach((x) => { if(x.mt[id] && x.tt[id] === crew[id]){ delete x.mt[id]; delete x.tt[id]; } });
+    const at = e.work.findIndex((w) => w.mt[id] && w.tt[id] > 0);
+    if(at < 0 || e.work.reduce((a, w) => a + (w.mt[id] ? w.tt[id] : 0), 0) !== crew[id]) return;
+    e.work.forEach((w, i) => { if(i === at){ delete w.mt[id]; delete w.tt[id]; } else if(i < at){ w.mt[id] = true; w.tt[id] = 0; } });
+  });
+}
+// a number typed for one trade on a work line; the number the form would have filled in anyway stays automatic
+function typeCount(e, w, id, v){
+  delete w.mt[id]; delete w.tt[id]; autoFill(e);
+  if((+w.trades[id] || 0) !== v){ w.mt[id] = true; w.tt[id] = v; }
+}
+function forgetTrade(e, id){
+  [...e.work, ...e.idle].forEach((x) => { ['mt', 'tt', 'pick', 'trades'].forEach((k) => { if(x[k]) delete x[k][id]; }); });
+  e.late = (e.late || []).filter((x) => x.trade_id !== id);
+}
 function autoFill(e){
   if(!e || !state.data) return;
   const crew = crewMap(e), ids = Object.keys(crew), hrs = (+e.normal_hours || 0) + (+e.ot_hours || 0);
   (e.idle || []).forEach((x) => {
     if(!x.trades || typeof x.trades !== 'object') x.trades = {};
     if(!x.mt) x.mt = {};
-    if(ids.length === 1 && !Object.keys(x.trades).length && !x.untick) x.trades[ids[0]] = crew[ids[0]];
-    Object.keys(x.trades).forEach((id) => {
-      if(!(id in crew)){ delete x.trades[id]; delete x.mt[id]; return; }
-      x.trades[id] = x.mt[id] ? Math.min(Math.max(0, parseInt(x.trades[id], 10) || 0), crew[id]) : crew[id];
-    });
+    if(!x.pick) x.pick = Object.fromEntries(Object.keys(x.trades).map((id) => [id, true]));
+    keepTyped(x);
+    if(ids.length === 1 && !Object.keys(x.pick).length && !x.untick) x.pick[ids[0]] = true;
+    x.trades = {};
+    ids.forEach((id) => { if(x.pick[id]) x.trades[id] = x.mt[id] ? Math.min(x.tt[id], crew[id]) : crew[id]; });
     x.workers = sumVals(x.trades) || '';
   });
-  (e.work || []).forEach((w) => { if(!w.trades || typeof w.trades !== 'object') w.trades = {}; if(!w.mt) w.mt = {};
-    Object.keys(w.trades).forEach((id) => { if(!(id in crew)){ delete w.trades[id]; delete w.mt[id]; } }); });
+  (e.work || []).forEach((w) => { if(!w.trades || typeof w.trades !== 'object') w.trades = {}; if(!w.mt) w.mt = {}; keepTyped(w); });
+  if(e.checkAutoHours) followCrew(e, crew);
+  e.work.forEach((w) => { w.trades = {}; });
   ids.forEach((id) => {
     let left = crew[id];
-    e.work.forEach((w) => { if(w.mt[id]){ const v = Math.min(Math.max(0, parseInt(w.trades[id], 10) || 0), Math.max(0, left)); w.trades[id] = v; left -= v; } });
+    e.work.forEach((w) => { if(w.mt[id]){ const v = Math.min(w.tt[id], Math.max(0, left)); w.trades[id] = v; left -= v; } });
     let given = false;
     e.work.forEach((w) => { if(!w.mt[id]){ w.trades[id] = given ? 0 : Math.max(0, left); given = true; } });
   });
   e.work.forEach((w) => { Object.keys(w.trades).forEach((id) => { if(!(+w.trades[id] > 0) && !w.mt[id]) delete w.trades[id]; }); w.workers = sumVals(w.trades) || ''; });
-  const idleT = {}, lateT = {};
-  (e.idle || []).forEach((x) => Object.entries(x.trades).forEach(([id, n]) => { idleT[id] = (idleT[id] || 0) + (+n || 0) * (+x.hours || 0); }));
-  lateLines(e).forEach((x) => { lateT[x.trade_id] = (lateT[x.trade_id] || 0) + (x.dir === 'less' ? -1 : 1) * x.workers * x.hours; });
+  // what the idle, longer and shorter time leaves for the people on the work lines, per trade
+  const off = {};
+  ids.forEach((id) => {
+    const on = e.work.reduce((a, w) => a + (+w.trades[id] || 0), 0), free = Math.max(0, crew[id] - on);
+    let more = 0, extra = 0, less = 0, cap = free * hrs;
+    const ls = lateLines(e).filter((x) => x.trade_id === id);
+    ls.forEach((x) => { if(x.dir !== 'less'){ const k = Math.min(+x.workers, on); more += k * x.hours; extra += (x.workers - k) * x.hours; } });
+    cap += free ? extra : 0; if(!free) more += extra;
+    const take = (n, h) => { const k = Math.min(Math.min(n, free) * h, cap); cap -= k; less += n * h - k; };
+    (e.idle || []).forEach((x) => take(+x.trades[id] || 0, +x.hours || 0));
+    ls.forEach((x) => { if(x.dir === 'less') take(+x.workers, +x.hours); });
+    off[id] = on ? (more - less) / on : 0;
+  });
   e.work.forEach((w) => {
     const n = +w.workers || 0;
     // build 4.6: each trade on the line keeps its own hours (its idle and longer or shorter time spread over that trade only)
-    const th = {}; ids.forEach((id) => { if(+w.trades[id] > 0) th[id] = hrs + ((lateT[id] || 0) - (idleT[id] || 0)) / (crew[id] || 1); });
+    const th = {}; ids.forEach((id) => { if(+w.trades[id] > 0) th[id] = Math.max(0, hrs + off[id]); });
     const auto = n ? Object.entries(th).reduce((a, [id, h]) => a + (+w.trades[id] || 0) * h, 0) / n : hrs;
     w.autoH = Math.round(auto * 10000) / 10000;
     if(e.checkAutoHours && w.mH && Math.abs(+w.hours - w.autoH) < 0.06) w.mH = false;
@@ -1636,9 +1672,9 @@ function updateSum(){
 function bindEntry(){
   const e = entry, d = state.data;
   const changed = () => { saveDraft(); updateSum(); };
-  $('#eDate').addEventListener('change', (ev) => { e.report_date = ev.target.value; if(e.report_date !== todayStr()) e.weather = null; drawBreak(); drawWeather(); changed(); });
+  $('#eDate').addEventListener('change', (ev) => { e.report_date = ev.target.value; if(e.report_date !== todayStr()) e.weather = null; drawBreak(); drawWeather(); changed(); loadEntryTargets(); });
   $('#eShift').addEventListener('click', (ev) => { const b = ev.target.closest('[data-v]'); if(!b) return; e.shift = b.dataset.v; $$('#eShift button').forEach((x) => x.setAttribute('aria-pressed', x === b)); drawBreak(); changed(); });
-  const loc = $('#eLoc'); if(loc) loc.addEventListener('change', (ev) => { e.location_id = ev.target.value; e.floor = ''; e.floorNew = false; drawFloor(); changed(); });
+  const loc = $('#eLoc'); if(loc) loc.addEventListener('change', (ev) => { e.location_id = ev.target.value; e.floor = ''; e.floorNew = false; drawFloor(); changed(); loadEntryTargets(); });
   $('#eAg').addEventListener('change', (ev) => { e.agency_id = ev.target.value; saveDraft(); drawGroupStrip(); });
   $('#eNh').addEventListener('input', (ev) => { e.normal_hours = ev.target.value; changed(); });
   $('#eOt').addEventListener('input', (ev) => { e.ot_hours = ev.target.value; changed(); });
@@ -1681,7 +1717,7 @@ function bindEntry(){
   });
   $('#eTrades').addEventListener('click', (ev) => {
     const x = ev.target.closest('[data-rmtrade]');
-    if(x){ const id = x.dataset.rmtrade; shown.delete(id); delete e.labour[id]; drawTrades(); rememberTrades(); changed(); return; }
+    if(x){ const id = x.dataset.rmtrade; shown.delete(id); delete e.labour[id]; forgetTrade(e, id); drawTrades(); rememberTrades(); changed(); drawLate(); return; }
     const b = ev.target.closest('button[data-d]'); if(!b) return;
     const st = b.closest('[data-trade]'), inp = $('input', st), v = Math.max(0, (+inp.value || 0) + (+b.dataset.d));
     inp.value = v || ''; e.labour[st.dataset.trade] = v; st.closest('.tr').classList.toggle('on', v > 0); rememberTrades(); changed();
@@ -1696,9 +1732,9 @@ function bindEntry(){
     const box = ev.target.closest('[data-i]'); if(!box) return;
     const w = e.work[+box.dataset.i];
     if(ev.target.dataset.wt){ const id = ev.target.dataset.wt;
-      w.trades = Object.assign({}, w.trades, { [id]: Math.max(0, parseInt(ev.target.value, 10) || 0) }); w.mt = Object.assign({}, w.mt, { [id]: true }); changed(); return; }
+      typeCount(e, w, id, Math.max(0, parseInt(ev.target.value, 10) || 0)); changed(); return; }
     const k = ev.target.dataset.k; if(!k) return;
-    if(k === 'workers'){ const ids = Object.keys(crewMap(e)); if(ids.length === 1){ w.trades = { [ids[0]]: Math.max(0, parseInt(ev.target.value, 10) || 0) }; w.mt = { [ids[0]]: true }; } else w.workers = ev.target.value; changed(); return; }
+    if(k === 'workers'){ const ids = Object.keys(crewMap(e)); if(ids.length === 1) typeCount(e, w, ids[0], Math.max(0, parseInt(ev.target.value, 10) || 0)); else w.workers = ev.target.value; changed(); return; }
     if(k === 'hours'){ w.hours = ev.target.value; w.mH = ev.target.value !== ''; const rs = $('[data-hreset]', box); if(rs) rs.hidden = !w.mH; ev.target.classList.toggle('autov', !w.mH); changed(); return; }
     w[k] = ev.target.value;
     if(k === 'activity_id') drawWork();
@@ -1711,6 +1747,8 @@ function bindEntry(){
     if(cb){ const i = +cb.closest('[data-i]').dataset.i, w = e.work[i], a = actById(w.activity_id);
       openCalc(a && a.unit, w.quantity, (v) => { w.quantity = v; saveDraft(); drawWork(); updateSum(); }); return; }
     const b = ev.target.closest('[data-del]'); if(!b) return; e.work.splice(+b.closest('[data-i]').dataset.i, 1); saveDraft(); drawWork(); updateSum(); });
+  // build 5.3: once a box is left it shows the number the report uses (12 typed for a crew of 10 becomes 10)
+  ['#eWork', '#eIdleLines'].forEach((k) => $(k).addEventListener('focusout', () => setTimeout(() => { if(entry === e && $('#eWork')) refreshEntryValues(); }, 0)));
   // idle lines and machines. build 5.1: rework is not idle time: the engineer marks it when he checks the report
   $('#eAddIdle').addEventListener('click', () => pickTiles(t('pick_idle'), state.data.idle_reasons.filter((x) => x.key !== 'rework'), 'idle', (id) => {
     e.idle.push({ reason_id: id, workers: '', hours: '', note: '', trades: {}, mt: {} }); saveDraft(); drawIdle(); updateSum();
@@ -1727,11 +1765,11 @@ function bindEntry(){
   $('#eIdleLines').addEventListener('input', (ev) => {
     const box = ev.target.closest('[data-i]'); if(!box) return; const x = e.idle[+box.dataset.i]; if(!x) return;
     if(ev.target.dataset.itick){ const id = ev.target.dataset.itick;
-      if(ev.target.checked){ x.trades = Object.assign({}, x.trades, { [id]: crewMap(e)[id] || 0 }); x.mt = Object.assign({}, x.mt); delete x.mt[id]; delete x.untick; }
-      else { x.trades = Object.assign({}, x.trades); delete x.trades[id]; if(!Object.keys(x.trades).length) x.untick = true; }
+      if(ev.target.checked){ x.pick[id] = true; delete x.mt[id]; delete x.tt[id]; delete x.untick; }
+      else { delete x.pick[id]; delete x.mt[id]; delete x.tt[id]; if(!Object.keys(x.pick).length) x.untick = true; }
       ev.target.closest('.it').classList.toggle('on', ev.target.checked); saveDraft(); updateSum(); return; }
     if(ev.target.dataset.it){ const id = ev.target.dataset.it;
-      x.trades = Object.assign({}, x.trades, { [id]: Math.max(0, parseInt(ev.target.value, 10) || 0) }); x.mt = Object.assign({}, x.mt, { [id]: true }); saveDraft(); updateSum(); return; }
+      const v = Math.max(0, parseInt(ev.target.value, 10) || 0); if(v === crewMap(e)[id]){ delete x.mt[id]; delete x.tt[id]; } else { x.mt[id] = true; x.tt[id] = v; } saveDraft(); updateSum(); return; }
     lineInput(() => e.idle)(ev);
   });
   $('#eIdleLines').addEventListener('click', lineDel(() => e.idle, drawIdle));
@@ -2066,7 +2104,7 @@ function editQueued(clientId){
     idle_workers: p.idle_workers, idle_reason_id: p.idle_reason_id || '', idle_other: p.idle_other || '',
     equipment: (p.equipment || []).map((x) => Object.assign({}, x)),
     labour: Object.fromEntries(p.labour.map((l) => [l.trade_id, l.workers])), work: p.work.map((w) => Object.assign({}, w, { hours: w.hours ?? '' })),
-    photos: item.photos || [], signature: p.signature || '', complete: p.complete || undefined, mode: p.id ? 'edit' : 'new' });
+    checkAutoHours: true, photos: item.photos || [], signature: p.signature || '', complete: p.complete || undefined, mode: p.id ? 'edit' : 'new' });
   setQueue(queue().filter((x) => x.payload.client_id !== clientId));
   saveDraft(); go('new');
 }
