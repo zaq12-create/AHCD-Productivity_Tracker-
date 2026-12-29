@@ -5954,7 +5954,7 @@ begin
     j as (select z.activity_id, z.location_id, jsonb_strip_nulls(jsonb_build_object('done', z.good, 'should', round(z.should, 1), 'worked', round(z.worked, 1), 'rework', round(z.rework, 1),
         'waiting', round(z.waiting, 1), 'waiting_shared', round(z.shared, 1), 'slower', round(z.worked - z.rework - z.should, 1), 'spent', round(z.worked + z.waiting, 1),
         'rework_cost', case when v_cost and z.rework > 0 then round(coalesce(z.rework_cost, 0), 2) end, 'rework_no_rate', case when v_cost and z.rework_no_rate > 0 then round(z.rework_no_rate, 1) end)
-        || case when v_plans then jsonb_build_object('planned', z.planned, 'planned_h', round(z.planned_h, 1), 'forecast_h', round(z.forecast_h, 1), 'warn_h', round(z.warn_h, 1), 'complete', z.good >= z.planned,
+        || case when v_plans then jsonb_build_object('planned', z.planned, 'planned_h', round(z.planned_h, 1), 'forecast_h', round(z.forecast_h, 1), 'warn_h', round(z.warn_h, 1), 'complete', z.good >= z.planned and not z.partly,
              'over', coalesce(z.ratio > 1 + v_pct / 100, false), 'extra_cost', case when v_cost and z.hour_cost > 0 then round((z.forecast_h - z.warn_h) * z.hour_cost / nullif(z.hour_mh, 0)) end) else '{}'::jsonb end) o from z)
     select jsonb_build_object('pct', v_pct, 'activities', coalesce(jsonb_agg(j.o || jsonb_build_object('activity_id', a.id, 'label', private.label(a.labels, a.key, v_lang), 'unit', a.unit,
         'locations', (select coalesce(jsonb_agg(k.o || jsonb_build_object('id', l.id, 'name', l.name) order by l.sort_order, l.code), '[]') from j k join public.locations l on l.id = k.location_id where k.activity_id = a.id))
@@ -6011,6 +6011,8 @@ returns trigger language plpgsql security definer set search_path = '' as $$
 begin
   perform private.check_over_plan(new.site_id, array(select distinct w.activity_id from public.report_work w where w.report_id = new.id));
   return null;
+exception when others then
+  raise warning 'over plan check: %', sqlerrm; return null;   -- an alert must never stop an approval
 end $$;
 drop trigger if exists over_plan_check on public.reports;
 create constraint trigger over_plan_check after insert or update of status on public.reports deferrable initially deferred

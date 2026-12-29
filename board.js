@@ -7,7 +7,7 @@
 
 const BOARD_PAGE = 8;
 let boardRun = 0;
-const boardTag = () => lang + '-u-nu-latn-ca-gregory';
+const boardTag = () => (lang === 'en' ? 'en-GB' : lang) + '-u-nu-latn-ca-gregory';
 const boardDay = (d, o) => new Date(d + 'T12:00:00Z').toLocaleDateString(boardTag(), Object.assign({ timeZone: 'UTC' }, o));
 const boardLong = (d) => boardDay(d, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 const boardShort = (d) => boardDay(d, { day: 'numeric', month: 'short' });
@@ -31,15 +31,20 @@ function boardPrev(f, from, to){
   return [addDays(from, -(dayDiff(from, to) + 1)), addDays(from, -1)];
 }
 
-async function renderBoard(){
+// quiet: new figures came in while somebody is reading. The page keeps its place, its filters and the reports already opened.
+async function renderBoard(quiet){
   if(!can('exec_dashboard')){ go('reg'); return; }
-  const f = boardState(), d = state.data, locs = d.locations || [], today = todayStr(), [from, to] = rangeDates(f), one = from === to, run = ++boardRun;
+  const f = boardState(), d = state.data, locs = d.locations || [], today = todayStr(), [from, to] = rangeDates(f), one = from === to;
+  const shown = $$('#bdReps .bd-rep').length;
+  quiet = !!quiet && !!$('#bdTitle') && $('#bdTitle').textContent === boardTitle(f, from, to);
+  if(quiet && $('#dashBody .skel')) return;   // it is loading already
+  const run = ++boardRun;
   const focus = document.activeElement && document.activeElement.id;
   const opt = (arr, sel, lab, all) => '<option value="">' + esc(all) + '</option>' + arr.map((x) => '<option value="' + x.id + '"' + (x.id === sel ? ' selected' : '') + '>' + esc(lab(x)) + '</option>').join('');
   const sel = (id, label, html) => '<div><label class="f" for="' + id + '">' + esc(label) + '</label><select id="' + id + '">' + html + '</select></div>';
   const companies = (d.agencies || []).filter((a) => a.kind !== 'plant');
   const filtered = !!(f.locations.length || f.trade_id || f.activity_id || f.agency_id || f.shift || f.approved_only);
-  $('#view').innerHTML = '<div class="bd">' +
+  if(!quiet) $('#view').innerHTML = '<div class="bd">' +
     '<div class="bd-head"><div><p class="mute">' + esc(t('nav_dashboard')) + ' · <bdi>' + esc(siteSettings().project_name || site().name) + '</bdi></p><h1 id="bdTitle"><bdi>' + esc(boardTitle(f, from, to)) + '</bdi></h1></div>' +
       (one ? '<div class="row noprint"><button class="btn" type="button" id="bdPrev">' + esc(t('bd_day_before')) + '</button><button class="btn" type="button" id="bdNext"' + (from >= today ? ' disabled' : '') + '>' + esc(t('bd_day_after')) + '</button></div>' : '') + '</div>' +
     '<div class="bd-tabs noprint" id="bdRange" role="group" aria-label="' + esc(t('period')) + '">' + [['today', t('today')], ['yesterday', t('yesterday')], ['week', t('this_week')], ['month', t('this_month')], ['ptd', t('bd_whole_project')], ['custom', t('bd_choose_dates')]]
@@ -54,10 +59,30 @@ async function renderBoard(){
       sel('fAppr', t('reports'), '<option value="">' + esc(t('all')) + '</option><option value="1"' + (f.approved_only ? ' selected' : '') + '>' + esc(t('approved_only')) + '</option>') +
       (filtered ? '<button class="btn d" type="button" id="bdClear">' + esc(t('bd_clear')) + '</button>' : '') + '</div>' +
     '<div id="dashBody" aria-live="polite">' + skeleton() + '</div></div>';
-  if(focus && /^(bd|f[A-Z])/.test(focus) && $('#' + focus)) $('#' + focus).focus({ preventScroll: true });
+  if(!quiet && focus && /^(bd|f[A-Z])/.test(focus) && $('#' + focus)) $('#' + focus).focus({ preventScroll: true });
 
   const set = (o) => { Object.assign(f, o); renderBoard(); };
   const day = (x) => set(x === today ? { range: 'today' } : x === addDays(today, -1) ? { range: 'yesterday' } : { range: 'day', from: x, to: x });
+  if(!quiet) boardControls(f, from, to, today, set, day);
+
+  const filt = { from, to, locations: f.locations, trade_id: f.trade_id, activity_id: f.activity_id, agency_id: f.agency_id, shift: f.shift, approved_only: f.approved_only };
+  const [pf, pt] = boardPrev(f, from, to), bf = Object.assign({ prev_from: pf, prev_to: pt }, filt);
+  let r, b, h;
+  try{
+    [r, b, h] = await Promise.all([rpc('dashboard', { p_site: state.siteId, p_mode: 'exec', f: filt }),
+      rpc('site_board', { p_site: state.siteId, f: bf, p_offset: 0, p_limit: Math.max(BOARD_PAGE, quiet ? shown : 0) }), boardHours(filt, 'exec')]);
+  }catch(e){ if(!quiet && run === boardRun && state.view === 'exec') $('#dashBody').innerHTML = '<div class="card empty">' + esc(errText(e)) + '</div>'; return; }
+  if(run !== boardRun || state.view !== 'exec') return;
+  if(r.first_report && f.firstReport !== r.first_report){ f.firstReport = r.first_report; if(f.range === 'ptd'){ renderBoard(); return; } }
+  dashState.exec.last = { r, filt };
+  const body = $('#dashBody').cloneNode(false), y = window.scrollY;   // a new element, so a quiet refresh leaves no old listeners behind
+  body.innerHTML = boardHtml(r, b, h, filt, f, filtered);
+  $('#dashBody').replaceWith(body);
+  if(quiet && window.scrollY !== y) window.scrollTo(0, y);
+  boardBind(r, b, filt, bf, day, set);
+}
+
+function boardControls(f, from, to, today, set, day){
   if($('#bdPrev')) $('#bdPrev').addEventListener('click', () => day(addDays(from, -1)));
   if($('#bdNext')) $('#bdNext').addEventListener('click', () => { if(from < today) day(addDays(from, 1)); });
   $('#bdRange').addEventListener('click', (e) => { const b = e.target.closest('[data-r]'); if(!b) return;
@@ -67,19 +92,6 @@ async function renderBoard(){
   [['fTrade', 'trade_id'], ['fAct', 'activity_id'], ['fAg', 'agency_id'], ['fShift', 'shift']].forEach(([id, k]) => { const el = $('#' + id); if(el) el.addEventListener('change', (e) => set({ [k]: e.target.value || null })); });
   $('#fAppr').addEventListener('change', (e) => set({ approved_only: !!e.target.value }));
   if($('#bdClear')) $('#bdClear').addEventListener('click', () => set({ locations: [], trade_id: null, activity_id: null, agency_id: null, shift: null, approved_only: false }));
-
-  const filt = { from, to, locations: f.locations, trade_id: f.trade_id, activity_id: f.activity_id, agency_id: f.agency_id, shift: f.shift, approved_only: f.approved_only };
-  const [pf, pt] = boardPrev(f, from, to), bf = Object.assign({ prev_from: pf, prev_to: pt }, filt);
-  let r, b, h;
-  try{
-    [r, b, h] = await Promise.all([rpc('dashboard', { p_site: state.siteId, p_mode: 'exec', f: filt }),
-      rpc('site_board', { p_site: state.siteId, f: bf, p_offset: 0, p_limit: BOARD_PAGE }), boardHours(filt, 'exec')]);
-  }catch(e){ if(run === boardRun && state.view === 'exec') $('#dashBody').innerHTML = '<div class="card empty">' + esc(errText(e)) + '</div>'; return; }
-  if(run !== boardRun || state.view !== 'exec') return;
-  if(r.first_report && f.firstReport !== r.first_report){ f.firstReport = r.first_report; if(f.range === 'ptd'){ renderBoard(); return; } }
-  dashState.exec.last = { r, filt };
-  $('#dashBody').innerHTML = boardHtml(r, b, h, filt, f, filtered);
-  boardBind(r, b, filt, bf, day, set);
 }
 
 /* ------------------------------------------------------------- the page */

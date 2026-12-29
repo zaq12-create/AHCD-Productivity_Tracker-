@@ -607,13 +607,11 @@ async function newPage(){
     await signIn(page, 'x400'); await page.waitForSelector('nav:visible [data-v=more]');
     const xnav = await page.$$eval('nav:visible button > span.lbl', (els) => els.map((e) => e.textContent));
     ok('4.7: executive nav: Home, Reports, Dashboard, More (no QS)', xnav.join('|') === 'Home|Reports|Dashboard|More', xnav.join('|'));
-    await page.click('nav:visible [data-v=dash]'); await page.waitForSelector('#fMode [data-m=exec]');
-    await page.click('#fMode [data-m=exec]'); await page.waitForFunction(() => document.querySelector('#dashBody') && document.querySelector('#dashBody').textContent.includes('Tower B'));
-    ok('on a phone the comparison tables show too (target vs actual on every screen)', !!(await page.$('#dashBody table')));
+    await page.click('nav:visible [data-v=dash]'); await page.waitForSelector('#bdRange');
+    ok('5.2: the dashboard opens on yesterday', (await page.getAttribute('#bdR_yesterday', 'aria-pressed')) === 'true');
+    await page.click('#bdR_today'); await page.waitForFunction(() => document.querySelector('#bdPlaces') && document.querySelector('#bdPlaces').textContent.includes('Tower B'));
     await shot(page, '19-executive-phone'); await fits(page, 'executive dashboard');
     await page.evaluate(() => { window.__toasts = []; new MutationObserver(() => { const t = document.querySelector('.toast'); if(t) window.__toasts.push(t.textContent); }).observe(document.body, { subtree: true, childList: true, characterData: true }); });
-    ok('4.5: every number card on the dashboard has a ? tip', (await page.$$('.kpis .kpi')).length === (await page.$$('.kpis .kpi .help')).length, (await page.$$('.kpis .kpi .help')).length + ' tips');
-    ok('4.5: dashboard activities say which contractors did them', (await text(page, '#dActs')).includes('👷'));
     await page.click('#dDl'); await page.waitForSelector('.dl-list [data-k=csv]');
     const dCsv = await Promise.all([page.waitForEvent('download', { timeout: 15000 }), page.click('.dl-list [data-k=csv]')]).then((x) => x[0]).catch(async () => { console.log('DEBUG toast: ' + JSON.stringify(await page.evaluate(() => window.__toasts))); return null; });
     ok('the dashboard downloads as CSV', dCsv && /\.csv$/.test(dCsv.suggestedFilename()), dCsv && dCsv.suggestedFilename());
@@ -832,7 +830,7 @@ async function newPage(){
     await page.click('[data-rr]'); await page.waitForTimeout(600);
     ok('a deleted report is put back from Recently deleted', (await A('select count(*)::int n from public.reports'))[0].n === 3);
     await shot(page, '22-bin-desktop');
-    await page.click('nav:visible [data-v=dash]'); await page.waitForSelector('.kpi.hero b'); await page.waitForTimeout(500);
+    await page.click('nav:visible [data-v=dash]'); await page.waitForSelector('#bdEff, .kpi.hero b'); await page.waitForTimeout(500);
     await shot(page, '23-dashboard-desktop');
     await page.click('nav:visible [data-v=new]'); await page.waitForSelector('#eTrades'); await shot(page, '24-new-report-desktop');
     await signOutUI(page);
@@ -1055,9 +1053,10 @@ async function newPage(){
       await shot(page, '50-pm-home-' + tag); if(tag === 'phone') await fits(page, 'PM home');
       ok('4.0: PM home (' + tag + ') uses the whole width', await page.evaluate(() => { const v = document.querySelector('#view').getBoundingClientRect(), cs = [...document.querySelectorAll('#view > *')].filter((e) => e.offsetHeight > 0);
         const right = Math.max(...cs.map((e) => e.getBoundingClientRect().right)); return v.right - right < 40; }));
-      await page.click('nav:visible [data-v=dash]'); await page.waitForSelector('.kpi.hero b'); await page.waitForTimeout(700);
-      await shot(page, '51-pm-dashboard-' + tag);
-      if(await page.$('#fMode [data-m=exec]')){ await page.click('#fMode [data-m=exec]'); await page.waitForTimeout(1200); await shot(page, '52-pm-exec-' + tag); }
+      await page.click('nav:visible [data-v=dash]'); await page.waitForSelector('#bdRange');
+      await page.click('#bdR_ptd'); await page.waitForSelector('#bdEff'); await page.waitForTimeout(700);
+      await shot(page, '51-pm-dashboard-' + tag); await fits(page, 'PM dashboard ' + tag);
+      if(await page.$('#bdOther')){ await page.click('#bdOther'); await page.waitForSelector('.kpi.hero b'); await page.waitForTimeout(700); await shot(page, '52-pm-locations-' + tag); }
       if(await page.$('nav:visible [data-v=qs]')){ await page.click('nav:visible [data-v=qs]'); await page.waitForSelector('#qsTabs'); await page.waitForTimeout(900); await shot(page, '53-pm-qs-' + tag);
         if(tag === 'desktop') ok('4.0: the PM reads the QS screen without a sign button', !(await page.$('#qsSign')) && (await text(page, '#view')).includes('approve or return')); }
       await ctx.close();
@@ -1148,6 +1147,42 @@ async function newPage(){
     ok('5.1: work from before the app can be redone too', (await text(page, '.rwbox')).includes('Older work'));
     await page.click('.modal [data-close]'); await page.evaluate(() => setLang('ur')); await page.waitForTimeout(300); await page.evaluate((id) => openReport(id), rw2.id); await page.waitForSelector('.modal .rwbox'); await fits(page, 'a report with rework in Urdu'); await shot(page, '74-rework-urdu');
     await page.evaluate(() => setLang('en')); await page.waitForTimeout(300);
+    await ctx.close();
+
+    // ---------------------------------------------------- build 5.2: the dashboard, the split of man-hours, the warning
+    const sh = (await A("select id from public.activities where key = 'shuttering' and site_id is null"))[0].id;
+    await A('delete from public.activity_plans where site_id = $1 and activity_id = $2', [site, sh]);
+    await A('insert into public.activity_plans (site_id, activity_id, planned_qty) values ($1, $2, 100000)', [site, sh]);
+    await A('select private.check_over_plan($1, array[$2]::uuid[])', [site, sh]);
+    const near = (await A('select * from private.split_plan($1, array(select id from public.locations where site_id = $1), $2, null, false) where location_id is null', [site, sh]))[0];
+    await A('update public.activity_plans set planned_qty = $3 where site_id = $1 and activity_id = $2', [site, sh, Math.ceil(+near.good * 1.5)]);
+    await A('select private.check_over_plan($1, array[$2]::uuid[])', [site, sh]);
+    ({ page, ctx } = await newPage()); await page.setViewportSize({ width: 1366, height: 860 });
+    await signIn(page, 'p900'); await page.waitForSelector('nav:visible [data-v=dash]'); await page.click('nav:visible [data-v=dash]');
+    await page.waitForSelector('#bdProg'); const card = '#bdProg [data-act="' + sh + '"]';
+    ok('5.2: the PM is warned that an activity is heading over its planned hours', (await text(page, card + ' .bd-warn')).includes('man-hours'), await text(page, card));
+    ok('5.2: the extra hours are split into rework, waiting and slower or faster', /rework/i.test(await text(page, card + ' .bd-dl')) && /waiting/i.test(await text(page, card + ' .bd-dl')) && /(slower|faster)/i.test(await text(page, card + ' .bd-dl')));
+    await page.click('#bdR_month'); await page.waitForSelector('#bdReps .bd-rep'); await page.waitForTimeout(500); await shot(page, '80-board-month');
+    await page.evaluate(() => { window.scrollTo(0, 900); document.querySelector('#bdTitle').dataset.same = '1'; });
+    const y0 = await page.evaluate(() => scrollY); await page.evaluate(() => renderBoard(true)); await page.waitForTimeout(300);
+    ok('5.2: new figures come in without moving the page', (await page.evaluate(() => scrollY)) === y0 && (await page.getAttribute('#bdTitle', 'data-same')) === '1' && !!(await page.$('#bdReps .bd-rep')));
+    await page.evaluate(() => scrollTo(0, 0)); await page.click('#bellBtn'); await page.waitForSelector('.notes [data-k=over_plan]');
+    ok('5.2: the alert is in the bell, in hours', /⚠️.*man-hours/.test(await text(page, '.notes [data-k=over_plan]')) && !/AED/.test(await text(page, '.notes [data-k=over_plan]'))); await shot(page, '81-board-alert');
+    await page.click('.notes [data-k=over_plan]'); await page.waitForSelector('#bdProg');
+    await page.selectOption('#fAg', { index: 1 }); await page.waitForFunction(() => document.querySelector('#bdClear') && !document.querySelector('#dashBody .skel'));
+    ok('5.2: picking a contractor keeps a clear button', await page.isVisible('#bdClear')); await page.click('#bdClear'); await page.waitForFunction(() => !document.querySelector('#dashBody .skel'));
+    await page.setViewportSize({ width: 390, height: 844 }); await page.waitForTimeout(200); await fits(page, 'the dashboard with a warning'); await shot(page, '82-board-phone');
+    for(const l of ['ur', 'hi', 'ar']){ await page.evaluate((x) => setLang(x), l); await page.waitForSelector('#bdProg'); await page.waitForTimeout(400); await fits(page, 'the dashboard in ' + l); await shot(page, '83-board-' + l); }
+    await page.evaluate(() => setLang('en')); await ctx.close();
+    await A("update public.role_permissions set allowed = false where site_id = $1 and role = 'project_manager' and perm = 'see_split'", [site]);
+    ({ page, ctx } = await newPage()); await signIn(page, 'p900'); await page.waitForSelector('nav:visible [data-v=dash]'); await page.click('nav:visible [data-v=dash]'); await page.waitForSelector('#bdProg');
+    ok('5.2: with the tick off the split and the warning are gone, the progress stays', !(await page.$('#bdProg .bd-dl')) && !(await page.$('.bd-warn')) && !!(await page.$(card))); await ctx.close();
+    await A("update public.role_permissions set allowed = true where site_id = $1 and role = 'project_manager' and perm = 'see_split'", [site]);
+    ({ page, ctx } = await newPage()); await signIn(page, 'm300'); await page.waitForSelector('nav:visible [data-v=dash]'); await page.click('nav:visible [data-v=dash]'); await page.waitForSelector('#dGoing .bd-dl');
+    ok('5.2: the construction manager sees the split for his towers, no cost of the extra hours', !/AED/.test(await text(page, '#dGoing'))); await fits(page, 'the location dashboard with the split'); await shot(page, '84-board-cm'); await ctx.close();
+    ({ page, ctx } = await newPage()); await signIn(page, 'abdul@example.com'); await page.waitForSelector('nav:visible [data-v=more]'); await page.click('nav:visible [data-v=more]'); await page.click('[data-go=admin]');
+    await page.click('#aTabs [data-tab=settings]'); await page.waitForSelector('#ssOver', { state: 'attached' }); await page.evaluate(() => { for(let d = document.querySelector('#ssOver').closest('details'); d; d = d.parentElement.closest('details')) d.open = true; });
+    ok('5.2: the admin sets the percentage', (await page.inputValue('#ssOver')) === '10'); await fits(page, 'site settings'); await shot(page, '85-board-setting');
     await ctx.close();
   }catch(e){ fail++; console.log('FAIL the run stopped: ' + e.message.split('\n').slice(0, 3).join(' ')); try{ const ps = browser.contexts().flatMap((c) => c.pages()); if(ps.length && shots) await ps[ps.length - 1].screenshot({ path: path.join(shots, 'zz-failed.png'), fullPage: true }); }catch(x){} }
   ok('no script errors in the browser', errors.length === 0, errors.slice(0, 3).join(' | '));
