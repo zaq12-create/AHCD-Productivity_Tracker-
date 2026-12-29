@@ -197,6 +197,19 @@ create table if not exists public.report_work (
 create index if not exists report_work_report on public.report_work (report_id);
 -- build 4.4: how many of each trade worked on the line, [{trade_id, workers}]; empty for a one-trade crew and older lines
 alter table public.report_work add column if not exists trades jsonb default '[]';
+-- build 5.1: rework, marked by the engineer who checks the report (never by the foreman). rework_qty = how much of the
+-- line's quantity was redone work (null = none). rework_report = the earlier report it redoes, same activity (null = work
+-- from before the app). No foreign key: the link must survive the bin and a report sent again.
+alter table public.report_work add column if not exists rework_qty numeric(12,2);
+alter table public.report_work add column if not exists rework_report uuid;
+alter table public.report_work add column if not exists rework_reason text;
+alter table public.report_work add column if not exists rework_by text;
+alter table public.report_work add column if not exists rework_at timestamptz;
+alter table public.report_work drop constraint if exists report_work_rework_ok;
+alter table public.report_work add constraint report_work_rework_ok check (rework_qty is null or (rework_qty > 0 and quantity is not null and rework_qty <= quantity));
+alter table public.report_work drop constraint if exists report_work_rework_reason_ok;
+alter table public.report_work add constraint report_work_rework_reason_ok check (rework_reason is null or rework_reason in ('poor', 'damaged', 'drawing', 'other'));
+create index if not exists report_work_rework on public.report_work (rework_report) where rework_qty is not null;
 
 create table if not exists public.report_photos (
   id uuid primary key default gen_random_uuid(),
@@ -1095,6 +1108,7 @@ revoke execute on function private.gap(boolean, jsonb, text, text, jsonb) from p
 create or replace function public.save_report(p jsonb)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
+  v_rework jsonb := '[]';
   v_me public.profiles; v_loc public.locations; v_old public.reports; v_id uuid;
   v_workers integer; v_action text; v_today date := (now() at time zone 'Asia/Dubai')::date;
   v_date date := (p ->> 'report_date')::date; v_site public.sites; v_no integer;
@@ -1351,6 +1365,8 @@ begin
     v_id := v_old.id;
     v_action := case when v_complete then 'complete' when v_old.status = 'returned' or v_old.self_approved then 'resubmit' else 'edit' end;
     delete from public.report_labour where report_id = v_id;
+    -- build 5.1: a report sent again keeps its rework marks (below), so the engineer does not mark them twice
+    select coalesce(jsonb_agg(to_jsonb(w)), '[]') into v_rework from public.report_work w where w.report_id = v_id and w.rework_qty is not null;
     delete from public.report_work where report_id = v_id;
     delete from public.report_idle where report_id = v_id;
     delete from public.report_equipment where report_id = v_id;
@@ -1380,6 +1396,11 @@ begin
   if (select count(*) from public.report_work where report_id = v_id) <> jsonb_array_length(v_work) then
     raise exception 'UNKNOWN_ACTIVITY';
   end if;
+  update public.report_work w set rework_qty = o.rework_qty, rework_report = o.rework_report, rework_reason = o.rework_reason, rework_by = o.rework_by, rework_at = o.rework_at
+  from jsonb_populate_recordset(null::public.report_work, v_rework) o
+  where w.report_id = v_id and w.activity_id = o.activity_id and w.quantity >= o.rework_qty
+    and (select count(*) from public.report_work x where x.report_id = v_id and x.activity_id = o.activity_id) = 1
+    and (select count(*) from jsonb_array_elements(v_rework) x where (x ->> 'activity_id')::uuid = o.activity_id) = 1;
 
   insert into public.report_idle (report_id, reason_id, workers, hours, note, line_no, trade_id)
   select v_id, (select i.id from public.idle_reasons i where i.id = nullif(x.v ->> 'reason_id', '')::uuid and (i.site_id is null or i.site_id = v_loc.site_id)),
@@ -1443,7 +1464,7 @@ returns jsonb language sql stable security definer set search_path = '' as $$
        and lower(trim(o.floor)) = lower(trim(r.floor))
   cross join lateral (select string_agg(a.labels ->> 'en', ', ') act, sum(w2.quantity) q, min(a.unit) unit
                       from public.report_work w2 join public.activities a on a.id = w2.activity_id
-                      where w2.report_id = o.id and w2.activity_id in (select activity_id from public.report_work where report_id = r.id)) z
+                      where w2.report_id = o.id and w2.rework_qty is null and w2.activity_id in (select activity_id from public.report_work where report_id = r.id and rework_qty is null)) z
   where r.id = p_report and z.act is not null
 $$;
 revoke execute on function private.same_work(uuid) from public, anon, authenticated;
@@ -1562,11 +1583,12 @@ end $$;
 -- One report in full, with what the signed-in person may do with it.
 create or replace function public.get_report(p_report uuid)
 returns jsonb language plpgsql stable security definer set search_path = '' as $$
-declare v_r public.reports; v_me uuid := (select auth.uid()); v_open boolean;
+declare v_r public.reports; v_me uuid := (select auth.uid()); v_open boolean; v_rw boolean;
 begin
   select * into v_r from public.reports where id = p_report;
   if v_r.id is null or not private.can_see_report(v_r.id) then raise exception 'NOT_FOUND'; end if;
   v_open := coalesce(v_r.gaps, '[]') <> '[]';
+  v_rw := private.can_mark_rework(v_r);
   return jsonb_build_object(
     'report', to_jsonb(v_r) || jsonb_build_object(
        'location', (select name from public.locations where id = v_r.location_id),
@@ -1577,6 +1599,7 @@ begin
     'late', (select coalesce(jsonb_agg(jsonb_build_object('trade_id', t.id, 'key', t.key, 'labels', t.labels, 'workers', x.workers, 'hours', x.hours) order by t.sort_order, x.hours desc), '[]')
              from public.report_late x join public.trades t on t.id = x.trade_id where x.report_id = v_r.id),
     'work', (select coalesce(jsonb_agg(jsonb_build_object('activity_id', a.id, 'key', a.key, 'labels', a.labels, 'unit', a.unit,
+                'work_id', rw.id, 'rework', private.rework_info(rw), 'rework_hint', v_rw and private.rework_likely(rw),
                 'quantity', wl.quantity, 'workers', wl.workers, 'hours', wl.hours, 'own_hours', rw.hours, 'rate', wl.rate, 'target', round(wl.target, 2),
                 'trades', (select coalesce(jsonb_agg(jsonb_build_object('trade_id', t.id, 'key', t.key, 'labels', t.labels, 'workers', (y ->> 'workers')::integer, 'hours', (y ->> 'hours')::numeric) order by t.sort_order), '[]')
                            from jsonb_array_elements(rw.trades) y join public.trades t on t.id = (y ->> 'trade_id')::uuid),
@@ -1597,6 +1620,7 @@ begin
     'same_work', private.same_work(v_r.id),
     -- build 4.8: 'complete' instead of verify and approve while something is missing
     'can', jsonb_build_object(
+       'rework', v_rw,
        'complete', v_r.status = 'submitted' and v_open and v_r.author_id <> v_me and (private.can(v_r.site_id, 'verify') or private.can(v_r.site_id, 'approve')) and private.can_see_location(v_r.location_id),
        'edit', v_r.author_id = v_me and (v_r.status = 'returned' or (v_r.status = 'submitted' and private.can(v_r.site_id, 'edit_own'))),
        'verify', not v_open and v_r.status = 'submitted' and v_r.author_id <> v_me and private.can(v_r.site_id, 'verify') and private.can_see_location(v_r.location_id),
@@ -1861,7 +1885,7 @@ begin
       left join (select report_id, case when sum(spent) > 0 then sum(earned) / sum(spent) end eff from private.work_lines(v_ids) group by 1) e on e.report_id = r.id
       where r.id = any (v_ids)),
     'work', (select coalesce(jsonb_agg(jsonb_build_object('Report no.', r.report_code, 'Date', r.report_date, 'Shift', r.shift, 'Location', l.name, 'Floor / zone', r.floor,
-        'Contractor', g.name, 'Activity', private.label(a.labels, a.key, v_lang), 'Unit', a.unit, 'Quantity', w.quantity, 'Workers', w.workers, 'Hours', w.hours,
+        'Contractor', g.name, 'Activity', private.label(a.labels, a.key, v_lang), 'Unit', a.unit, 'Quantity', w.quantity, 'Of which rework', (select x.rework_qty from public.report_work x where x.id = w.work_id), 'Workers', w.workers, 'Hours', w.hours,
         'Norm per man-hour', w.rate, 'Expected (norm)', round(w.target, 2), 'Efficiency %', case when w.target > 0 then round(100 * w.quantity / w.target, 1) end,
         'Status', r.status, 'Report ID', r.id) - v_hide order by r.report_date, l.sort_order), '[]')
       from private.work_lines(v_ids) w join public.reports r on r.id = w.report_id join public.locations l on l.id = r.location_id
@@ -2734,7 +2758,7 @@ $$;
 -- The part of a work line that counts as progress against the plan. Everything asks here, so work that is done but
 -- is not progress (rework, later) can be left out in this one place.
 create or replace function private.plan_quantity(w public.report_work)
-returns numeric language sql immutable set search_path = '' as $$ select w.quantity $$;
+returns numeric language sql immutable set search_path = '' as $$ select w.quantity - coalesce(w.rework_qty, 0) $$;   -- build 5.1: redone work is not new progress
 -- Planned quantities against what was done, and whether each one is on track. p_locs: the places the person sees.
 -- One plan per activity: a site total, tower shares of that total, or both. Shares are never added on top of the total.
 --   * done = approved quantities; quantities still waiting for approval are shown apart.
@@ -3899,7 +3923,7 @@ begin
   select count(*), count(*) filter (where not private.stopped(t.site_id, t.location_id, g::date)) into v_plan, v_open
   from generate_series(v_ws, v_ws + 6, interval '1 day') g
   where extract(isodow from g)::smallint = any (t.days) and g::date >= t.start_date and (t.end_date is null or g::date <= t.end_date);
-  select coalesce(sum(w.quantity), 0) into v_done from public.report_work w join public.reports r on r.id = w.report_id
+  select coalesce(sum(private.plan_quantity(w)), 0) into v_done from public.report_work w join public.reports r on r.id = w.report_id
   where r.site_id = t.site_id and w.activity_id = t.activity_id and (t.location_id is null or r.location_id = t.location_id)
     and r.report_date >= greatest(v_ws, t.start_date) and r.report_date < d and r.status <> 'returned';
   select count(*) into v_left from generate_series(d, v_ws + 6, interval '1 day') g
@@ -3982,7 +4006,7 @@ begin
       -- one day: what is left of the week spread over the days left; a range: the even share of each day
       'target', (select round(sum(case when p_from = p_to then private.target_for_day(t, g::date) else private.target_share(t, g::date) end), 2)
                  from generate_series(p_from, p_to, interval '1 day') g),
-      'actual', (select round(coalesce(sum(w.quantity), 0), 2) from public.report_work w join public.reports r on r.id = w.report_id
+      'actual', (select round(coalesce(sum(private.plan_quantity(w)), 0), 2) from public.report_work w join public.reports r on r.id = w.report_id
                  where r.site_id = p_site and w.activity_id = t.activity_id and (t.location_id is null or r.location_id = t.location_id)
                    and r.report_date between p_from and p_to and r.status <> 'returned')) z
     from public.targets t join public.activities a on a.id = t.activity_id
@@ -4597,7 +4621,7 @@ begin
   if p_to < p_from or p_to - p_from > 400 then raise exception 'BAD_RANGE'; end if;
   select language into v_lang from public.profiles where id = (select auth.uid());
   return private.qs_mark('quantities', (with w as (
-      select w.activity_id, r.location_id, r.agency_id, w.quantity, r.status
+      select w.activity_id, r.location_id, r.agency_id, private.plan_quantity(w) quantity, r.status
       from public.report_work w join public.reports r on r.id = w.report_id
       where r.site_id = p_site and r.report_date between p_from and p_to and r.status <> 'returned'
         and r.location_id in (select private.my_locations(p_site))),
@@ -5552,6 +5576,188 @@ begin
 end $$;
 revoke execute on function private.sub_rate_on(uuid, uuid, uuid, date) from public, anon, authenticated;
 
+
+-- ================================================================ build 5.1: rework
+-- The foreman only logs the work his crew did. The engineer who checks the report says whether some of it was rework and
+-- which earlier work it redoes. The redone quantity stays in efficiency, workers and man-hours (the crew did it), and is
+-- left out of progress, targets and QS quantities (private.plan_quantity). Time and labour cost of rework: rework_summary.
+create or replace function private.can_mark_rework(r public.reports)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select coalesce(r.gaps, '[]') = '[]' and private.can_see_report(r.id) and private.can_see_location(r.location_id)
+    and (private.can(r.site_id, 'verify') or private.can(r.site_id, 'approve'))
+    and ((r.status in ('submitted', 'verified') and r.author_id <> (select auth.uid()))
+      -- his own crew report counts as approved when he sends it: he can mark it until it is in a daily report
+      or (r.self_approved and r.status = 'approved' and r.author_id = (select auth.uid())
+          and not exists (select 1 from public.rollups x where r.id = any (x.report_ids) and x.status <> 'returned')))
+$$;
+create or replace function private.rework_info(w public.report_work)
+returns jsonb language sql stable security definer set search_path = '' as $$
+  select case when w.rework_qty is not null then jsonb_build_object('qty', w.rework_qty, 'reason', w.rework_reason, 'by', w.rework_by, 'at', w.rework_at,
+    'of', w.rework_report, 'first', (select jsonb_build_object('code', o.report_code, 'date', o.report_date, 'floor', o.floor, 'author', o.author_name,
+             'quantity', (select sum(private.plan_quantity(x)) from public.report_work x where x.report_id = o.id and x.activity_id = w.activity_id))
+           from public.reports o where o.id = w.rework_report)) end
+$$;
+-- A hint for the engineer: the planned quantity of this place (or the site) was already approved before this report.
+create or replace function private.rework_likely(w public.report_work)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select w.rework_qty is null and coalesce((
+    select (select coalesce(sum(private.plan_quantity(x)), 0) from public.report_work x join public.reports o on o.id = x.report_id
+            where o.site_id = r.site_id and x.activity_id = w.activity_id and o.status = 'approved' and o.id <> r.id and o.report_date <= r.report_date
+              and (pl.location_id is null or o.location_id = pl.location_id) and (pl.start_date is null or o.report_date >= pl.start_date)) >= pl.planned_qty
+    from public.reports r join public.activity_plans pl on pl.site_id = r.site_id and pl.activity_id = w.activity_id and (pl.location_id = r.location_id or pl.location_id is null)
+    where r.id = w.report_id order by pl.location_id nulls last limit 1), false)
+$$;
+
+-- The earlier work a line may be redoing: same place and activity, the same floor first, then the latest.
+create or replace function public.rework_choices(p_work uuid)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare v_w public.report_work; v_r public.reports;
+begin
+  select * into v_w from public.report_work where id = p_work;
+  select * into v_r from public.reports where id = v_w.report_id;
+  if v_r.id is null or not private.can_mark_rework(v_r) then raise exception 'NOT_ALLOWED'; end if;
+  return (select coalesce(jsonb_agg(to_jsonb(z) - 'same' - 'n' order by z.same desc, z.date desc, z.n desc), '[]') from (
+    select o.id, o.report_code code, o.report_date date, o.floor, o.author_name author, x.q quantity, o.created_at n, lower(trim(o.floor)) = lower(trim(v_r.floor)) same,
+      (select coalesce(sum(y.rework_qty), 0) from public.report_work y join public.reports yr on yr.id = y.report_id
+       where y.rework_report = o.id and y.activity_id = v_w.activity_id and y.id <> v_w.id and yr.status <> 'returned') redone
+    from public.reports o cross join lateral (select sum(private.plan_quantity(y)) q from public.report_work y where y.report_id = o.id and y.activity_id = v_w.activity_id) x
+    where o.site_id = v_r.site_id and o.location_id = v_r.location_id and o.id <> v_r.id and o.status <> 'returned' and o.report_date <= v_r.report_date and x.q > 0
+    order by 8 desc, o.report_date desc, o.created_at desc limit 40) z);
+end $$;
+
+-- p: {qty (empty or 0 = not rework), of (the earlier report; empty = from before the app), reason}
+create or replace function public.mark_rework(p_work uuid, p jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare v_w public.report_work; v_r public.reports; v_qty numeric := round(coalesce(nullif(p ->> 'qty', '')::numeric, 0), 2);
+  v_of uuid := nullif(p ->> 'of', '')::uuid; v_reason text := nullif(p ->> 'reason', '');
+begin
+  select r.* into v_r from public.reports r where r.id = (select report_id from public.report_work where id = p_work) for update;
+  select * into v_w from public.report_work where id = p_work;
+  if v_r.id is null or v_w.id is null or not private.can_mark_rework(v_r) then raise exception 'NOT_ALLOWED'; end if;
+  if v_qty < 0 or v_qty > coalesce(v_w.quantity, 0) then raise exception 'REWORK_QTY' using hint = 'The rework cannot be more than the quantity on this line.'; end if;
+  if v_reason not in ('poor', 'damaged', 'drawing', 'other') then raise exception 'BAD_ACTION'; end if;
+  if v_qty > 0 and v_of is not null and not exists (
+      select 1 from public.reports o join public.report_work x on x.report_id = o.id and x.activity_id = v_w.activity_id
+      where o.id = v_of and o.id <> v_r.id and o.site_id = v_r.site_id and o.location_id = v_r.location_id and o.status <> 'returned' and o.report_date <= v_r.report_date) then
+    raise exception 'NOT_FOUND'; end if;
+  update public.report_work set rework_qty = nullif(v_qty, 0), rework_report = case when v_qty > 0 then v_of end, rework_reason = case when v_qty > 0 then v_reason end,
+    rework_by = case when v_qty > 0 then (select full_name from public.profiles where id = (select auth.uid())) end, rework_at = case when v_qty > 0 then now() end
+  where id = p_work returning * into v_w;
+  return coalesce(private.rework_info(v_w), '{}');
+end $$;
+
+-- Labour cost of each work line. "missing": a trade on the line (or the subcontractor's activity) has no rate, so the cost
+-- is not known and is left empty rather than shown too low.
+create or replace function private.line_costs(p_works uuid[])
+returns table (work_id uuid, cost numeric)
+language sql stable security definer set search_path = '' as $$
+  with w as materialized (select w.id, w.report_id, w.activity_id, w.quantity, w.trades, r.site_id, r.report_date, r.agency_id, g.kind from public.report_work w
+             join public.reports r on r.id = w.report_id left join public.agencies g on g.id = r.agency_id where w.id = any (p_works)),
+  wc as materialized (select * from private.work_costs(array(select distinct report_id from w))),
+  -- the trades of each report without a rate, looked up once
+  nr as materialized (select rl.report_id, rl.trade_id from public.report_labour rl join public.trades t on t.id = rl.trade_id and not t.plant
+         where rl.report_id in (select report_id from w where kind is distinct from 'sub') and rl.workers > 0 and private.trade_mh_cost(rl.report_id, rl.trade_id) is null)
+  select w.id, case when w.kind = 'sub' then w.quantity * private.sub_rate_on(w.site_id, w.agency_id, w.activity_id, w.report_date)
+                    when not exists (select 1 from nr where nr.report_id = w.report_id and (jsonb_array_length(coalesce(w.trades, '[]')) = 0
+                           or nr.trade_id in (select (y ->> 'trade_id')::uuid from jsonb_array_elements(w.trades) y))) then wc.cost end
+  from w left join wc on wc.work_id = w.id
+$$;
+
+-- The approved work lines that the man-hour figures are built from. mh = man-hours booked on the line, rework_mh = the part
+-- of them that was rework, good = the quantity counted once, rate = the norm on the report's date (its first norm, if it was
+-- set later), counts = not before the plan's "count from" date.
+create or replace function private.approved_lines(p_site uuid, p_locs uuid[], p_activity uuid, p_agency uuid)
+returns table (id uuid, report_id uuid, activity_id uuid, location_id uuid, agency_id uuid, report_date date, shift text, q numeric, good numeric, rq numeric,
+               reason text, mh numeric, rmh numeric, rate numeric, counts boolean)
+language sql stable security definer set search_path = '' as $$
+  select w.id, w.report_id, w.activity_id, r.location_id, r.agency_id, r.report_date, r.shift, w.quantity, private.plan_quantity(w), coalesce(w.rework_qty, 0),
+    w.rework_reason, h.mh, h.mh * coalesce(w.rework_qty, 0) / w.quantity, n.rate, r.report_date >= coalesce(pt.start_date, ps.start_date, r.report_date)
+  from public.report_work w join public.reports r on r.id = w.report_id
+  cross join lateral (select w.workers * coalesce(w.hours, r.normal_hours + r.ot_hours) mh) h
+  left join public.activity_plans pt on pt.site_id = p_site and pt.activity_id = w.activity_id and pt.location_id = r.location_id
+  left join public.activity_plans ps on ps.site_id = p_site and ps.activity_id = w.activity_id and ps.location_id is null
+  left join lateral (select an.rate from public.activity_norms an where an.activity_id = w.activity_id
+    order by an.effective_from <= r.report_date desc, case when an.effective_from <= r.report_date then an.effective_from end desc nulls last, an.effective_from, an.set_at desc limit 1) n on true
+  where r.site_id = p_site and r.status = 'approved' and r.incomplete is not true and w.quantity > 0 and r.location_id = any (p_locs)
+    and (p_activity is null or w.activity_id = p_activity) and (p_agency is null or r.agency_id = p_agency)
+$$;
+
+-- For each activity: the man-hours it should have taken, the man-hours spent, and the rework inside them. Approved reports only.
+--   to_date (from the start of the project, or the plan's "count from" date):
+--     plan_mh    planned quantity / the norm in force today (empty without a plan or a norm)
+--     should_mh  good work, counted once / the norm on each report's date (its first norm, if it was set later)
+--     spent_mh   all man-hours booked on the activity, rework included; idle time is not in it
+--     over_mh    spent_mh - should_mh; rework_mh is inside it, other_mh is the rest (minus = quicker than the norm)
+--     rework_cost, spent_cost  labour cost of the rework, and of all the hours spent; no_rate_mh and spent_no_rate_mh are the
+--                hours in each whose cost is not known because a labour rate is missing
+--   Each activity also comes per location and per contractor, so a subcontractor needs no new code.
+--   period, items: the rework in the chosen dates. Costs only with "see costs".
+-- f: the dashboard's filters. locations, activity_id and agency_id change everything; dates, shift and trade_id only period and items.
+create or replace function public.rework_summary(p_site uuid, f jsonb default '{}')
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare v_lang text; v_locs uuid[]; v_cost boolean := private.can(p_site, 'see_costs'); v_plans boolean := private.can(p_site, 'see_plans') or private.is_site_admin(p_site);
+  v_today date := (now() at time zone 'Asia/Dubai')::date; v_from date := coalesce(nullif(f ->> 'from', '')::date, '2000-01-01'); v_to date; v_out jsonb;
+  v_act uuid := nullif(f ->> 'activity_id', '')::uuid; v_ag uuid := nullif(f ->> 'agency_id', '')::uuid; v_trade text; v_all boolean;
+begin
+  if not private.is_member(p_site) then raise exception 'NOT_ON_SITE'; end if;
+  if not (private.can(p_site, 'exec_dashboard') or private.can(p_site, 'loc_dashboard')) then raise exception 'NOT_ALLOWED_DASHBOARD'; end if;
+  v_to := coalesce(nullif(f ->> 'to', '')::date, v_today);
+  select language into v_lang from public.profiles where id = (select auth.uid());
+  select coalesce(array_agg(x), '{}') into v_locs from private.my_locations(p_site) x
+  where coalesce(jsonb_array_length(f -> 'locations'), 0) = 0 or x in (select (jsonb_array_elements_text(f -> 'locations'))::uuid);
+  v_all := not exists (select 1 from public.locations l where l.site_id = p_site and l.active and l.id <> all (v_locs));
+  select key into v_trade from public.trades where id = nullif(f ->> 'trade_id', '')::uuid;
+  with w as materialized (select * from private.approved_lines(p_site, v_locs, v_act, v_ag)),
+  c as materialized (select * from private.line_costs(case when v_cost then array(select id from w) else '{}' end)),
+  d as materialized (select w.*, c.cost is null nr, c.cost all_cost, c.cost * w.rq / w.q cost from w left join c on c.work_id = w.id),
+  e as (select d.* from d join public.activities y on y.id = d.activity_id where d.report_date between v_from and v_to
+          and (coalesce(f ->> 'shift', '') = '' or d.shift = f ->> 'shift') and (v_trade is null or y.main_trade_key = v_trade)),
+  t as (select activity_id, location_id, agency_id, sum(q) q, sum(good) good, sum(rq) rq, sum(mh) mh, coalesce(sum(rmh), 0) rmh, case when bool_and(rate is not null) then sum(good / rate) end should,
+          sum(cost) cost, coalesce(sum(rmh) filter (where nr), 0) nrmh, sum(all_cost) acost, coalesce(sum(mh) filter (where nr), 0) anr from d where counts group by 1, 2, 3),
+  tl as (select activity_id, location_id, sum(q) q, sum(good) good, sum(rq) rq, sum(mh) mh, sum(rmh) rmh, sum(should) should, sum(cost) cost, sum(nrmh) nrmh, sum(acost) acost, sum(anr) anr from t group by 1, 2),
+  tg as (select activity_id, agency_id, sum(q) q, sum(good) good, sum(rq) rq, sum(mh) mh, sum(rmh) rmh, sum(should) should, sum(cost) cost, sum(nrmh) nrmh, sum(acost) acost, sum(anr) anr from t group by 1, 2),
+  a as (select activity_id, sum(q) q, sum(good) good, sum(rq) rq, sum(mh) mh, sum(rmh) rmh, sum(should) should, sum(cost) cost, sum(nrmh) nrmh, sum(acost) acost, sum(anr) anr from t group by 1),
+  -- a plan is for the work, not for one contractor, so it is left out when one contractor is picked
+  pl as (select a.activity_id, coalesce(
+            case when v_all then (select planned_qty from public.activity_plans x where x.site_id = p_site and x.activity_id = a.activity_id and x.location_id is null) end,
+            (select sum(planned_qty) from public.activity_plans x where x.site_id = p_site and x.activity_id = a.activity_id and x.location_id = any (v_locs))) planned,
+          (select an.rate from public.activity_norms an where an.activity_id = a.activity_id and an.effective_from <= v_today order by an.effective_from desc, an.set_at desc limit 1) rate
+         from a where v_plans and v_ag is null),
+  p as (select activity_id, sum(rq) rq, sum(mh) mh, coalesce(sum(rmh), 0) rmh, sum(cost) cost, coalesce(sum(rmh) filter (where nr), 0) nrmh from e group by 1 having sum(rq) > 0)
+  select jsonb_build_object('from', v_from, 'to', v_to, 'costs', v_cost, 'plans', v_plans,
+    'to_date', (select coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('activity_id', x.id, 'key', x.key, 'label', private.label(x.labels, x.key, v_lang), 'unit', x.unit,
+        'planned', pl.planned, 'plan_mh', round(pl.planned / pl.rate, 1), 'all_qty', a.q, 'good_qty', a.good, 'rework_qty', a.rq,
+        'should_mh', round(a.should, 1), 'spent_mh', round(a.mh, 1), 'over_mh', round(a.mh - a.should, 1), 'rework_mh', round(a.rmh, 1), 'other_mh', round(a.mh - a.should, 1) - round(a.rmh, 1),
+        'rework_cost', case when v_cost and a.rq > 0 then round(coalesce(a.cost, 0), 2) end, 'no_rate_mh', case when v_cost then round(a.nrmh, 1) end,
+        'spent_cost', case when v_cost then round(coalesce(a.acost, 0), 2) end, 'spent_no_rate_mh', case when v_cost then round(a.anr, 1) end,
+        'locations', (select jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id', l.id, 'name', l.name, 'all_qty', t.q, 'good_qty', t.good, 'rework_qty', t.rq, 
+             'planned', (select z.planned_qty from public.activity_plans z where v_plans and v_ag is null and z.site_id = p_site and z.activity_id = x.id and z.location_id = l.id),
+             'should_mh', round(t.should, 1), 'spent_mh', round(t.mh, 1), 'over_mh', round(t.mh - t.should, 1), 'rework_mh', round(t.rmh, 1), 'other_mh', round(t.mh - t.should, 1) - round(t.rmh, 1),
+             'rework_cost', case when v_cost and t.rq > 0 then round(coalesce(t.cost, 0), 2) end, 'no_rate_mh', case when v_cost then round(t.nrmh, 1) end,
+             'spent_cost', case when v_cost then round(coalesce(t.acost, 0), 2) end, 'spent_no_rate_mh', case when v_cost then round(t.anr, 1) end)) order by l.sort_order, l.code)
+           from tl t join public.locations l on l.id = t.location_id where t.activity_id = x.id),
+        'contractors', (select jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id', g.id, 'name', coalesce(g.name, '—'), 'kind', g.kind, 'all_qty', t.q, 'good_qty', t.good, 'rework_qty', t.rq, 
+             'should_mh', round(t.should, 1), 'spent_mh', round(t.mh, 1), 'over_mh', round(t.mh - t.should, 1), 'rework_mh', round(t.rmh, 1), 'other_mh', round(t.mh - t.should, 1) - round(t.rmh, 1),
+             'rework_cost', case when v_cost and t.rq > 0 then round(coalesce(t.cost, 0), 2) end, 'no_rate_mh', case when v_cost then round(t.nrmh, 1) end,
+             'spent_cost', case when v_cost then round(coalesce(t.acost, 0), 2) end, 'spent_no_rate_mh', case when v_cost then round(t.anr, 1) end)) order by t.rmh desc, g.name)
+           from tg t left join public.agencies g on g.id = t.agency_id where t.activity_id = x.id)))
+        order by a.rmh desc, a.mh - a.should desc nulls last, x.sort_order), '[]')
+      from a join public.activities x on x.id = a.activity_id left join pl on pl.activity_id = a.activity_id),
+    'period', (select coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('activity_id', x.id, 'key', x.key, 'label', private.label(x.labels, x.key, v_lang), 'unit', x.unit,
+        'rework_qty', p.rq, 'rework_mh', round(p.rmh, 1), 'spent_mh', round(p.mh, 1), 'share', round(p.rmh / nullif(p.mh, 0), 4),
+        'reason', (select e.reason from e where e.activity_id = x.id and e.reason is not null group by 1 order by sum(e.rmh) desc, 1 limit 1),
+        'rework_cost', case when v_cost then round(coalesce(p.cost, 0), 2) end, 'no_rate_mh', case when v_cost then round(p.nrmh, 1) end)) order by p.rmh desc), '[]')
+      from p join public.activities x on x.id = p.activity_id),
+    'items', (select coalesce(jsonb_agg(z.j order by z.report_date desc, z.code), '[]') from (
+        select r.report_date, r.report_code code, jsonb_strip_nulls(jsonb_build_object('report_id', r.id, 'code', r.report_code, 'date', r.report_date, 'location', l.name, 'floor', nullif(r.floor, ''),
+          'activity', private.label(x.labels, x.key, v_lang), 'unit', x.unit, 'mh', round(d.rmh, 1), 'cost', case when v_cost then round(d.cost, 2) end) || private.rework_info(w)) j
+        from e d join public.report_work w on w.id = d.id join public.reports r on r.id = d.report_id join public.locations l on l.id = r.location_id join public.activities x on x.id = d.activity_id
+        where d.rq > 0 order by r.report_date desc, r.report_code limit 100) z)) into v_out;
+  return v_out;
+end $$;
+revoke execute on function private.can_mark_rework(public.reports), private.rework_info(public.report_work), private.rework_likely(public.report_work),
+  private.line_costs(uuid[]), private.approved_lines(uuid, uuid[], uuid, uuid) from public, anon, authenticated;
+
 -- Grants: the app calls only these functions.
 revoke execute on all functions in schema public from public, anon;
 do $$ declare f text; begin
@@ -5569,7 +5775,7 @@ do $$ declare f text; begin
     'admin_reset_password(uuid,text)','admin_set_active(uuid,boolean)','add_attachment(uuid,text,text,text,integer,text)',
     'admin_save_site_settings(uuid,jsonb)','admin_save_company(jsonb)','missing_reports(uuid,date)','daily_summary(uuid,date)',
     'my_notifications(integer)','read_notifications(uuid[])','admin_save_plan(uuid,jsonb)','admin_delete_plan(uuid,uuid)',
-    'plans(uuid)','plan_board(uuid)','save_plans(uuid,jsonb)','admin_make_login_code(uuid,integer)','admin_cancel_login_codes(uuid)','admin_login_codes(uuid)',
+    'plans(uuid)','rework_choices(uuid)','mark_rework(uuid,jsonb)','rework_summary(uuid,jsonb)','plan_board(uuid)','save_plans(uuid,jsonb)','admin_make_login_code(uuid,integer)','admin_cancel_login_codes(uuid)','admin_login_codes(uuid)',
     'add_activity(uuid,jsonb)','set_my_reminder(text,smallint[])','my_week(uuid)',
     'announcements(uuid)','announcement_photo(uuid)','admin_save_announcement(uuid,jsonb)','admin_delete_announcement(uuid)',
     'rollup_candidates(uuid,text,date)','send_rollup(uuid,jsonb)','list_rollups(uuid,jsonb)','get_rollup(uuid)',

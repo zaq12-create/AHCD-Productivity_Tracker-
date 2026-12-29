@@ -3,7 +3,7 @@
    Every read and write goes through a database function (see sql/001_setup.sql),
    so the rules live in one place and each screen needs one request. */
 'use strict';
-const APP_BUILD = '5.0';
+const APP_BUILD = '5.1';
 const CFG = window.WF_CONFIG || {};
 const sb = window.supabase.createClient(CFG.url, CFG.anonKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'wf-auth' }
@@ -1712,8 +1712,8 @@ function bindEntry(){
     if(cb){ const i = +cb.closest('[data-i]').dataset.i, w = e.work[i], a = actById(w.activity_id);
       openCalc(a && a.unit, w.quantity, (v) => { w.quantity = v; saveDraft(); drawWork(); updateSum(); }); return; }
     const b = ev.target.closest('[data-del]'); if(!b) return; e.work.splice(+b.closest('[data-i]').dataset.i, 1); saveDraft(); drawWork(); updateSum(); });
-  // idle lines and machines
-  $('#eAddIdle').addEventListener('click', () => pickTiles(t('pick_idle'), state.data.idle_reasons, 'idle', (id) => {
+  // idle lines and machines. build 5.1: rework is not idle time: the engineer marks it when he checks the report
+  $('#eAddIdle').addEventListener('click', () => pickTiles(t('pick_idle'), state.data.idle_reasons.filter((x) => x.key !== 'rework'), 'idle', (id) => {
     e.idle.push({ reason_id: id, workers: '', hours: '', note: '', trades: {}, mt: {} }); saveDraft(); drawIdle(); updateSum();
     const ins = $$('#eIdleLines [data-k=hours]'); if(ins.length) ins[ins.length - 1].focus(); }));
   $('#eAddEquip').addEventListener('click', () => pickTiles(t('pick_equipment'), state.data.equipment || [], 'equipment', (id) => {
@@ -2072,7 +2072,7 @@ function editQueued(clientId){
   saveDraft(); go('new');
 }
 /* --------------------------------------------------------- report detail */
-async function openReport(id){
+async function openReport(id, toWork){
   let d;
   const m = openModal('<p class="empty">' + esc(t('loading')) + '</p>', null, { noFocus: true });
   try{ d = await rpc('get_report', { p_report: id }); }catch(e){ m.box.innerHTML = '<div class="mhead"><h2></h2><button class="close" data-close>×</button></div><p class="err">' + esc(errText(e)) + '</p>'; return; }
@@ -2103,9 +2103,9 @@ async function openReport(id){
       '<div class="kpi"><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(r.paid_mh != null ? +r.paid_mh : r.workers * hrs, 1) + '</b>' +
         ((d.late || []).length ? '<small>' + esc(num(r.workers) + ' × ' + num(hrs, 1) + ' ' + t('late_plus_extra', { n: (() => { const m = d.late.reduce((a, x) => a + x.workers * x.hours, 0); return (m < 0 ? '−' : '+') + num(Math.abs(m), 1); })() })) + '</small>' : '') + '</div></div>' +
     '<div class="card"><h2>' + esc(t('step_labour')) + '</h2><table><tbody>' + d.labour.map((l) => '<tr><td>' + picSpan('trade', l.key) + esc(L(l.labels, l.key)) + '</td><td class="n num">' + num(l.workers) + '</td></tr>').join('') + '</tbody></table></div>' +
-    '<div class="card"><h2>' + esc(t('step_work')) + '</h2>' + (d.work.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('quantity')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('hours')) + '</th>' + (seesNorms() ? '<th class="n">' + esc(t('target')) + '</th>' : '') + '<th>' + esc(t('eff_short')) + '</th></tr></thead><tbody>' +
+    '<div class="card" id="dWork"><h2>' + esc(t('step_work')) + '</h2>' + (d.work.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('quantity')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('hours')) + '</th>' + (seesNorms() ? '<th class="n">' + esc(t('target')) + '</th>' : '') + '<th>' + esc(t('eff_short')) + '</th></tr></thead><tbody>' +
       d.work.map((w) => '<tr><td>' + picSpan('activity', w.key) + esc(L(w.labels, w.key)) + ((w.trades || []).length ? '<br><small class="mute">' + w.trades.map((y) => esc(num(y.workers) + ' ' + L(y.labels, y.key))).join(' · ') + '</small>' : '') + '</td><td class="n num">' + (w.quantity == null ? '<span class="badge b-warn">?</span>' : num(w.quantity, 2)) + ' ' + esc(w.unit) + '</td><td class="n num">' + num(w.workers) + '</td><td class="n num">' + num(w.hours, 1) + '</td>' + (seesNorms() ? '<td class="n num">' + (w.target == null ? '–' : num(w.target, 1)) + '</td>' : '') + '<td>' + effBadge(w.eff, w.rate == null) + '</td></tr>').join('') +
-      '</tbody></table></div>' : '<p class="mute">' + esc(t('no_work_yet')) + '</p>') + '</div>' +
+      '</tbody></table></div>' + d.work.map((w) => reworkRow(w, can_.rework)).join('') : '<p class="mute">' + esc(t('no_work_yet')) + '</p>') + '</div>' +
     '<div class="card"><h2>⏸️ ' + esc(t('step_idle_b3')) + '</h2>' + ((d.idle || []).length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('idle_cause')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('hours')) + '</th><th class="n">' + esc(t('lost_mh_short')) + '</th></tr></thead><tbody>' +
         d.idle.map((x) => '<tr><td>' + picSpan('idle', x.key) + esc(x.key ? L(x.labels, x.key) : t('idle_no_reason')) + (x.trade_key ? '<br><b>' + esc(L(x.trade_labels, x.trade_key)) + '</b>' : '') + (x.note ? '<br><span class="mute">' + esc(x.note) + '</span>' : '') + '</td><td class="n num">' + num(x.workers) + '</td><td class="n num">' + num(x.hours, 1) + '</td><td class="n num"><b>' + num(x.lost, 1) + '</b></td></tr>').join('') +
         '</tbody></table></div>' : '<p class="mute" style="margin:0">' + esc(t('no_idle')) + '</p>') + '</div>' +
@@ -2129,6 +2129,7 @@ async function openReport(id){
       '<button class="btn grow" data-act="print">🖨 ' + esc(t('print_pdf')) + '</button>' +
       (isAdmin() ? '<button class="btn d grow" data-act="delete">🗑 ' + esc(t('delete')) + '</button>' : '') + '</div>';
   drawComments($('#dCom', m.box), { report_id: r.id });
+  if(toWork) $('#dWork', m.box).scrollIntoView({ block: 'center' });   // build 5.1: back where the rework was marked
   // photos: private, so each gets a short-lived link
   // files: listed straight away, each opens through its own short-lived link
   const files = d.photos.filter((p) => !/^image\//.test(p.mime || 'image/jpeg'));
@@ -2141,6 +2142,8 @@ async function openReport(id){
     const fb = e.target.closest('[data-open]');
     if(fb){ const w = window.open('', '_blank'); const { data } = await sb.storage.from('report-photos').createSignedUrl(fb.dataset.open, 600).catch(() => ({}));
       if(data && data.signedUrl){ if(w) w.location = data.signedUrl; else location.href = data.signedUrl; } else { if(w) w.close(); toast(t('e_OFFLINE')); } return; }
+    const rw = e.target.closest('[data-rework]');
+    if(rw){ reworkForm(r, d.work.find((w) => w.work_id === rw.dataset.rework), () => { m.close(); openReport(r.id, true); }); return; }
     const b = e.target.closest('[data-act]'); if(!b) return;
     const a = b.dataset.act;
     if(a === 'print'){ document.body.classList.add('printing-modal'); window.print(); setTimeout(() => document.body.classList.remove('printing-modal'), 500); return; }
@@ -2179,6 +2182,69 @@ async function openReport(id){
     }
     signOff(r, a, () => { m.close(); openReport(r.id); if(state.view === 'reg') renderRegister(); });
   });
+}
+
+/* ------------------------------------------------------ build 5.1: rework */
+// The foreman only logs the work. Whoever checks the report says how much of a line was rework, and of which earlier work.
+const RW_REASONS = ['poor', 'damaged', 'drawing', 'other'];
+const rwFirst = (f) => [fmtDate(f.date), f.floor, f.author].filter(Boolean).join(' · ');
+function reworkRow(w, mayMark){
+  const k = w.rework, u = ' ' + w.unit, name = picSpan('activity', w.key) + esc(L(w.labels, w.key));
+  if(k && seesNorms()) return '<div class="rwbox"><b>' + name + '<br>🔁 ' + esc(t('rw_line', { n: num(k.qty, 2) + u, m: num(w.quantity, 2) + u })) + '</b>' + (k.reason ? ' · ' + esc(t('rw_r_' + k.reason)) : '') +
+    '<p>' + esc(!k.of ? t('rw_old') : k.first ? t('rw_first', { x: rwFirst(k.first) }) : t('rw_first_gone')) + ' <span class="mute">· ' + esc(t('rw_by', { n: k.by || '' })) + '</span></p>' +
+    (mayMark ? '<button type="button" class="btn s noprint" data-rework="' + w.work_id + '">✎ ' + esc(t('rw_change')) + '</button>' : '') + '</div>';
+  if(k || !mayMark || !(+w.quantity > 0)) return '';
+  return '<div class="rwask noprint' + (w.rework_hint ? ' rwhint' : '') + '"><span>' + name + ' · ' + esc(num(w.quantity, 2) + u) + (w.rework_hint ? '<br><b>' + esc(t('rw_hint')) + '</b>' : '') + '</span>' +
+    '<button type="button" class="btn s" data-rework="' + w.work_id + '">🔁 ' + esc(t('rw_mark')) + '</button></div>';
+}
+async function reworkForm(r, w, done){
+  if(!w) return;
+  const k = w.rework, v = { qty: String(k ? +k.qty : +w.quantity), of: k ? k.of : undefined, first: k ? k.first : null, reason: k ? k.reason : null };
+  let list = null, step = k ? 'form' : 'pick', busy = false;
+  const m = openModal('', null, { noFocus: true });
+  const head = (s) => '<div class="mhead"><h2>' + esc(s) + '</h2><button class="close" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
+    '<p class="mute" style="margin:-4px 0 10px">' + picSpan('activity', w.key) + esc(L(w.labels, w.key)) + ' · ' + esc(num(w.quantity, 2) + ' ' + w.unit) + '</p>';
+  function pick(){
+    step = 'pick';
+    m.box.innerHTML = head(t('rw_which')) + (list ? '<div class="rwlist">' + list.map((x) => '<button type="button" class="rwpick" data-of="' + x.id + '"><span><b>' + esc(fmtDate(x.date)) + (x.floor ? ' · ' + esc(x.floor) : '') + '</b><b class="num">' + num(x.quantity, 2) + ' ' + esc(w.unit) + '</b></span>' +
+        '<small>' + esc(x.author) + (+x.redone ? ' · ' + esc(t('rw_already', { n: num(x.redone, 2) + ' ' + w.unit })) : '') + '</small></button>').join('') +
+        (list.length ? '' : '<p class="mute">' + esc(t('rw_none')) + '</p>') + '<button type="button" class="btn ghost" data-of="">' + esc(t('rw_old')) + '</button></div>' : '<p class="empty">' + esc(t('loading')) + '</p>');
+  }
+  function note(){
+    const q = parseFloat(v.qty), el = $('#rwNote', m.box), mh = w.workers * w.hours, u = ' ' + w.unit;
+    const bad = !(q > 0) || q > +w.quantity, over = !bad && v.first && q > +v.first.quantity;
+    el.className = bad || over ? 'err' : 'hint';
+    el.textContent = !(q > 0) ? t('rw_need_qty') : bad ? t('rw_too_much', { n: num(w.quantity, 2) + u }) : over ? t('rw_over_first', { n: num(v.first.quantity, 2) + u }) :
+      t('rw_hours', { n: num(mh * q / w.quantity, 1), m: num(mh, 1) }) + (q < +w.quantity ? ' ' + t('rw_rest', { n: num(w.quantity - q, 2) + u }) : '');
+    $('#rwSave', m.box).disabled = bad || busy;
+  }
+  function form(){
+    step = 'form';
+    m.box.innerHTML = head(t('rw_title')) +
+      '<div class="rwbox"><b>' + esc(v.of ? v.first ? t('rw_first', { x: rwFirst(v.first) }) : t('rw_first_gone') : t('rw_old')) + '</b><br><button type="button" class="btn s" id="rwBack">' + esc(t('rw_other')) + '</button></div>' +
+      '<label class="f" for="rwQty" style="margin-top:12px">' + esc(t('rw_how_much', { n: num(w.quantity, 2) + ' ' + w.unit })) + '</label><input type="number" inputmode="decimal" min="0" step="any" id="rwQty" value="' + esc(v.qty) + '"><p id="rwNote" role="status"></p>' +
+      '<label class="f" style="margin-top:12px">' + esc(t('rw_why')) + ' <span class="mute">(' + esc(t('optional')) + ')</span></label><div class="rwwhy">' +
+        RW_REASONS.map((x) => '<button type="button" class="chip" data-why="' + x + '" aria-pressed="' + (v.reason === x) + '">' + esc(t('rw_r_' + x)) + '</button>').join('') + '</div>' +
+      '<p class="err" id="rwErr" role="alert"></p><div class="row"><button type="button" class="btn p grow" id="rwSave">' + esc(t('save')) + '</button>' + (k ? '<button type="button" class="btn d grow" id="rwClear">' + esc(t('rw_not')) + '</button>' : '') + '</div>';
+    $('#rwQty', m.box).addEventListener('input', (e) => { v.qty = e.target.value; note(); });
+    note();
+  }
+  async function save(qty){
+    if(busy) return; busy = true;
+    try{ await rpc('mark_rework', { p_work: w.work_id, p: { qty, of: v.of || null, reason: v.reason || null } }); m.close(); toast(t('saved')); done(); }
+    catch(e){ busy = false; const el = $('#rwErr', m.box); if(el) el.textContent = errText(e); note(); }
+  }
+  m.box.addEventListener('click', (e) => {
+    const o = e.target.closest('[data-of]'), y = e.target.closest('[data-why]');
+    if(o){ v.of = o.dataset.of || null; v.first = list && list.find((x) => x.id === v.of) || null; form(); return; }
+    if(y){ v.reason = v.reason === y.dataset.why ? null : y.dataset.why; $$('[data-why]', m.box).forEach((x) => x.setAttribute('aria-pressed', x.dataset.why === v.reason)); return; }
+    if(e.target.closest('#rwBack')) pick();
+    else if(e.target.closest('#rwSave')) save(parseFloat(v.qty));
+    else if(e.target.closest('#rwClear')) save(0);
+  });
+  if(step === 'form') form(); else pick();
+  try{ list = await rpc('rework_choices', { p_work: w.work_id }); if(step === 'pick') pick(); }
+  catch(e){ m.box.innerHTML = head(t('rw_which')) + '<p class="err">' + esc(errText(e)) + '</p>'; }
 }
 
 /* ------------------------------------------------------ signed sign-off */
