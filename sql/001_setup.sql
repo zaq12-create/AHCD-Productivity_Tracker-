@@ -153,6 +153,14 @@ create table if not exists public.activity_norms (
   set_at timestamptz not null default now(),
   unique (site_id, activity_id, effective_from)
 );
+-- build 5.6: a norm is set as a crew and what it finishes in a day: crew [{trade_id, key, workers}], hours, quantity (in the
+-- activity's unit). rate stays the one figure every calculation reads: quantity / (workers x hours), now with 6 decimals so
+-- that 20 blocks in 30 man-hours is not rounded. A norm from before has only its rate; crew, hours and quantity stay empty.
+alter table public.activity_norms add column if not exists crew jsonb;
+alter table public.activity_norms add column if not exists hours numeric(5,2);
+alter table public.activity_norms add column if not exists quantity numeric(14,4);
+do $$ begin if (select numeric_scale from information_schema.columns where table_schema = 'public' and table_name = 'activity_norms' and column_name = 'rate') < 6 then
+  alter table public.activity_norms alter column rate type numeric(18,6); end if; end $$;
 
 create table if not exists public.reports (
   id uuid primary key default gen_random_uuid(),
@@ -1062,7 +1070,8 @@ begin
     'activities', (select coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'key', a.key, 'labels', a.labels, 'unit', a.unit,
                       'main_trade_key', a.main_trade_key, 'reference_rate', a.reference_rate,
                       'rate', (select n.rate from public.activity_norms n where n.activity_id = a.id and n.effective_from <= v_today order by n.effective_from desc, n.set_at desc limit 1),
-                      'norms', (select coalesce(jsonb_agg(jsonb_build_object('rate', n.rate, 'from', n.effective_from, 'by', n.set_by_name, 'at', n.set_at, 'note', n.note) order by n.effective_from desc), '[]')
+                      'norms', (select coalesce(jsonb_agg(jsonb_build_object('rate', n.rate, 'from', n.effective_from, 'by', n.set_by_name, 'at', n.set_at, 'note', n.note,
+                                  'crew', private.crew_named(n.crew), 'hours', n.hours, 'quantity', n.quantity) order by n.effective_from desc), '[]')
                                 from public.activity_norms n where n.activity_id = a.id)
                     ) order by a.sort_order, a.key), '[]')
                from public.activities a where a.active and (a.site_id is null or a.site_id = p_site)),
@@ -1611,7 +1620,10 @@ begin
                 'quantity', wl.quantity, 'workers', wl.workers, 'hours', wl.hours, 'own_hours', rw.hours, 'rate', wl.rate, 'target', round(wl.target, 2),
                 'trades', (select coalesce(jsonb_agg(jsonb_build_object('trade_id', t.id, 'key', t.key, 'labels', t.labels, 'workers', (y ->> 'workers')::integer, 'hours', (y ->> 'hours')::numeric) order by t.sort_order), '[]')
                            from jsonb_array_elements(rw.trades) y join public.trades t on t.id = (y ->> 'trade_id')::uuid),
-                'eff', case when wl.target > 0 then round(wl.quantity / wl.target, 4) end) order by rw.line_no), '[]')
+                'eff', case when wl.target > 0 then round(wl.quantity / wl.target, 4) end,
+                -- build 5.6: the crew of the norm in force that day, to show beside the crew that did the work
+                'norm_crew', (select private.crew_named(an.crew) from public.activity_norms an where an.activity_id = a.id and an.effective_from <= v_r.report_date
+                              order by an.effective_from desc, an.set_at desc limit 1)) order by rw.line_no), '[]')
              from private.work_lines(array[v_r.id]) wl join public.report_work rw on rw.id = wl.work_id join public.activities a on a.id = wl.activity_id),
     'eff', (select case when sum(spent) > 0 then round(sum(earned) / sum(spent), 4) end from private.work_lines(array[v_r.id])),
     'idle', (select coalesce(jsonb_agg(jsonb_build_object('reason_id', i.reason_id, 'key', ir.key, 'labels', ir.labels, 'workers', i.workers,
@@ -1927,7 +1939,72 @@ create or replace function private.norm_approver(p_site uuid)
 returns boolean language sql stable security definer set search_path = '' as $$
   select private.can(p_site, 'approve_norms') or private.is_site_admin(p_site)
 $$;
-create or replace function public.set_norm(p_site uuid, p_activity uuid, p_rate numeric, p_from date, p_note text default '')
+-- build 5.6: a crew with its trades' names, for the screens
+create or replace function private.crew_named(p_crew jsonb)
+returns jsonb language sql stable security definer set search_path = '' as $$
+  select jsonb_agg(jsonb_build_object('trade_id', y.value ->> 'trade_id', 'key', coalesce(t.key, y.value ->> 'key'), 'labels', coalesce(t.labels, '{}'), 'workers', (y.value ->> 'workers')::integer) order by y.ordinality)
+  from jsonb_array_elements(case when jsonb_typeof(p_crew) = 'array' then p_crew end) with ordinality y left join public.trades t on t.id = (y.value ->> 'trade_id')::uuid
+$$;
+
+-- build 5.6: reads a norm given as {crew: [{trade_id, workers} or {labels, workers}], hours, quantity} and works out its rate.
+-- Returns {crew, hours, quantity, rate}, or null when p has no crew. A trade given by its name is found on the list, or added
+-- to this site's list when p_make is true (only for people who put norms in force).
+create or replace function private.norm_basis(p_site uuid, p jsonb, p_make boolean)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare y jsonb; v_id uuid; v_key text; v_n integer; v_all integer := 0; v_crew jsonb := '[]'; v_h numeric; v_q numeric; v_rate numeric;
+begin
+  if coalesce(jsonb_typeof(p -> 'crew'), 'null') = 'null' then return null; end if;
+  if jsonb_typeof(p -> 'crew') <> 'array' or jsonb_array_length(p -> 'crew') not between 1 and 12 then raise exception 'CREW_NEEDED'; end if;
+  for y in select value from jsonb_array_elements(p -> 'crew') loop
+    v_n := nullif(y ->> 'workers', '')::integer; v_id := nullif(y ->> 'trade_id', '')::uuid; v_key := null;
+    if v_n is null or v_n not between 1 and 500 then raise exception 'CREW_NEEDED'; end if;
+    if v_id is not null then
+      select key into v_key from public.trades where id = v_id and (site_id is null or private.is_member(site_id));
+    else
+      v_key := trim(both '_' from regexp_replace(lower(trim(coalesce(y -> 'labels' ->> 'en', ''))), '[^a-z0-9]+', '_', 'g'));
+      if length(v_key) < 2 then raise exception 'CREW_NEEDED'; end if;
+      select id into v_id from public.trades where key = v_key and (site_id is null or site_id = p_site) order by active desc, site_id nulls first limit 1;
+      if v_id is null then
+        if not p_make then raise exception 'NOT_ALLOWED_NORMS'; end if;
+        insert into public.trades (site_id, key, labels, sort_order)
+        values (p_site, v_key, (select jsonb_object_agg(k, left(trim(y -> 'labels' ->> k), 60)) from unnest(array['en', 'hi', 'ur', 'ar']) k where trim(coalesce(y -> 'labels' ->> k, '')) <> ''), 500)
+        returning id into v_id;
+      elsif p_make then update public.trades set active = true where id = v_id and site_id = p_site and not active;
+      end if;
+    end if;
+    if v_key is null then raise exception 'CREW_NEEDED'; end if;
+    if exists (select 1 from jsonb_array_elements(v_crew) x where x ->> 'trade_id' = v_id::text) then   -- the same trade twice is one line
+      select jsonb_agg(case when x.value ->> 'trade_id' = v_id::text then x.value || jsonb_build_object('workers', (x.value ->> 'workers')::integer + v_n) else x.value end order by x.ordinality)
+      into v_crew from jsonb_array_elements(v_crew) with ordinality x;
+    else v_crew := v_crew || jsonb_build_array(jsonb_build_object('trade_id', v_id, 'key', v_key, 'workers', v_n)); end if;
+    v_all := v_all + v_n;
+  end loop;
+  v_h := round(nullif(p ->> 'hours', '')::numeric, 2); v_q := round(nullif(p ->> 'quantity', '')::numeric, 4);
+  if v_h is null or v_h <= 0 or v_h > 24 then raise exception 'NORM_HOURS'; end if;
+  if v_q is null or v_q <= 0 then raise exception 'NORM_QUANTITY'; end if;
+  v_rate := round(v_q / (v_all * v_h), 6);
+  if v_rate <= 0 then raise exception 'NORM_QUANTITY'; end if;
+  return jsonb_build_object('crew', v_crew, 'hours', v_h, 'quantity', v_q, 'rate', v_rate);
+end $$;
+
+-- build 5.6: whether an activity's unit is already used by figures; changing it then would change what they mean
+create or replace function private.unit_used(p_activity uuid)
+returns boolean language plpgsql stable security definer set search_path = '' as $$
+begin return exists (select 1 from public.report_work where activity_id = p_activity) or exists (select 1 from public.activity_plans where activity_id = p_activity)
+    or exists (select 1 from public.activity_boq where activity_id = p_activity) or exists (select 1 from public.sub_rates where activity_id = p_activity)
+    or exists (select 1 from public.targets where activity_id = p_activity);
+end $$;
+create or replace function private.set_unit(p_activity uuid, p_unit text)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if nullif(trim(p_unit), '') is null or exists (select 1 from public.activities where id = p_activity and unit = trim(p_unit)) then return; end if;
+  if length(trim(p_unit)) > 12 then raise exception 'UNIT_NEEDED'; end if;
+  if private.unit_used(p_activity) then raise exception 'UNIT_IN_USE'; end if;
+  update public.activities set unit = trim(p_unit) where id = p_activity;
+end $$;
+
+-- p_basis: {crew, hours, quantity} from norm_basis, or null for a norm given only as a rate
+create or replace function private.put_norm(p_site uuid, p_activity uuid, p_rate numeric, p_from date, p_note text, p_basis jsonb)
 returns void language plpgsql security definer set search_path = '' as $$
 declare v_me public.profiles;
 begin
@@ -1937,11 +2014,16 @@ begin
   if p_from is null then raise exception 'BAD_DATE'; end if;
   if not exists (select 1 from public.activities where id = p_activity and (site_id is null or site_id = p_site)) then raise exception 'NOT_FOUND'; end if;
   select * into v_me from public.profiles where id = (select auth.uid());
-  insert into public.activity_norms (site_id, activity_id, rate, effective_from, note, set_by, set_by_name)
-  values (p_site, p_activity, p_rate, p_from, left(coalesce(p_note, ''), 300), v_me.id, v_me.full_name)
+  insert into public.activity_norms (site_id, activity_id, rate, effective_from, note, set_by, set_by_name, crew, hours, quantity)
+  values (p_site, p_activity, p_rate, p_from, left(coalesce(p_note, ''), 300), v_me.id, v_me.full_name, p_basis -> 'crew', (p_basis ->> 'hours')::numeric, (p_basis ->> 'quantity')::numeric)
   on conflict (site_id, activity_id, effective_from) do update
-    set rate = excluded.rate, note = excluded.note, set_by = excluded.set_by, set_by_name = excluded.set_by_name, set_at = now();
+    set rate = excluded.rate, note = excluded.note, set_by = excluded.set_by, set_by_name = excluded.set_by_name, set_at = now(),
+        crew = excluded.crew, hours = excluded.hours, quantity = excluded.quantity;
 end $$;
+create or replace function public.set_norm(p_site uuid, p_activity uuid, p_rate numeric, p_from date, p_note text default '')
+returns void language sql security definer set search_path = '' as $$ select private.put_norm(p_site, p_activity, p_rate, p_from, p_note, null) $$;
+revoke execute on function private.crew_named(jsonb), private.norm_basis(uuid, jsonb, boolean), private.unit_used(uuid), private.set_unit(uuid, text),
+  private.put_norm(uuid, uuid, numeric, date, text, jsonb) from public, anon, authenticated;
 
 -- What crews actually achieved over the last p_days days: the middle (median)
 -- output per man-hour per activity, to help management set a norm.
@@ -2190,8 +2272,8 @@ begin
   end if;
   if coalesce((c ->> 'norms')::boolean, false) then
     -- shared activities keep their id; the site's own activities are matched by key (copied with the lists)
-    insert into public.activity_norms (site_id, activity_id, rate, effective_from, note, set_by, set_by_name)
-    select v_id, coalesce(na.id, n.activity_id), n.rate, n.effective_from, n.note, n.set_by, n.set_by_name
+    insert into public.activity_norms (site_id, activity_id, rate, effective_from, note, set_by, set_by_name, crew, hours, quantity)
+    select v_id, coalesce(na.id, n.activity_id), n.rate, n.effective_from, n.note, n.set_by, n.set_by_name, n.crew, n.hours, n.quantity
     from public.activity_norms n join public.activities oa on oa.id = n.activity_id
     left join public.activities na on oa.site_id is not null and na.site_id = v_id and na.key = oa.key
     where n.site_id = p_copy_from and (oa.site_id is null or na.id is not null)
@@ -2989,7 +3071,7 @@ end $$;
 
 -- ---------------------------------------------------- build 3: add an activity with its norm
 -- For people with the norms or the planning tick (not only admins): a new activity for this site, and its first norm.
--- p: {labels:{en,hi,ur,ar}, unit, main_trade_key, rate, from, note}
+-- p: {labels:{en,hi,ur,ar}, unit, main_trade_key, rate or crew + hours + quantity, from, note}
 create or replace function public.add_activity(p_site uuid, p jsonb)
 returns uuid language plpgsql security definer set search_path = '' as $$
 declare v_id uuid; v_key text := regexp_replace(lower(trim(coalesce(p -> 'labels' ->> 'en', ''))), '[^a-z0-9]+', '_', 'g');
@@ -3006,10 +3088,13 @@ begin
             'ur', nullif(trim(p -> 'labels' ->> 'ur'), ''), 'ar', nullif(trim(p -> 'labels' ->> 'ar'), ''))),
           left(trim(p ->> 'unit'), 12), nullif(p ->> 'main_trade_key', ''), 500)
   returning id into v_id;
-  if coalesce(nullif(p ->> 'rate', '')::numeric, 0) > 0 then
+  if coalesce(nullif(p ->> 'rate', '')::numeric, 0) > 0 or coalesce(jsonb_typeof(p -> 'crew'), 'null') <> 'null' then
     -- build 3.9: an approver's figure is the norm; anyone else's goes for approval
-    perform public.propose_norm(p_site, jsonb_build_object('activity_id', v_id, 'rate', (p ->> 'rate')::numeric, 'reason', coalesce(nullif(trim(p ->> 'note'), ''), 'New activity'),
+    perform public.propose_norm(p_site, jsonb_build_object('activity_id', v_id, 'rate', nullif(p ->> 'rate', '')::numeric, 'crew', p -> 'crew', 'hours', p -> 'hours', 'quantity', p -> 'quantity', 'reason', coalesce(nullif(trim(p ->> 'note'), ''), 'New activity'),
       'from', nullif(p ->> 'from', '')));
+    -- build 5.6: the first trade of the crew is the activity's main trade, unless one was given
+    update public.activities a set main_trade_key = n.crew -> 0 ->> 'key' from public.norm_proposals n
+    where a.id = v_id and a.main_trade_key is null and n.activity_id = v_id and n.crew is not null;
   end if;
   return v_id;
 end $$;
@@ -5609,6 +5694,11 @@ create table if not exists public.norm_proposals (
   decided_name text, decided_at timestamptz,
   created_at timestamptz not null default now()
 );
+alter table public.norm_proposals add column if not exists crew jsonb;   -- build 5.6, as in activity_norms
+alter table public.norm_proposals add column if not exists hours numeric(5,2);
+alter table public.norm_proposals add column if not exists quantity numeric(14,4);
+do $$ begin if (select numeric_scale from information_schema.columns where table_schema = 'public' and table_name = 'norm_proposals' and column_name = 'rate') < 6 then
+  alter table public.norm_proposals alter column rate type numeric(18,6); end if; end $$;
 create unique index if not exists norm_proposals_one_open on public.norm_proposals (activity_id) where status = 'open';
 alter table public.norm_proposals enable row level security;
 revoke all on public.norm_proposals from anon, authenticated;
@@ -5617,13 +5707,14 @@ grant select on public.norm_proposals to authenticated;
 drop policy if exists sel on public.norm_proposals;
 create policy sel on public.norm_proposals for select to authenticated using (private.is_member(site_id));
 
--- p: {activity_id, rate, reason, from (approvers only)}
+-- p: {activity_id, rate or crew + hours + quantity, reason, from and unit (approvers only)}
 create or replace function public.propose_norm(p_site uuid, p jsonb)
 returns uuid language plpgsql security definer set search_path = '' as $$
 declare v_act uuid := (p ->> 'activity_id')::uuid; v_rate numeric := nullif(p ->> 'rate', '')::numeric; v_me public.profiles;
-  v_id uuid; v_appr boolean := private.norm_approver(p_site); v_has boolean;
+  v_id uuid; v_appr boolean := private.norm_approver(p_site); v_has boolean; v_b jsonb;
 begin
   if not (private.can(p_site, 'set_norms') or v_appr) then raise exception 'NOT_ALLOWED_NORMS'; end if;
+  v_b := private.norm_basis(p_site, p, v_appr); v_rate := coalesce((v_b ->> 'rate')::numeric, v_rate);
   if v_rate is null or v_rate <= 0 then raise exception 'BAD_RATE'; end if;
   if not exists (select 1 from public.activities where id = v_act and (site_id is null or site_id = p_site)) then raise exception 'NOT_FOUND'; end if;
   if exists (select 1 from public.norm_proposals where activity_id = v_act and status = 'open') then
@@ -5631,22 +5722,23 @@ begin
   if not v_appr and length(trim(coalesce(p ->> 'reason', ''))) < 3 then raise exception 'REASON_NEEDED'; end if;
   select * into v_me from public.profiles where id = (select auth.uid());
   v_has := exists (select 1 from public.activity_norms where activity_id = v_act);
-  insert into public.norm_proposals (site_id, activity_id, kind, rate, status, reason, by_id, by_name, by_role, decided_name, decided_at)
+  insert into public.norm_proposals (site_id, activity_id, kind, rate, status, reason, by_id, by_name, by_role, decided_name, decided_at, crew, hours, quantity)
   values (p_site, v_act, case when v_has then 'review' else 'new' end, v_rate, case when v_appr then 'agreed' else 'open' end,
           left(trim(coalesce(p ->> 'reason', '')), 300), v_me.id, v_me.full_name, v_me.role,
-          case when v_appr then v_me.full_name end, case when v_appr then now() end)
+          case when v_appr then v_me.full_name end, case when v_appr then now() end, v_b -> 'crew', (v_b ->> 'hours')::numeric, (v_b ->> 'quantity')::numeric)
   returning id into v_id;
   if v_appr then
-    perform public.set_norm(p_site, v_act, v_rate, coalesce(nullif(p ->> 'from', '')::date, (now() at time zone 'Asia/Dubai')::date), coalesce(p ->> 'reason', ''));
+    perform private.set_unit(v_act, p ->> 'unit');
+    perform private.put_norm(p_site, v_act, v_rate, coalesce(nullif(p ->> 'from', '')::date, (now() at time zone 'Asia/Dubai')::date), coalesce(p ->> 'reason', ''), v_b);
   end if;
   perform private.log(p_site, case when v_appr then 'norm_set' else 'norm_proposed' end, (select key from public.activities where id = v_act) || ' · ' || v_rate);
   return v_id;
 end $$;
 
--- p: {action: counter | approve | withdraw, rate (counter; approve may change it), note, from (approve)}
+-- p: {action: counter | approve | withdraw, rate or crew + hours + quantity (counter; approve may change it), note, from and unit (approve)}
 create or replace function public.respond_norm(p_id uuid, p jsonb)
 returns void language plpgsql security definer set search_path = '' as $$
-declare v public.norm_proposals; v_me public.profiles; v_rate numeric := nullif(p ->> 'rate', '')::numeric; v_act text := p ->> 'action';
+declare v public.norm_proposals; v_me public.profiles; v_rate numeric := nullif(p ->> 'rate', '')::numeric; v_act text := p ->> 'action'; v_b jsonb;
 begin
   select * into v from public.norm_proposals where id = p_id for update;
   if not found then raise exception 'NOT_FOUND'; end if;
@@ -5654,18 +5746,22 @@ begin
   select * into v_me from public.profiles where id = (select auth.uid());
   if v_act = 'approve' then
     if not private.norm_approver(v.site_id) then raise exception 'NOT_ALLOWED_NORMS'; end if;
-    v_rate := coalesce(v_rate, v.rate);
-    perform public.set_norm(v.site_id, v.activity_id, v_rate, coalesce(nullif(p ->> 'from', '')::date, (now() at time zone 'Asia/Dubai')::date),
-      left(coalesce(nullif(trim(p ->> 'note'), ''), v.reason), 300));
-    update public.norm_proposals set status = 'agreed', rate = v_rate, decided_name = v_me.full_name, decided_at = now(),
-      thread = thread || jsonb_build_array(jsonb_build_object('by', v_me.full_name, 'role', v_me.role, 'action', 'approve', 'rate', v_rate, 'note', left(coalesce(p ->> 'note', ''), 300), 'at', now()))
+    v_b := private.norm_basis(v.site_id, p, true);
+    if v_b is null and (v_rate is null or v_rate = v.rate) and v.crew is not null then v_b := jsonb_build_object('crew', v.crew, 'hours', v.hours, 'quantity', v.quantity, 'rate', v.rate); end if;
+    v_rate := coalesce((v_b ->> 'rate')::numeric, v_rate, v.rate);
+    perform private.set_unit(v.activity_id, p ->> 'unit');
+    perform private.put_norm(v.site_id, v.activity_id, v_rate, coalesce(nullif(p ->> 'from', '')::date, (now() at time zone 'Asia/Dubai')::date),
+      left(coalesce(nullif(trim(p ->> 'note'), ''), v.reason), 300), v_b);
+    update public.norm_proposals set status = 'agreed', rate = v_rate, crew = v_b -> 'crew', hours = (v_b ->> 'hours')::numeric, quantity = (v_b ->> 'quantity')::numeric, decided_name = v_me.full_name, decided_at = now(),
+      thread = thread || jsonb_build_array(jsonb_build_object('by', v_me.full_name, 'role', v_me.role, 'action', 'approve', 'rate', v_rate, 'crew', v_b -> 'crew', 'hours', v_b -> 'hours', 'quantity', v_b -> 'quantity', 'note', left(coalesce(p ->> 'note', ''), 300), 'at', now()))
     where id = p_id;
   elsif v_act = 'counter' then
     if not (private.can(v.site_id, 'set_norms') or private.norm_approver(v.site_id)) then raise exception 'NOT_ALLOWED_NORMS'; end if;
+    v_b := private.norm_basis(v.site_id, p, private.norm_approver(v.site_id)); v_rate := coalesce((v_b ->> 'rate')::numeric, v_rate);
     if v_rate is null or v_rate <= 0 then raise exception 'BAD_RATE'; end if;
     if length(trim(coalesce(p ->> 'note', ''))) < 3 then raise exception 'REASON_NEEDED'; end if;
-    update public.norm_proposals set rate = v_rate,
-      thread = thread || jsonb_build_array(jsonb_build_object('by', v_me.full_name, 'role', v_me.role, 'action', 'counter', 'rate', v_rate, 'note', left(p ->> 'note', 300), 'at', now()))
+    update public.norm_proposals set rate = v_rate, crew = v_b -> 'crew', hours = (v_b ->> 'hours')::numeric, quantity = (v_b ->> 'quantity')::numeric,
+      thread = thread || jsonb_build_array(jsonb_build_object('by', v_me.full_name, 'role', v_me.role, 'action', 'counter', 'rate', v_rate, 'crew', v_b -> 'crew', 'hours', v_b -> 'hours', 'quantity', v_b -> 'quantity', 'note', left(p ->> 'note', 300), 'at', now()))
     where id = p_id;
   elsif v_act = 'withdraw' then
     if not (v.by_id = v_me.id or private.norm_approver(v.site_id)) then raise exception 'NOT_ALLOWED_NORMS'; end if;
@@ -5683,13 +5779,35 @@ returns jsonb language plpgsql stable security definer set search_path = '' as $
 begin
   if not (private.can(p_site, 'set_norms') or private.norm_approver(p_site)) then raise exception 'NOT_ALLOWED_NORMS'; end if;
   return jsonb_build_object('approver', private.norm_approver(p_site), 'me', (select auth.uid()),
+    -- build 5.6: activities whose unit is already used by figures, and the ones switched off
+    'unit_used', (select coalesce(jsonb_agg(a.id), '[]') from public.activities a where a.active and (a.site_id is null or a.site_id = p_site) and private.unit_used(a.id)),
+    'off', (select coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'key', a.key, 'labels', a.labels) order by a.sort_order, a.key), '[]')
+            from public.activities a where not a.active and (a.site_id is null or a.site_id = p_site)),
     'items', (select coalesce(jsonb_agg(jsonb_build_object('id', n.id, 'activity_id', n.activity_id, 'kind', n.kind, 'rate', n.rate, 'status', n.status,
-        'reason', n.reason, 'by', n.by_name, 'by_id', n.by_id, 'role', n.by_role, 'thread', n.thread, 'site', s.name, 'decided', n.decided_name,
+        'crew', private.crew_named(n.crew), 'hours', n.hours, 'quantity', n.quantity,
+        'reason', n.reason, 'by', n.by_name, 'by_id', n.by_id, 'role', n.by_role, 'thread', (select coalesce(jsonb_agg(x.value || jsonb_build_object('crew', private.crew_named(x.value -> 'crew')) order by x.ordinality), '[]') from jsonb_array_elements(n.thread) with ordinality x), 'site', s.name, 'decided', n.decided_name,
         'decided_at', n.decided_at, 'at', n.created_at) order by n.created_at desc), '[]')
       from public.norm_proposals n join public.sites s on s.id = n.site_id
       where n.status = 'open' or n.created_at > now() - interval '60 days'));
 end $$;
 revoke execute on function private.norm_approver(uuid) from public, anon, authenticated;
+
+-- build 5.6: from the Norms screen, whoever puts norms in force renames an activity or switches it off or on. The same list
+-- is used by every site, like the norms. p: {labels, active}
+create or replace function public.save_norm_activity(p_site uuid, p_activity uuid, p jsonb)
+returns void language plpgsql security definer set search_path = '' as $$
+declare v_labels jsonb;
+begin
+  if not private.norm_approver(p_site) then raise exception 'NOT_ALLOWED_NORMS'; end if;
+  if p ? 'labels' then
+    select jsonb_object_agg(k, left(trim(p -> 'labels' ->> k), 60)) into v_labels from unnest(array['en', 'hi', 'ur', 'ar']) k where trim(coalesce(p -> 'labels' ->> k, '')) <> '';
+    if length(coalesce(v_labels ->> 'en', '')) < 2 then raise exception 'NAME_NEEDED'; end if;
+  end if;
+  update public.activities set labels = coalesce(v_labels, labels), active = coalesce((p ->> 'active')::boolean, active)
+  where id = p_activity and (site_id is null or site_id = p_site);
+  if not found then raise exception 'NOT_FOUND'; end if;
+  perform private.log(p_site, 'norm_activity', (select key || case when active then '' else ' (off)' end from public.activities where id = p_activity));
+end $$;
 
 -- ------------------------------------------------------ build 3.8: subcontractor unit rates
 create or replace function public.sub_rates(p_site uuid)
@@ -6061,7 +6179,7 @@ revoke execute on function private.waiting_lines(uuid[]), private.split_rows(uui
 -- Grants: the app calls only these functions.
 revoke execute on all functions in schema public from public, anon;
 do $$ declare f text; begin
-  foreach f in array array['propose_norm(uuid,jsonb)','respond_norm(uuid,jsonb)','norm_proposals(uuid)','sub_rates(uuid)','save_sub_rate(uuid,jsonb)','plant_board(uuid,date)','save_plant_log(uuid,jsonb)','check_plant_log(uuid,text,text)','plant_to_check(uuid)',
+  foreach f in array array['propose_norm(uuid,jsonb)','save_norm_activity(uuid,uuid,jsonb)','respond_norm(uuid,jsonb)','norm_proposals(uuid)','sub_rates(uuid)','save_sub_rate(uuid,jsonb)','plant_board(uuid,date)','save_plant_log(uuid,jsonb)','check_plant_log(uuid,text,text)','plant_to_check(uuid)',
     'save_machine(uuid,jsonb)','plant_rates(uuid)','save_plant_rate(uuid,jsonb)','plant_summary(uuid,jsonb)','send_plant_report(uuid,jsonb)',
     'list_plant_reports(uuid,date,date)','get_plant_report(uuid)','review_plant_report(uuid,text,text)','stops(uuid,date,date)','save_stop(uuid,jsonb)','delete_stop(uuid,uuid)','app_bootstrap()','site_data(uuid)','set_my_language(text)','save_report(jsonb)',
     'same_place_reports(uuid,date,text,text,uuid)','review_report(uuid,text,text,text)','list_reports(uuid,jsonb,integer,integer)',
