@@ -935,7 +935,7 @@ async function renderRates(){
   ratesCard($('#rsBody'), { trades: state.data.trades || [], agencies: state.data.agencies || [], activities: state.data.activities || [] });
 }
 // Recently deleted: empty the bin now, and (main admin) clean test data off the site.
-// build 5.3: photo files of reports that are gone for good. The database names them, storage removes them.
+// build 5.4: photo files of reports that are gone for good. The database names them, storage removes them.
 // Returns how many could not be removed; the next clean-up counts and takes those again.
 async function removeLeftFiles(){
   for(;;){

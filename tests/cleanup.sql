@@ -1,4 +1,4 @@
--- build 5.3: "Clean up test data" takes everything a report left behind and nothing of the setup. Runs last: it empties site WF.
+-- build 5.4: "Clean up test data" takes everything a report left behind and nothing of the setup. Runs last: it empties site WF.
 -- Every public table with something in it is either setup (must not change) or must end up empty for the site, so a table
 -- added by a later build fails here until admin_cleanup covers it or it is named as setup.
 create or replace function t.setup() returns text[] language sql immutable as $$ select array[
@@ -33,33 +33,33 @@ end $$;
 select t.snap('before');
 grant execute on all functions in schema t to authenticated, anon; grant select on t.snap to authenticated;
 select t.login(t.id('mgr'));
-select t.fails('5.3: only the main admin lists left-over files', $q$ select public.admin_left_files(t.id('wf')) $q$, 'MAIN_ADMIN_ONLY');
+select t.fails('5.4: only the main admin lists left-over files', $q$ select public.admin_left_files(t.id('wf')) $q$, 'MAIN_ADMIN_ONLY');
 do $$ declare n integer; begin delete from storage.objects where name like '%/old.jpg'; get diagnostics n = row_count;
-  perform t.ok('5.3: nobody else can remove a file', n = 0); end $$;
+  perform t.ok('5.4: nobody else can remove a file', n = 0); end $$;
 select t.logout();
 select t.login(t.id('admin'));
 do $$ declare c jsonb; n integer; begin
   delete from storage.objects where name like '%/live.jpg' or name like '%/bin.jpg'; get diagnostics n = row_count;
-  perform t.ok('5.3: not even the main admin can remove the file of a report that exists or is in the bin', n = 0);
+  perform t.ok('5.4: not even the main admin can remove the file of a report that exists or is in the bin', n = 0);
   c := public.admin_cleanup(t.id('wf'), '{"mode":"range","from":"2020-01-01","to":"2035-12-31","dry_run":true}', null);
-  perform t.ok('5.3: the count names the QS statements and the files', (c ->> 'qs')::integer = (select count(*) from public.qs_signoffs where site_id = t.id('wf'))
+  perform t.ok('5.4: the count names the QS statements and the files', (c ->> 'qs')::integer = (select count(*) from public.qs_signoffs where site_id = t.id('wf'))
     and (c ->> 'files')::integer = 4);
-  perform t.ok('5.3: plant is counted only when ticked', c ->> 'plant_reports' = '0' and c ->> 'plant_logs' = '0'
+  perform t.ok('5.4: plant is counted only when ticked', c ->> 'plant_reports' = '0' and c ->> 'plant_logs' = '0'
     and (public.admin_cleanup(t.id('wf'), '{"mode":"all","plant":true,"dry_run":true}', null) ->> 'plant_logs')::integer = (select count(*) from public.plant_logs where site_id = t.id('wf')));
   c := public.admin_cleanup(t.id('wf'), '{"mode":"range","from":"2020-01-01","to":"2035-12-31"}', 'adminpass1');
 end $$;
 select t.logout();
 do $$ begin
-  perform t.ok('5.3: unticked, the plant reports and machine logs stay', exists (select 1 from public.plant_logs where site_id = t.id('wf')) and exists (select 1 from public.plant_reports where site_id = t.id('wf')));
-  perform t.ok('5.3: the over-plan warnings go with the reports', not exists (select 1 from public.over_plan_alerts where site_id = t.id('wf')) and not exists (select 1 from public.notifications where site_id = t.id('wf') and kind = 'over_plan'));
-  perform t.ok('5.3: between two dates keeps the announcements', exists (select 1 from public.announcements where site_id = t.id('wf')));
+  perform t.ok('5.4: unticked, the plant reports and machine logs stay', exists (select 1 from public.plant_logs where site_id = t.id('wf')) and exists (select 1 from public.plant_reports where site_id = t.id('wf')));
+  perform t.ok('5.4: the over-plan warnings go with the reports', not exists (select 1 from public.over_plan_alerts where site_id = t.id('wf')) and not exists (select 1 from public.notifications where site_id = t.id('wf') and kind = 'over_plan'));
+  perform t.ok('5.4: between two dates keeps the announcements', exists (select 1 from public.announcements where site_id = t.id('wf')));
 end $$;
 select t.login(t.id('admin'));
 do $$ declare f jsonb; begin
   f := public.admin_left_files(t.id('wf'));
-  perform t.ok('5.3: after the clean-up its files are left over, another site''s are not touched', jsonb_array_length(f) = 4 and f::text not like '%td.jpg%' and f::text not like '%othersite%');
+  perform t.ok('5.4: after the clean-up its files are left over, another site''s are not touched', jsonb_array_length(f) = 4 and f::text not like '%td.jpg%' and f::text not like '%othersite%');
   delete from storage.objects where bucket_id = 'report-photos' and name in (select jsonb_array_elements_text(f));
-  perform t.ok('5.3: the main admin can remove them', cardinality(t.files()) = 2);
+  perform t.ok('5.4: the main admin can remove them', cardinality(t.files()) = 2);
   perform public.admin_cleanup(t.id('wf'), '{"mode":"all","plant":true}', 'adminpass1');
 end $$;
 select t.logout();
@@ -76,7 +76,7 @@ do $$ declare r record; v_bad text := ''; n bigint; begin
       if n > 0 then v_bad := v_bad || ' left:' || r.tbl; end if;
     end if;
   end loop;
-  perform t.ok('5.3: start fresh leaves no trace of the reports and changes nothing of the setup', v_bad = '');
+  perform t.ok('5.4: start fresh leaves no trace of the reports and changes nothing of the setup', v_bad = '');
   if v_bad <> '' then raise notice 'clean-up:%', v_bad; end if;
-  perform t.ok('5.3: another site keeps its reports', exists (select 1 from public.reports where site_id = t.id('td')));
+  perform t.ok('5.4: another site keeps its reports', exists (select 1 from public.reports where site_id = t.id('td')));
 end $$;

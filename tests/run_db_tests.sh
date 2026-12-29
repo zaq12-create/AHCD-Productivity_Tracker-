@@ -16,7 +16,7 @@ out2="$($P -f "$here/test_day.sql" 2>&1)" || { echo "$out2"; exit 1; }   # build
 out3="$($P -f "$here/gaps.sql" 2>&1)" || { echo "$out3"; exit 1; }   # build 4.8: sending with gaps, completing them, the direct labour report
 out4="$($P -f "$here/rework.sql" 2>&1)" || { echo "$out4"; exit 1; }   # build 5.1: rework
 out5="$($P -f "$here/board.sql" 2>&1)" || { echo "$out5"; exit 1; }   # build 5.2: the dashboard, the split of man-hours, the alert
-out6="$($P -f "$here/cleanup.sql" 2>&1)" || { echo "$out6"; exit 1; }   # build 5.3: the clean-up; empties a site, so it runs last
+out6="$($P -f "$here/cleanup.sql" 2>&1)" || { echo "$out6"; exit 1; }   # build 5.4: the clean-up; empties a site, so it runs last
 out="$out
 $out2
 $out3

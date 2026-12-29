@@ -80,7 +80,7 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
     and Consultant each on its own line. The daily summary prints on one A4 page.
   - Netlify's "Powered by Netlify" badge: turn it off under Project configuration › General › Powered by Netlify
     badge (if the plan allows); it is kept out of prints.
-- **Build 5.3 (the main admin can clean the system completely):** Admin › Recently deleted › **Clean up test data**
+- **Build 5.4 (the main admin can clean the system completely):** Admin › Recently deleted › **Clean up test data**
   - Also counts and removes signed QS statements and the photo and document files in storage, including files left by
     earlier deletions. A tick adds plant reports and machine logs. The count says what stays; changing a date or tick
     asks for a new count, so what is removed is always what was counted.

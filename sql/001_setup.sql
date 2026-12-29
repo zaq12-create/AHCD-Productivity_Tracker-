@@ -4632,7 +4632,7 @@ begin
   return jsonb_build_object('reports', v_r, 'sites', v_s);
 end $$;
 
--- build 5.3: photo files whose report is gone for good (not on the register, not in the bin), for this site and for sites
+-- build 5.4: photo files whose report is gone for good (not on the register, not in the bin), for this site and for sites
 -- that no longer exist. The database only names them: the app removes them through the storage API, as Supabase requires.
 create or replace function private.file_left_over(p_name text)
 returns boolean language sql stable security definer set search_path = '' as $$
@@ -6108,7 +6108,7 @@ drop policy if exists "wf_photos_add" on storage.objects;
 create policy "wf_photos_add" on storage.objects for insert to authenticated
   with check (bucket_id = 'report-photos' and exists (
     select 1 from public.reports r where r.id = private.report_from_path(name) and private.may_attach(r.id) and split_part(name, '/', 1) = r.site_id::text));
--- build 5.3: the main admin removes the files of reports that are gone for good, and no others (storage needs both rules)
+-- build 5.4: the main admin removes the files of reports that are gone for good, and no others (storage needs both rules)
 drop policy if exists "wf_photos_left_read" on storage.objects;
 create policy "wf_photos_left_read" on storage.objects for select to authenticated
   using (bucket_id = 'report-photos' and (select private.is_main_admin()) and private.file_left_over(name));
