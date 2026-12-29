@@ -4,7 +4,8 @@
 
 /* --------------------------------------------------------- small helpers */
 /* build 4.5: reports by level. The Reports tab shows what comes up to you: an engineer the crew reports, a construction
-   manager the engineers' area reports, the PM and executives the manager report, plant reports and QS statements.
+   manager the engineers' area reports, the PM and executives the approved engineers' reports (build 4.9: straight from the
+   construction manager's approval, no second report), plant reports and QS statements.
    The crew reports stay one tap away ("Crew reports") for whoever has that tick. Admin can turn it off (Site settings). */
 const INBOX_ROLES = ['manager', 'project_manager', 'executive'];
 function inboxMode(){ return !!state.me && siteSettings().reports_by_level !== false && INBOX_ROLES.includes(state.me.role); }
@@ -13,31 +14,34 @@ function whoTag(kind, role, extra){
   const label = kind === 'crew' ? roleName(role || 'chargehand') : kind === 'area' ? roleName('engineer') : kind === 'manager' ? roleName('manager') : kind === 'plant' ? roleName('plant_manager') : roleName('quantity_surveyor');
   return '<span class="who-tag ' + (kind === 'crew' && role === 'engineer' ? 'tag-area' : kind === 'crew' && role === 'manager' ? 'tag-mgr' : WHO[kind]) + '">' + esc(label + (extra ? ' · ' + extra : '')) + '</span>';
 }
-const inboxState = { range: 'week', who: '' };
+const inboxState = { range: 'week', who: '', cm: '' };
 async function renderInbox(){
   if(!inboxMode()){ go('reg'); return; }
   const f = inboxState, role = state.me.role, top = role !== 'manager';
-  const kinds = top ? [['manager', t('who_manager')], ['plant', t('who_plant')]].concat(qsOn() ? [['qs', t('who_qs')]] : []) : [['area', t('who_engineer')]];
-  if(top && can('review_area')) kinds.push(['area', t('who_engineer')]);
+  const kinds = top ? [['area', t('who_engineer')], ['plant', t('who_plant')]].concat(qsOn() ? [['qs', t('who_qs')]] : []) : [['area', t('who_engineer')]];
+  if(top) kinds.push(['manager', t('who_manager_old')]);   // from before build 4.9; the choice goes away when there are none
   if(f.who && !kinds.some(([k]) => k === f.who)) f.who = '';
   $('#view').innerHTML =
     '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:4px"><h1 style="font-size:20px">' + esc(t('reports_for_me')) + '</h1>' +
       '<div class="row" style="gap:8px">' + (can('crew_reports') || isAdmin() ? '<button class="btn s" data-go="reg">👷 ' + esc(t('crew_reports')) + '</button>' : '') +
       (can('area_report') ? '<button class="btn s p" id="ibNewA">+ ' + esc(t('new_area_report')) + '</button>' : '') +
-      (can('manager_report') ? '<button class="btn s p" id="ibNewM">+ ' + esc(t('new_manager_report')) + '</button>' : '') +
-      (can('manager_report') || can('area_report') ? '<button class="btn s" id="ibCatch">📅 ' + esc(t('catch_up')) + '</button>' : '') + '</div></div>' +
+      (can('review_area') ? '<button class="btn s p" id="ibMany" hidden>✍️ ' + esc(t('approve_many')) + '</button><button class="btn s" id="ibCover">' + esc(t('new_cover')) + '</button>' : '') +
+      (can('area_report') ? '<button class="btn s" id="ibCatch">📅 ' + esc(t('catch_up')) + '</button>' : '') + '</div></div>' +
     '<p class="mute" style="margin:0 0 8px">' + esc(t(top ? 'inbox_sub_top' : 'inbox_sub_cm')) + '</p>' +
     '<div class="filters"><div class="row">' +
       '<div class="grow"><label class="f" for="ibWho">' + esc(t('whose_report')) + '</label><select id="ibWho"><option value="">' + esc(t('all')) + '</option>' +
         kinds.map(([k, n]) => '<option value="' + k + '"' + (f.who === k ? ' selected' : '') + '>' + esc(n) + '</option>').join('') + '</select></div>' +
+      (top ? '<div class="grow"><label class="f" for="ibCm">' + esc(roleName('manager')) + '</label><select id="ibCm"><option value="">' + esc(t('all')) + '</option></select></div>' : '') +
       '<div class="grow"><label class="f" for="ibRange">' + esc(t('dates')) + '</label><select id="ibRange">' + [['today', t('today')], ['yesterday', t('yesterday')], ['week', t('this_week')], ['month', t('this_month')], ['last30', t('last_30')]]
         .map(([k, n]) => '<option value="' + k + '"' + (f.range === k ? ' selected' : '') + '>' + esc(n) + '</option>').join('') + '</select></div></div></div>' +
     '<div id="ibList" style="margin-top:10px">' + skeleton() + '</div>';
   $('#ibWho').addEventListener('change', (e) => { f.who = e.target.value; renderInbox(); });
   $('#ibRange').addEventListener('change', (e) => { f.range = e.target.value; renderInbox(); });
   const na = $('#ibNewA'); if(na) na.addEventListener('click', () => newRollup('area'));
-  const nm = $('#ibNewM'); if(nm) nm.addEventListener('click', () => newRollup('manager'));
-  const ic = $('#ibCatch'); if(ic) ic.addEventListener('click', () => catchUpRollups(can('manager_report') ? 'manager' : 'area'));
+  const cm = $('#ibCm'); if(cm) cm.addEventListener('change', (e) => { f.cm = e.target.value; renderInbox(); });
+  const nc = $('#ibCover'); if(nc) nc.addEventListener('click', () => newRollup('cover'));
+  const am = $('#ibMany'); if(am){ am.addEventListener('click', approveMany); showMany(am); }
+  const ic = $('#ibCatch'); if(ic) ic.addEventListener('click', () => catchUpRollups('area'));
   const today = todayStr();
   const [from, to] = f.range === 'last30' ? [addDays(today, -29), today] : rangeDates({ range: f.range });
   const want = (k) => kinds.some(([x]) => x === k) && (!f.who || f.who === k);
@@ -45,15 +49,24 @@ async function renderInbox(){
   try{
     if(want('area') || want('manager')){
       const list = await rpc('list_rollups', { p_site: state.siteId, f: { from, to } });
-      list.filter((x) => want(x.level) || (x.level === 'manager' && x.author === state.me.full_name && !f.who)).forEach((x) => rows.push({ kind: x.level, date: x.date, code: x.code, title: x.title, author: x.author, status: ruBadge(x.status),
+      if(state.view !== 'inbox') return;
+      if(top){
+        const names = [...new Set(list.map((x) => x.manager).filter(Boolean))].sort();
+        if(f.cm && !names.includes(f.cm)) names.push(f.cm);
+        $('#ibCm').insertAdjacentHTML('beforeend', names.map((n) => '<option' + (n === f.cm ? ' selected' : '') + '>' + esc(n) + '</option>').join(''));
+        if(f.who !== 'manager' && !list.some((x) => x.level === 'manager')) $('#ibWho option[value=manager]').remove();
+      }
+      // the PM and executives get an engineer's report once it is approved (or when it waits for them), and not again when it already came inside an older manager report
+      const mine = (x) => !top || x.level !== 'area' || x.waiting_on_me || (x.status === 'approved' && !x.in_manager);
+      list.filter((x) => (want(x.level) && mine(x) && (!f.cm || x.manager === f.cm)) || (x.level === 'manager' && !top && x.author === state.me.full_name && !f.who)).forEach((x) => rows.push({ manager: x.manager, by: x.approved_by, late: x.approved_late, kind: x.level, date: x.date, code: x.code, title: x.title, author: x.author, status: ruBadge(x.status),
         waiting: x.waiting_on_me, workers: x.totals && x.totals.workers, tap: { rollup: x.id }, extra: x.level === 'area' ? x.title : '' }));
     }
-    if(want('plant')){
+    if(want('plant') && !f.cm){
       const list = await rpc('list_plant_reports', { p_site: state.siteId, p_from: from, p_to: to }).catch(() => []);
       list.forEach((x) => rows.push({ kind: 'plant', date: x.date, code: x.code, title: t('plant_report_n', { n: num(x.machines) }), author: x.author, status: '<span class="badge">' + esc(t('pr_st_' + x.status)) + '</span>',
         waiting: x.waiting_on_me, tap: { plant: x.id } }));
     }
-    if(want('qs')){
+    if(want('qs') && !f.cm){
       const list = await rpc('qs_statement_list', { p_site: state.siteId, p_from: from, p_to: to }).catch(() => []);
       list.forEach((x) => rows.push({ kind: 'qs', date: x.to, code: '', title: t('qs_kind_' + x.kind) + (x.contractor ? ' · ' + x.contractor : '') + ' · ' + fmtDate(x.from) + ' – ' + fmtDate(x.to), author: x.name,
         status: '<span class="badge">' + esc(t('qs_st_' + x.status)) + '</span>', waiting: x.waiting_on_me, tap: { qs: x.kind, month: x.from.slice(0, 7) } }));
@@ -61,10 +74,42 @@ async function renderInbox(){
   }catch(e){ $('#ibList').innerHTML = '<div class="card empty">' + esc(errText(e)) + '</div>'; return; }
   if(state.view !== 'inbox') return;
   rows.sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.waiting ? 1 : 0) - (a.waiting ? 1 : 0));
-  $('#ibList').innerHTML = rows.length ? '<div class="sheet cards"><table class="reg"><thead><tr><th>' + esc(t('whose_report')) + '</th><th>' + esc(t('report_no')) + '</th><th>' + esc(t('date')) + '</th><th>' + esc(t('ru_title')) + '</th><th>' + esc(t('status')) + '</th><th>' + esc(t('by')) + '</th></tr></thead><tbody>' +
+  $('#ibList').innerHTML = rows.length ? '<div class="sheet cards"><table class="reg"><thead><tr><th>' + esc(t('whose_report')) + '</th><th>' + esc(t('report_no')) + '</th><th>' + esc(t('date')) + '</th><th>' + esc(t('ru_title')) + '</th><th>' + esc(t('status')) + '</th><th>' + esc(t('by')) + '</th>' + (top ? '<th>' + esc(roleName('manager')) + '</th>' : '') + '</tr></thead><tbody>' +
     rows.map((x) => '<tr tabindex="0" class="tap"' + tapAttr(x.tap, x.code || x.title) + '><td>' + whoTag(x.kind, null, x.extra) + '</td><td class="num"><b>' + esc(x.code || '') + '</b></td><td class="num">' + esc(fmtDate(x.date)) + '</td><td>' + esc(x.title) + '</td>' +
-      '<td>' + x.status + (x.waiting ? ' <span class="badge b-bad">⏳ ' + esc(t('waiting_on_me')) + '</span>' : '') + '</td><td>' + esc(x.author || '') + '</td></tr>').join('') + '</tbody></table></div>'
+      '<td>' + x.status + (x.waiting ? ' <span class="badge b-bad">⏳ ' + esc(t('waiting_on_me')) + '</span>' : '') + '</td><td>' + esc(x.author || '') + '</td>' + (top ? '<td>' + esc(x.manager || '') + apprLine(x) + '</td>' : '') + '</tr>').join('') + '</tbody></table></div>'
     : '<div class="card empty">' + esc(t('inbox_empty')) + '</div>';
+}
+// build 4.9: who approved it, when that is not the engineer's own manager, and whether it was approved late
+const apprLine = (x) => (x.by && x.by !== x.manager ? '<br><span class="mute">' + esc(t('approved_by_n', { n: x.by })) + '</span>' : '') + (x.late ? ' <span class="badge b-warn">' + esc(t('approved_late')) + '</span>' : '');
+// build 4.9: several engineers' reports approved with one signature. Each is approved on its own, and goes to the project manager on its own.
+const waitingRollups = async () => (await rpc('list_rollups', { p_site: state.siteId, f: { from: addDays(todayStr(), -60), to: todayStr(), level: 'area', limit: 300 } })).filter((x) => x.waiting_on_me && (x.status === 'sent' || x.status === 'verified'));
+async function showMany(btn){ const l = await waitingRollups().catch(() => []); if(l.length > 1 && btn.isConnected){ btn.hidden = false; btn.textContent = '✍️ ' + t('approve_many') + ' (' + num(l.length) + ')'; } }
+async function approveMany(){
+  let list; try{ list = await waitingRollups(); }catch(e){ toast(errText(e)); return; }
+  const { box, close } = openModal(modalHead('✍️ ' + esc(t('approve_many'))) + '<p class="hint" style="margin-top:0">' + esc(t('approve_many_help')) + '</p>' +
+    '<div id="amList">' + (list.length ? list.map((x) => '<div class="row" style="align-items:center;gap:8px"><label class="chk ru-pick grow"><input type="checkbox" data-id="' + x.id + '" checked> <span><b class="num">' + esc(x.code || '') + '</b> ' + esc(fmtDate(x.date)) + ' · ' + esc(x.title) + ' · ' + esc(x.author) + ' · <span class="num">' + num(x.totals && x.totals.workers) + '</span> ' + esc(t('workers')) + '</span></label><button type="button" class="btn s" data-open="' + x.id + '">' + esc(t('open')) + '</button></div>').join('') : '<p class="empty">' + esc(t('inbox_empty')) + '</p>') + '</div>' +
+    '<label class="f" style="margin-top:12px">' + esc(t('sign_here')) + ' *</label><canvas class="sigpad" id="amPad" aria-label="' + esc(t('sign_here')) + '"></canvas>' +
+    '<div class="row" style="margin-top:6px"><button class="btn s" id="amClear" type="button">' + esc(t('clear')) + '</button><span class="mute grow">' + esc(t('sign_help')) + '</span></div>' +
+    '<p class="err" id="amErr" role="alert"></p><button class="btn p block" id="amOk" disabled>✓ ' + esc(t('approve_many_ok')) + '</button>', null, { sticky: true, noFocus: true });
+  box.parentNode.classList.add('wide');
+  const picked = () => $$('#amList input:checked', box).map((i) => i.dataset.id);
+  const pad = sigPad($('#amPad', box), () => upd());
+  const upd = () => { $('#amOk', box).disabled = !pad.drawn() || !picked().length; };
+  $('#amClear', box).addEventListener('click', () => { pad.clear(); upd(); });
+  $('#amList', box).addEventListener('change', upd);
+  $('#amList', box).addEventListener('click', (e) => { const b = e.target.closest('[data-open]'); if(b) openRollup(b.dataset.open); });
+  $('#amOk', box).addEventListener('click', async () => {
+    $('#amOk', box).disabled = true; $('#amErr', box).textContent = '';
+    const failed = []; let n = 0;
+    for(const id of picked()){
+      const x = list.find((y) => y.id === id);
+      try{ await rpc('review_rollup', { p_id: id, p_action: x.status === 'verified' ? 'approve' : 'verify_approve', p_signature: pad.data(), p_comment: '' }); n++; const i = $('#amList input[data-id="' + id + '"]', box); i.checked = false; i.disabled = true; }
+      catch(e){ failed.push((x.code || '') + ': ' + errText(e)); }
+    }
+    if(failed.length) $('#amErr', box).textContent = failed.join(' · '); else close();
+    toast(t('approve_many_done', { n }));
+    if(state.view === 'rollups') renderRollups(); else if(state.view === 'inbox') renderInbox();
+  });
 }
 function canRollups(){ return ['area_report', 'review_area', 'manager_report', 'send_back', 'flag', 'exec_dashboard'].some((k) => can(k)) || isAdmin(); }
 const RU_ICON = { sent: '📨', verified: '☑️', approved: '✅', returned: '↩️' };
@@ -94,6 +139,12 @@ function confirmPassword(title, text, okLabel){
 // One Summary screen: Day / Week / Month.
 const summarySeg = (cur) => '<div style="flex:1 1 220px"><div class="seg" id="sumSeg" role="group" aria-label="' + esc(t('summary')) + '">' +
   [['day', t('daily')], ['week', t('weekly')], ['month', t('monthly')]].map(([k, n]) => '<button type="button" data-k="' + k + '" aria-pressed="' + (cur === k) + '">' + esc(n) + '</button>').join('') + '</div></div>';
+// build 4.8: Summary opens on the company report (one page); everything it showed before is one tap away.
+const summaryTabs = (cur) => '<div class="tabs noprint" id="sumTabs" style="margin-bottom:8px">' + [['company', '📋 ' + t('company_report')], ['full', '📑 ' + t('full_summary')]].map(([k, n]) =>
+  '<button type="button" class="chip" data-st="' + k + '" aria-pressed="' + (cur === k) + '">' + esc(n) + '</button>').join('') + '</div>';
+function bindSummaryTabs(box, other){ $('#sumTabs', box).addEventListener('click', (e) => { const b = e.target.closest('[data-st]'); if(b && b.getAttribute('aria-pressed') !== 'true') other(); }); }
+const openSummary = (kind, day) => openLabourReport(kind || 'day', day || todayStr());
+
 /* ------------------------------------------------- the sender's signature */
 // Box 7 of the report form: the sender signs before sending. The signature is kept with the draft
 // (and with a report waiting to send without signal), so it goes with the report.
@@ -151,11 +202,11 @@ async function renderRollups(){
     '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px"><h1 style="font-size:20px">🧩 ' + esc(t('combined_reports')) + helpBtn('h_combined') + '</h1>' +
       '<div class="row" style="gap:8px"><button class="btn s" data-go="reg">← ' + esc(t('crew_reports')) + '</button>' +
       (can('area_report') ? '<button class="btn s p" id="ruNewA">+ ' + esc(t('new_area_report')) + '</button>' : '') +
-      (can('manager_report') ? '<button class="btn s p" id="ruNewM">+ ' + esc(t('new_manager_report')) + '</button>' : '') +
-      (can('area_report') || can('manager_report') ? '<button class="btn s" id="ruCatch">📅 ' + esc(t('catch_up')) + '</button>' : '') + '</div></div>' +
+      (can('review_area') ? '<button class="btn s p" id="ruMany" hidden>✍️ ' + esc(t('approve_many')) + '</button><button class="btn s" id="ruCover">' + esc(t('new_cover')) + '</button>' : '') +
+      (can('area_report') ? '<button class="btn s" id="ruCatch">📅 ' + esc(t('catch_up')) + '</button>' : '') + '</div></div>' +
     '<p class="mute" style="margin:0 0 8px">' + esc(t('combined_sub')) + '</p>' +
     '<div class="filters"><div class="row">' +
-      '<div class="grow"><label class="f" for="ruLevel">' + esc(t('show')) + '</label><select id="ruLevel">' + [['', t('all')], ['area', t('area_reports')], ['manager', t('manager_reports')]]
+      '<div class="grow"><label class="f" for="ruLevel">' + esc(t('show')) + '</label><select id="ruLevel">' + [['', t('all')], ['area', t('area_reports')], ['manager', t('who_manager_old')]]
         .map(([k, n]) => '<option value="' + k + '"' + (f.level === k ? ' selected' : '') + '>' + esc(n) + '</option>').join('') + '</select></div>' +
       '<div class="grow"><label class="f" for="ruRange">' + esc(t('dates')) + '</label><select id="ruRange">' + [['today', t('today')], ['yesterday', t('yesterday')], ['week', t('this_week')], ['month', t('this_month')], ['last30', t('last_30')]]
         .map(([k, n]) => '<option value="' + k + '"' + (f.range === k ? ' selected' : '') + '>' + esc(n) + '</option>').join('') + '</select></div></div></div>' +
@@ -163,8 +214,9 @@ async function renderRollups(){
   $('#ruLevel').addEventListener('change', (e) => { f.level = e.target.value; renderRollups(); });
   $('#ruRange').addEventListener('change', (e) => { f.range = e.target.value; renderRollups(); });
   const a = $('#ruNewA'); if(a) a.addEventListener('click', () => newRollup('area'));
-  const m = $('#ruNewM'); if(m) m.addEventListener('click', () => newRollup('manager'));
-  const cu = $('#ruCatch'); if(cu) cu.addEventListener('click', () => catchUpRollups(can('manager_report') ? 'manager' : 'area'));
+  const cv = $('#ruCover'); if(cv) cv.addEventListener('click', () => newRollup('cover'));
+  const am = $('#ruMany'); if(am){ am.addEventListener('click', approveMany); showMany(am); }
+  const cu = $('#ruCatch'); if(cu) cu.addEventListener('click', () => catchUpRollups('area'));
   const today = todayStr();
   const [from, to] = f.range === 'last30' ? [addDays(today, -29), today] : rangeDates({ range: f.range });
   let list;
@@ -174,7 +226,7 @@ async function renderRollups(){
   $('#ruList').innerHTML = list.length ? '<div class="sheet cards"><table class="reg"><thead><tr><th>' + esc(t('report_no')) + '</th><th>' + esc(t('date')) + '</th><th>' + esc(t('ru_title')) + '</th><th class="n">' + esc(t('workers')) + '</th><th>' + esc(t('eff_short')) + '</th><th>' + esc(t('status')) + '</th><th>' + esc(t('by')) + '</th></tr></thead><tbody>' +
     list.map((x) => '<tr tabindex="0" class="tap"' + tapAttr({ rollup: x.id }, x.code) + '><td class="num"><b>' + esc(x.code || '') + '</b><br><span class="mute">' + esc(t(x.level === 'area' ? 'area_report' : 'manager_report')) + '</span></td><td class="num">' + esc(fmtDate(x.date)) + '</td><td>' + esc(x.title) + '</td>' +
       '<td class="n num">' + num(x.totals && x.totals.workers) + '</td><td>' + effCell(x.totals && x.totals.eff, true) + '</td><td>' + ruBadge(x.status) + (x.late ? ' <span class="badge b-warn">' + esc(t('late')) + '</span>' : '') +
-      (x.waiting_on_me ? ' <span class="badge b-bad">⏳ ' + esc(t('waiting_on_me')) + '</span>' : '') + (+x.open_questions ? ' <span class="badge b-warn">❓ ' + num(x.open_questions) + '</span>' : '') + '</td><td>' + esc(x.author) + '</td></tr>').join('') + '</tbody></table></div>'
+      (x.waiting_on_me ? ' <span class="badge b-bad">⏳ ' + esc(t('waiting_on_me')) + '</span>' : '') + (+x.open_questions ? ' <span class="badge b-warn">❓ ' + num(x.open_questions) + '</span>' : '') + '</td><td>' + esc(x.author) + (x.approved_by && x.approved_by !== x.author ? '<br><span class="mute">' + esc(t('approved_by_n', { n: x.approved_by })) + '</span>' : '') + (x.approved_late ? ' <span class="badge b-warn">' + esc(t('approved_late')) + '</span>' : '') + '</td></tr>').join('') + '</tbody></table></div>'
     : '<div class="card empty">' + esc(t('no_combined')) + '</div>';
 }
 
@@ -183,7 +235,7 @@ async function renderRollups(){
 async function catchUpRollups(level){
   const today = todayStr();
   const { box, close } = openModal(modalHead('📅 ' + esc(t('catch_up'))) +
-    '<p class="hint" style="margin-top:0">' + esc(t('catch_up_help')) + '</p>' +
+    '<p class="hint" style="margin-top:0">' + esc(t(level === 'cover' ? 'catch_up_cover_help' : 'catch_up_help')) + '</p>' +
     '<div class="row"><div class="grow"><label class="f" for="cuFrom">' + esc(t('from')) + '</label><input type="date" id="cuFrom" value="' + addDays(today, -6) + '" max="' + today + '"></div>' +
       '<div class="grow"><label class="f" for="cuTo">' + esc(t('to')) + '</label><input type="date" id="cuTo" value="' + today + '" max="' + today + '"></div></div>' +
     '<div id="cuList" style="margin-top:10px"></div>' +
@@ -205,7 +257,7 @@ async function catchUpRollups(level){
       let c; try{ c = await rpc('rollup_candidates', { p_site: state.siteId, p_level: level, p_date: d }); }catch(e){ continue; }
       let ids = [], own = [], waiting = 0, done = (c.mine || []).filter((x) => x.status !== 'returned').map((x) => x.code);
       if(level === 'area') (c.locations || []).forEach((l) => l.reports.forEach((r) => { if(r.status === 'approved' && free(r)) ids.push(r.id); else if(r.status !== 'approved') waiting++; }));
-      else { (c.areas || []).forEach((x) => { if(x.status === 'approved' && free(x)) ids.push(x.id); else if(x.status !== 'approved') waiting++; }); (c.own || []).forEach((r) => { if(free(r)) own.push(r.id); }); }
+      else { (c.areas || []).forEach((x) => { if(x.status === 'approved' && free(x)) ids.push(x.id); else if(x.status !== 'approved') waiting++; }); (c.own || []).forEach((r) => { if(free(r) && !r.engineer_here) own.push(r.id); }); }
       days.push({ d, ids, own, waiting, done });
     }
     $('#cuList', box).innerHTML = '<div class="scroll"><table><thead><tr><th>' + esc(t('date')) + '</th><th class="n">' + esc(t('catch_up_ready')) + '</th><th class="n">' + esc(t('catch_up_waiting')) + '</th><th>' + esc(t('catch_up_sent')) + '</th></tr></thead><tbody>' +
@@ -219,8 +271,8 @@ async function catchUpRollups(level){
     $('#cuSend', box).disabled = true; $('#cuErr', box).textContent = '';
     const sent = [], failed = [];
     for(const x of days.filter((y) => y.ids.length + y.own.length)){
-      const p = { level, report_date: x.d, title: '', notes: '', signature: pad.data() };
-      if(level === 'area') p.report_ids = x.ids; else { p.child_ids = x.ids; p.report_ids = x.own; }
+      const p = { level: 'area', cover: level === 'cover', report_date: x.d, title: '', notes: '', signature: pad.data() };
+      p.report_ids = level === 'area' ? x.ids : x.own;
       try{ const r = await rpc('send_rollup', { p_site: state.siteId, p }); sent.push(r.code); }catch(e){ failed.push(fmtDate(x.d) + ': ' + errText(e)); }
     }
     if(failed.length){ $('#cuErr', box).textContent = failed.join(' · '); }
@@ -229,10 +281,12 @@ async function catchUpRollups(level){
     if(state.view === 'rollups') renderRollups(); else if(state.view === 'inbox') renderInbox();
   });
 }
-// Make an area report (engineer: approved crew reports of a day) or a manager report (manager: approved area reports).
+// Make an area report (engineer: approved crew reports of a day), or send one in an engineer's place (level 'cover', the
+// construction manager). Level 'manager' is only for fixing a manager report from before build 4.9.
 async function newRollup(level, prev){
-  const { box, close } = openModal(modalHead('🧩 ' + esc(t(level === 'area' ? 'new_area_report' : 'new_manager_report'))) +
-    '<p class="hint" style="margin-top:0">' + esc(t(level === 'area' ? 'h_area_new' : 'h_manager_new')) + '</p>' +
+  const { box, close } = openModal(modalHead('🧩 ' + esc(t(level === 'area' ? 'new_area_report' : level === 'cover' ? 'new_cover' : 'manager_report'))) +
+    '<p class="hint" style="margin-top:0">' + esc(t(level === 'area' ? 'h_area_new' : level === 'cover' ? 'h_cover_new' : 'h_manager_new')) + '</p>' +
+    (level === 'cover' && !prev ? '<button type="button" class="btn s" id="ruDays" style="margin-bottom:8px">📅 ' + esc(t('catch_up')) + '</button>' : '') +
     '<div class="row"><div style="flex:0 1 180px"><label class="f" for="ruDate">' + esc(t('date')) + '</label><input type="date" id="ruDate" value="' + esc(prev ? prev.report_date : todayStr()) + '" max="' + todayStr() + '"></div>' +
       '<div class="grow"><label class="f" for="ruTitle">' + esc(t('ru_title')) + helpBtn('h_ru_title') + '</label><input id="ruTitle" maxlength="120" value="' + esc(prev ? prev.title : '') + '" placeholder="' + esc(t('ru_title_eg')) + '"></div></div>' +
     '<div id="ruPick" style="margin-top:10px"><p class="empty">' + esc(t('loading')) + '</p></div>' +
@@ -241,10 +295,11 @@ async function newRollup(level, prev){
     '<div class="row" style="margin-top:6px"><button class="btn s" id="ruClear" type="button">' + esc(t('clear')) + '</button><span class="mute grow">' + esc(t('sign_help')) + '</span></div>' +
     '<p class="err" id="ruErr" role="alert"></p><button class="btn p block" id="ruSend" disabled>✍️ ' + esc(t('sign_and_send')) + '</button>', null, { sticky: true, noFocus: true });
   box.parentNode.classList.add('wide');
+  const rd = $('#ruDays', box); if(rd) rd.addEventListener('click', () => { close(); catchUpRollups('cover'); });
   const pad = sigPad($('#ruPad', box), () => upd());
   const upd = () => { $('#ruSend', box).disabled = !pad.drawn() || !$$('#ruPick input[data-id]:checked', box).length; };
   $('#ruClear', box).addEventListener('click', () => { pad.clear(); upd(); });
-  const keepIds = new Set(prev ? (level === 'area' ? prev.report_ids : [...(prev.child_ids || []), ...(prev.report_ids || [])]) : []);
+  const keepIds = new Set(prev ? (level !== 'manager' ? prev.report_ids : [...(prev.child_ids || []), ...(prev.report_ids || [])]) : []);
   // build 3.6: a report already in another daily report is greyed out, with where it went
   const free = (x) => !x.used_in || (prev && x.used_in === prev.code);
   const usedTag = (x) => free(x) ? '' : ' <span class="badge b-none">' + esc(t('ru_used_in', { code: x.used_in })) + '</span>';
@@ -252,7 +307,7 @@ async function newRollup(level, prev){
     const d = $('#ruDate', box).value; if(!d) return;
     let c; try{ c = await rpc('rollup_candidates', { p_site: state.siteId, p_level: level, p_date: d }); }
     catch(e){ $('#ruPick', box).innerHTML = '<p class="err">' + esc(errText(e)) + '</p>'; return; }
-    const pick = (id, ok, label, extra, own) => '<label class="chk ru-pick' + (ok ? '' : ' off') + '"><input type="checkbox" data-id="' + id + '"' + (own ? ' data-own="1"' : '') + (ok && (!prev || keepIds.has(id) || !keepIds.size) ? ' checked' : '') + (ok ? '' : ' disabled') + '> <span>' + label + '</span>' + (extra || '') + '</label>';
+    const pick = (id, ok, label, extra, own, skip) => '<label class="chk ru-pick' + (ok ? '' : ' off') + '"><input type="checkbox" data-id="' + id + '"' + (own ? ' data-own="1"' : '') + (ok && (prev && keepIds.size ? keepIds.has(id) : !skip) ? ' checked' : '') + (ok ? '' : ' disabled') + '> <span>' + label + '</span>' + (extra || '') + '</label>';
     let h = '';
     if(level === 'area'){
       const locs = (c.locations || []).filter((l) => l.reports.length);
@@ -263,12 +318,12 @@ async function newRollup(level, prev){
       if(waiting) h = '<div class="banner">⏳ ' + esc(t('ru_waiting_n', { n: waiting })) + '</div>' + h;
     } else {
       const areas = c.areas || [], own = c.own || [];
-      h = '<h3 class="ru-h">🧩 ' + esc(t('area_reports')) + '</h3>' + (areas.length ? areas.map((x) => pick(x.id, x.status === 'approved' && free(x), '<b class="num">' + esc(x.code || '') + '</b> ' + esc(x.title) + ' · ' + esc(x.author) + ' · <span class="num">' + num(x.totals && x.totals.workers) + '</span> ' + esc(t('workers')), ' ' + ruBadge(x.status) + usedTag(x))).join('')
+      h = level === 'cover' ? (own.length ? '' : '<p class="mute">' + esc(t('cover_none')) + '</p>') : '<h3 class="ru-h">🧩 ' + esc(t('area_reports')) + '</h3>' + (areas.length ? areas.map((x) => pick(x.id, x.status === 'approved' && free(x), '<b class="num">' + esc(x.code || '') + '</b> ' + esc(x.title) + ' · ' + esc(x.author) + ' · <span class="num">' + num(x.totals && x.totals.workers) + '</span> ' + esc(t('workers')), ' ' + ruBadge(x.status) + usedTag(x))).join('')
         : '<p class="mute">' + esc(t('no_area_reports_day')) + '</p>');
       // build 4.6: crew reports no engineer has sent up yet (the engineer was away); filed under that place's engineer
       if(own.length) h += '<h3 class="ru-h">👷 ' + esc(t('ru_loose')) + helpBtn('h_ru_loose') + '</h3>' + own.map((r) => pick(r.id, free(r), '<b class="num">' + esc(r.code || '') + '</b> ' + esc(r.location) + (r.floor ? ' · ' + esc(r.floor) : '') + ' · ' + esc(r.author || '') + ' · <span class="num">' + num(r.workers) + '</span> ' + esc(t('workers')) +
-          (r.engineer ? '<br><small class="mute">' + esc(t('ru_filed_under', { n: r.engineer })) + '</small>' : ''),
-          ' ' + statusBadge(r.status) + usedTag(r), true)).join('');
+          (r.engineer ? '<br><small class="mute">' + esc(t('ru_filed_under', { n: r.engineer })) + '</small>' : '') + (r.engineer_here && free(r) ? '<br><small class="mute">ℹ️ ' + esc(t('cover_engineer_here')) + '</small>' : ''),
+          ' ' + statusBadge(r.status) + usedTag(r), true, r.engineer_here)).join('');
     }
     if((c.mine || []).length && !prev) h += '<p class="hint">' + esc(t('ru_already', { n: c.mine.map((x) => x.code).join(', ') })) + '</p>';
     $('#ruPick', box).innerHTML = h; upd();
@@ -280,9 +335,10 @@ async function newRollup(level, prev){
     const ch = $$('#ruPick input[data-id]:checked', box);
     const ids = ch.filter((i) => !i.dataset.own).map((i) => i.dataset.id), ownIds = ch.filter((i) => i.dataset.own).map((i) => i.dataset.id);
     const p = { id: prev ? prev.id : null, level, report_date: $('#ruDate', box).value, title: $('#ruTitle', box).value.trim(), notes: $('#ruNotes', box).value.trim(), signature: pad.data() };
-    if(level === 'area') p.report_ids = ids; else { p.child_ids = ids; p.report_ids = ownIds; }
+    if(level === 'cover'){ p.level = 'area'; p.cover = true; p.report_ids = ownIds; }
+    else if(level === 'area') p.report_ids = ids; else { p.child_ids = ids; p.report_ids = ownIds; }
     $('#ruSend', box).disabled = true; $('#ruErr', box).textContent = '';
-    try{ const r = await rpc('send_rollup', { p_site: state.siteId, p }); close(); toast(t('sent_code', { code: r.code })); if(state.view === 'rollups') renderRollups(); openRollup(r.id); }
+    try{ const r = await rpc('send_rollup', { p_site: state.siteId, p }); close(); toast(t('sent_code', { code: r.code })); if(state.view === 'rollups') renderRollups(); else if(state.view === 'inbox') renderInbox(); openRollup(r.id); }
     catch(e){ $('#ruErr', box).textContent = errText(e); upd(); }
   });
 }
@@ -293,12 +349,12 @@ function actTableHtml(list, period){
   return '<h3 style="margin:12px 0 6px">' + esc(t('prod_by_activity')) + '</h3><div class="scroll"><table class="sumtbl acttbl"><thead><tr><th>' + esc(t('activity')) + '</th><th>' + esc(t('agency')) + '</th><th class="n">' + esc(t(period ? 'worker_days' : 'workers')) + '</th><th class="n">' + esc(t('actual')) + '</th><th class="n">' + esc(t('target')) + '</th><th>' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
     list.map((a, i) => { const first = !i || list[i - 1].label !== a.label;
       return '<tr' + (first && i ? ' class="grp"' : '') + '><td>' + (first ? '<b>' + esc(a.label) + '</b> <span class="mute">(' + esc(a.unit) + ')</span>' : '<span class="mute">〃</span>') + '</td><td>' + esc(a.contractor || '—') + (a.kind ? ' <span class="mute">(' + esc(t('kind_' + a.kind)) + ')</span>' : '') + '</td>' +
-        '<td class="n num">' + num(a.workers) + '</td><td class="n num">' + num(a.quantity, 1) + '</td><td class="n num">' + expCell(a) + '</td><td>' + effBadge(a.eff, false, a.target == null) + '</td></tr>'; }).join('') + '</tbody></table></div>';
+        '<td class="n num">' + num(a.workers) + '</td><td class="n num">' + num(a.quantity, 1) + openQty(a) + '</td><td class="n num">' + expCell(a) + '</td><td>' + effBadge(a.eff, false, noNorm(a)) + '</td></tr>'; }).join('') + '</tbody></table></div>';
 }
 function figuresHtml(f, withAuthors, noKpis){
   const k = f.totals || {};
   let h = noKpis ? '' : '<div class="kpis">' +
-    '<div class="kpi hero"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b>' + effNote(k.eff, +k.reports) + '</div>' +
+    '<div class="kpi hero"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b>' + effNote(k.eff, +k.reports, +k.incomplete) + '</div>' +
     '<div class="kpi"><span>' + esc(t('k_labour')) + '</span><b class="num">' + num(k.workers) + '</b></div>' +
     '<div class="kpi"><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(k.manhours, 1) + '</b></div>' +
     '<div class="kpi"><span>' + esc(t('reports')) + '</span><b class="num">' + num(k.reports) + '</b><small>' + esc(t('approved_n', { n: num(k.approved) })) + '</small></div>' +
@@ -319,8 +375,8 @@ async function openRollup(id){
   const kind = t(isArea ? 'area_report' : 'manager_report');
   m.box.innerHTML = printHead(kind + ' ' + (x.code || ''), esc(x.title + ' · ' + fmtDate(x.report_date)), t('ru_title')) +
     modalHead('<span class="num" style="color:var(--red)">' + esc(x.code || '') + '</span> ' + esc(x.title)) +
-    '<p style="margin:-4px 0 6px">' + esc(kind) + ' · ' + esc(fmtDate(x.report_date)) + ' · ' + ruBadge(x.status) + (x.late ? ' <span class="badge b-warn">' + esc(t('late')) + '</span>' : '') + '</p>' +
-    '<p class="mute">' + esc(t('prepared_by')) + ': <b>' + esc(x.author_name) + '</b> (' + esc(roleName(x.author_role)) + ')</p>' +
+    '<p style="margin:-4px 0 6px">' + esc(kind) + ' · ' + esc(fmtDate(x.report_date)) + ' · ' + ruBadge(x.status) + (x.late ? ' <span class="badge b-warn">' + esc(t('late')) + '</span>' : '') + (x.approved_late ? ' <span class="badge b-warn">' + esc(t('approved_late')) + '</span>' : '') + '</p>' +
+    '<p class="mute">' + esc(t('prepared_by')) + ': <b>' + esc(x.author_name) + '</b> (' + esc(roleName(x.author_role)) + ')' + (x.cover ? ' · ' + esc(d.engineers ? t('cover_for', { n: d.engineers }) : t('cover_own')) : '') + '</p>' +
     sentBackBanner(d.events, x.status) +
     (d.changed ? '<div class="banner" style="border-color:var(--rose)">⚠️ ' + esc(t('ru_changed')) +
       // build 4.0: what it said when it was signed, next to what it says now
@@ -350,13 +406,13 @@ async function openRollup(id){
       (c.resend ? '<button class="btn grow" data-act="resend">✎ ' + esc(t('send_again')) + '</button>' : '') +
       '<button class="btn grow" data-act="dl">📤 ' + esc(t('share')) + '</button><button class="btn grow" data-act="print">🖨 ' + esc(t('print_pdf')) + '</button></div>';
   drawComments($('#ruCom', m.box), { rollup_id: x.id }, d.comments);
-  const again = () => { m.close(); openRollup(x.id); if(state.view === 'rollups') renderRollups(); };
+  const again = () => { m.close(); openRollup(x.id); if(state.view === 'rollups') renderRollups(); else if(state.view === 'inbox') renderInbox(); };
   m.box.addEventListener('click', (e) => {
     const ru = e.target.closest('[data-ru]'); if(ru){ openRollup(ru.dataset.ru); return; }
     const b = e.target.closest('[data-act]'); if(!b) return;
     const a = b.dataset.act;
     if(a === 'print') return printModal();
-    if(a === 'resend'){ m.close(); return newRollup(x.level, x); }
+    if(a === 'resend'){ m.close(); return newRollup(x.cover ? 'cover' : x.level, x); }
     if(a === 'dl') return downloadMenu(b, (k) => saveTables('AHCD ' + (x.code || 'report') + ' ' + x.report_date, kind + ' ' + (x.code || '') + ' · ' + x.title + ' · ' + fmtDate(x.report_date), [
       { title: t('foreman_col'), rows: (d.figures.by_author || []).map((r) => ({ [t('foreman_col')]: r.author_name, [t('workers')]: r.workers, [t('k_manhours')]: r.manhours, [t('k_eff')]: r.eff == null ? '' : Math.round(r.eff * 100) + '%' })) },
       { title: t('reports'), rows: (d.figures.by_author || []).flatMap((a) => (a.reports || []).map((r) => ({ [t('report_no')]: r.code || '', [t('foreman_col')]: a.author_name, [t('agency')]: r.contractor || '', [t('location')]: r.location, [t('floor_zone')]: r.floor || '', [t('workers')]: r.workers, [t('k_manhours')]: r.manhours, [t('k_eff')]: r.eff == null ? '' : Math.round(r.eff * 100) + '%' }))) },
@@ -552,8 +608,8 @@ async function openPortfolio(){
   const draw = async () => {
     const [from, to] = rangeDates({ range: st.range });
     let rows; try{ rows = await rpc('portfolio', { f: { from, to } }); }catch(e){ $('#pfBody', box).innerHTML = '<p class="err">' + esc(errText(e)) + '</p>'; return; }
-    $('#pfBody', box).innerHTML = '<div class="scroll"><table><thead><tr><th>' + esc(t('site')) + '</th><th class="n">' + esc(t('reports')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th>' + esc(t('k_eff')) + '</th><th class="n">' + esc(t('no_report_yet')) + '</th><th class="n">' + esc(t('manager_reports')) + '</th><th class="n">🚩</th></tr></thead><tbody>' +
-      rows.map((s) => '<tr class="tap" data-site="' + s.id + '"><td><b>' + esc(s.code) + '</b> ' + esc(s.name) + '</td><td class="n num">' + num(s.totals.reports) + '</td><td class="n num">' + num(s.totals.workers) + '</td><td class="n num">' + num(s.totals.manhours) + '</td><td>' + effBadge(s.totals.eff) + '</td><td class="n num">' + num(s.missing_today) + ' / ' + num(s.locations) + '</td><td class="n num">' + num(s.manager_reports) + '</td><td class="n num">' + num(s.open_flags) + '</td></tr>').join('') +
+    $('#pfBody', box).innerHTML = '<div class="scroll"><table><thead><tr><th>' + esc(t('site')) + '</th><th class="n">' + esc(t('reports')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th>' + esc(t('k_eff')) + '</th><th class="n">' + esc(t('no_report_yet')) + '</th><th class="n">' + esc(t('area_ok_n')) + '</th><th class="n">🚩</th></tr></thead><tbody>' +
+      rows.map((s) => '<tr class="tap" data-site="' + s.id + '"><td><b>' + esc(s.code) + '</b> ' + esc(s.name) + '</td><td class="n num">' + num(s.totals.reports) + '</td><td class="n num">' + num(s.totals.workers) + '</td><td class="n num">' + num(s.totals.manhours) + '</td><td>' + effBadge(s.totals.eff) + '</td><td class="n num">' + num(s.missing_today) + ' / ' + num(s.locations) + '</td><td class="n num">' + num(s.area_reports) + '</td><td class="n num">' + num(s.open_flags) + '</td></tr>').join('') +
       '</tbody></table></div><p class="hint">' + esc(t('h_portfolio')) + '</p>';
   };
   $('#pfRange', box).addEventListener('change', (e) => { st.range = e.target.value; draw(); });
@@ -574,7 +630,7 @@ function periodRange(kind, anchor){
 async function openPeriodSummary(kind, anchor){
   const st = { kind: kind || 'week', anchor: anchor || todayStr() };
   const { box, close: psClose } = openModal('<div class="mhead noprint"><h2>' + esc(t('summary')) + '</h2><button class="close" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
-    '<div class="row noprint" style="margin-bottom:10px;align-items:flex-end">' + summarySeg(st.kind) +
+    summaryTabs('full') + '<div class="row noprint" style="margin-bottom:10px;align-items:flex-end">' + summarySeg(st.kind) +
       '<div class="grow"><label class="f" for="psDate">' + esc(t('date')) + '</label><input type="date" id="psDate" value="' + esc(st.anchor) + '" max="' + todayStr() + '"></div>' +
       '<button class="btn" id="psDl">📤 ' + esc(t('share')) + '</button><button class="btn p" id="psPrint">🖨 ' + esc(t('print_pdf')) + '</button></div><div id="psBody"><p class="empty">' + esc(t('loading')) + '</p></div>', null, { noFocus: true });
   box.parentNode.classList.add('wide');
@@ -588,7 +644,7 @@ async function openPeriodSummary(kind, anchor){
     $('#psBody', box).classList.add('onepage');
     $('#psBody', box).innerHTML = printHead(title, esc(t(r.scope === 'site' ? 'all_locations' : 'my_locations'))) +
       '<h2 class="noprint" style="font-size:17px;margin:0 0 8px">' + esc(title) + '</h2>' +
-      '<div class="kpis"><div class="kpi hero"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b>' + deltaHtml(k.eff, b.eff) + effNote(k.eff, +k.reports) + '</div>' +
+      '<div class="kpis"><div class="kpi hero"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b>' + deltaHtml(k.eff, b.eff) + effNote(k.eff, +k.reports, +k.incomplete) + '</div>' +
       '<div class="kpi"><span>' + esc(t('k_labour_days')) + '</span><b class="num">' + num(k.workers) + '</b>' + deltaHtml(k.workers, b.workers) + '</div>' +
       '<div class="kpi"><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(k.manhours) + '</b>' + deltaHtml(k.manhours, b.manhours) + '</div>' +
       '<div class="kpi"><span>' + esc(t('reports')) + '</span><b class="num">' + num(k.reports) + '</b><small>' + esc(t('approved_n', { n: num(k.approved) })) + (+r.missing_days ? ' · ' + esc(t('missing_days_n', { n: r.missing_days })) : '') + '</small></div>' +
@@ -598,7 +654,7 @@ async function openPeriodSummary(kind, anchor){
       '<div class="grid2"><div><h3 style="margin:6px 0">' + esc(t('eff_trend')) + '</h3>' + trendSvg(r.days.map((x) => ({ d: x.date, eff: x.eff }))) + '</div>' +
       '<div><h3 style="margin:6px 0">' + esc(t('workers_per_day')) + '</h3><div class="daybars">' + r.days.map((x) => '<span title="' + esc(fmtDate(x.date)) + ': ' + num(x.workers) + '"><i style="height:' + (100 * (+x.workers || 0) / maxW).toFixed(1) + '%"></i><small>' + esc(st.kind === 'week' ? dayName(((new Date(x.date + 'T12:00:00Z').getUTCDay() + 6) % 7) + 1).slice(0, 3) : x.date.slice(8)) + '</small></span>').join('') + '</div></div></div>' +
       '<h3 style="margin:10px 0 6px">' + esc(t('by_location')) + '</h3><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('location')) + '</th><th class="n">' + esc(t('reports')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th class="n">' + esc(t('k_lost')) + '</th><th>' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
-        r.by_location.map((l) => '<tr><td>' + esc(l.name) + '</td><td class="n num">' + num(l.reports) + '</td><td class="n num">' + num(l.workers) + '</td><td class="n num">' + num(l.manhours, 1) + '</td><td class="n num">' + num(l.lost, 1) + '</td><td>' + (l.eff == null && +l.reports ? noNormHtml() : pct(l.eff)) + '</td></tr>').join('') + '</tbody></table></div>' +
+        r.by_location.map((l) => '<tr><td>' + esc(l.name) + '</td><td class="n num">' + num(l.reports) + '</td><td class="n num">' + num(l.workers) + '</td><td class="n num">' + num(l.manhours, 1) + '</td><td class="n num">' + num(l.lost, 1) + '</td><td>' + (l.eff == null && +l.reports && !+l.incomplete ? noNormHtml() : pct(l.eff)) + '</td></tr>').join('') + '</tbody></table></div>' +
       ((r.targets || []).length ? '<h3 style="margin:10px 0 6px">🎯 ' + esc(t('target_vs_actual')) + '</h3><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('activity')) + '</th><th>' + esc(t('location')) + '</th><th class="n">' + esc(t('target_set')) + '</th><th class="n">' + esc(t('actual')) + '</th><th class="n">%</th></tr></thead><tbody>' +
         r.targets.map((x) => '<tr><td>' + esc(x.activity) + '</td><td>' + esc(x.location || t('whole_site')) + '</td><td class="n num">' + num(x.target, 1) + ' ' + esc(x.unit) + '</td><td class="n num">' + num(x.actual, 1) + '</td><td class="n num">' + (+x.target ? Math.round(100 * x.actual / x.target) + '%' : '–') + '</td></tr>').join('') + '</tbody></table></div>' : '') +
       actTableHtml(r.now.by_activity, true) +
@@ -608,6 +664,7 @@ async function openPeriodSummary(kind, anchor){
   $('#sumSeg', box).addEventListener('click', (e) => { const b = e.target.closest('[data-k]'); if(!b) return;
     if(b.dataset.k === 'day'){ psClose(); openDailySummary(st.anchor > todayStr() ? todayStr() : st.anchor); return; }
     st.kind = b.dataset.k; $$('#sumSeg [data-k]', box).forEach((x) => x.setAttribute('aria-pressed', x === b)); draw(); });
+  bindSummaryTabs(box, () => { psClose(); openLabourReport(st.kind, st.anchor); });
   $('#psDate', box).addEventListener('change', (e) => { if(e.target.value){ st.anchor = e.target.value; draw(); } });
   $('#psPrint', box).addEventListener('click', printModal);
   $('#psDl', box).addEventListener('click', (e) => downloadMenu(e.currentTarget, (kk) => {
@@ -617,6 +674,90 @@ async function openPeriodSummary(kind, anchor){
       { title: t('workers_per_day'), rows: last.days.map((x) => ({ [t('date')]: x.date, [t('workers')]: x.workers, [t('k_eff')]: x.eff == null ? '' : Math.round(x.eff * 100) + '%' })) },
       { title: t('target_vs_actual'), rows: (last.targets || []).map((x) => ({ [t('activity')]: x.activity, [t('location')]: x.location || t('whole_site'), [t('target_set')]: x.target, [t('actual')]: x.actual, [t('unit')]: x.unit })) },
       { title: t('prod_by_activity'), rows: (last.now.by_activity || []).map((a) => ({ [t('activity')]: a.label, [t('agency')]: a.contractor || '', [t('unit')]: a.unit, [t('worker_days')]: a.workers, [t('actual')]: a.quantity, [t('target')]: a.target ?? t('no_norm_set'), [t('k_eff')]: a.eff == null ? '' : Math.round(a.eff * 100) + '%' })) }], kk).catch((x) => toast(errText(x)));
+  }));
+  draw();
+}
+
+/* ------------------------------------------------ company report (build 4.8)
+   One page for the office: how much of the expected work our workers did, activity by activity, the hours lost and why,
+   and the reports to follow up. Direct labour to start with; when the site setting is on, a list picks all
+   subcontractors, everyone, or one company, and that choice is what prints and downloads. */
+let labourWho = 'direct';
+async function openLabourReport(kind, anchor){
+  const st = { kind: kind || 'day', anchor: anchor || todayStr() };
+  const { box, close } = openModal('<div class="mhead noprint"><h2>' + esc(t('summary')) + '</h2><button class="close" data-close aria-label="' + esc(t('close')) + '">×</button></div>' + summaryTabs('company') +
+    '<div class="row noprint" style="margin-bottom:10px;align-items:flex-end">' + summarySeg(st.kind) +
+      '<div class="grow"><label class="f" for="lrDate">' + esc(t('date')) + '</label><input type="date" id="lrDate" value="' + esc(st.anchor) + '" max="' + todayStr() + '"></div>' +
+      '<div class="grow" id="lrWhoBox" hidden><label class="f" for="lrWho">' + esc(t('whose_labour')) + '</label><select id="lrWho"></select></div>' +
+      '<button class="btn" id="lrDl">📤 ' + esc(t('share')) + '</button><button class="btn p" id="lrPrint">🖨 ' + esc(t('print_pdf')) + '</button></div><div id="lrBody"><p class="empty">' + esc(t('loading')) + '</p></div>', null, { noFocus: true });
+  box.parentNode.classList.add('wide');
+  let last = null, run = 0;
+  const range = () => st.kind === 'day' ? [st.anchor, st.anchor] : periodRange(st.kind, st.anchor);
+  const isAgency = () => !['direct', 'sub', 'all'].includes(labourWho);
+  const whoName = (r) => r.agency || t({ direct: 'kind_direct', sub: 'all_subs', all: 'everyone_on_site' }[r.kind]);
+  const title = (r) => t('company_report') + ' · ' + whoName(r);
+  const when = (r) => r.from === r.to ? fmtDate(r.from) : fmtDate(r.from) + ' – ' + fmtDate(r.to);
+  const place = (x) => x.location + (x.floor ? ' ' + x.floor : '');
+  const draw = async () => {
+    const [from, to] = range(), me = ++run, one = st.kind === 'day', el = $('#lrBody', box);
+    let r;
+    try{ r = await rpc('labour_report', { p_site: state.siteId, p_from: from, p_to: to, p_kind: isAgency() ? 'all' : labourWho, p_agency: isAgency() ? labourWho : null }); }
+    catch(e){
+      // the setting was switched off, or another site was opened: back to direct labour
+      if(labourWho !== 'direct' && /NOT_ALLOWED\b/.test(e.message || '')){ labourWho = 'direct'; return draw(); }
+      if(me === run) el.innerHTML = '<p class="err">' + esc(errText(e)) + '</p>'; return;
+    }
+    if(me !== run) return;
+    if(isAgency() && !r.agency){ labourWho = 'direct'; return draw(); }
+    last = r;
+    const opt = (v, n) => '<option value="' + esc(v) + '"' + (v === labourWho ? ' selected' : '') + '>' + esc(n) + '</option>';
+    $('#lrWhoBox', box).hidden = !r.choose;
+    if(r.choose) $('#lrWho', box).innerHTML = opt('direct', t('kind_direct')) + opt('sub', t('all_subs')) + opt('all', t('everyone_on_site')) +
+      '<optgroup label="' + esc(t('one_company')) + '">' + (r.contractors || []).map((c) => opt(c.id, c.name + ' (' + t('kind_' + c.kind) + ')')).join('') + '</optgroup>';
+    const k = r.totals, acts = r.activities || [], b = r.before || {}, maxH = Math.max(1, ...r.lost_by.map((x) => +x.hours));
+    const behind = acts.filter((a) => a.eff != null && a.eff < 0.95).sort((x, y) => x.eff - y.eff)[0], anyNoNorm = acts.filter((a) => a.no_norm);
+    const table = (head, rows) => '<div class="scroll"><table class="sumtbl"><thead><tr>' + head.map((h) => '<th class="' + h[1] + '">' + esc(h[0]) + '</th>').join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody></table></div>';
+    const dates = (ds) => ds.length > 4 ? t('n_days_missing', { n: ds.length }) : ds.map(fmtDate).join(', ');
+    const follow = r.missing.length + r.incomplete.length + r.returned.length;
+    el.classList.add('onepage');
+    el.innerHTML = printHead(title(r) + ' · ' + when(r), esc(t(r.scope === 'site' ? 'all_locations' : 'my_locations'))) +
+      '<h2 class="noprint" style="font-size:17px;margin:0 0 8px">' + esc(whoName(r) + ' · ' + when(r)) + '</h2>' +
+      (!+k.reports ? '<p class="empty">' + esc(t('no_data')) + '</p>' :
+      '<div class="kpis lr">' +
+        '<div class="kpi hero lv-' + effClass(k.eff) + '"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b><small>' + (k.eff == null ? esc(t(acts.some((a) => !a.no_norm) ? 'eff_waits' : 'no_norm_set')) : esc(t('of_expected'))) + (b.eff != null ? '<br>' + esc(t('before_' + st.kind, { n: pct(b.eff) })) : '') + '</small></div>' +
+        '<div class="kpi"><span>' + esc(t(one ? 'workers' : 'workers_a_day')) + '</span><b class="num">' + num(one ? k.workers : k.workers / Math.max(1, k.days)) + '</b><small>' + esc(one ? t('reports_count', { n: num(k.reports) }) : t('over_days', { n: num(k.days) })) + '</small></div>' +
+        '<div class="kpi"><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(k.manhours) + '</b><small>' + esc(t('on_work_n', { n: num(k.work_mh) })) + '</small></div>' +
+        '<div class="kpi"><span>' + esc(t('hours_lost')) + '</span><b class="num">' + num(k.lost) + '</b><small>' + esc(t('lost_of_all', { n: +k.manhours ? pct(k.lost / k.manhours) : '–' })) + '</small></div></div>' +
+      ((r.by_contractor || []).length ? '<h3 style="margin:12px 0 6px">' + esc(t('by_company')) + '</h3>' + table([[t('agency'), ''], [t(one ? 'workers' : 'worker_days'), 'n'], [t('k_manhours'), 'n wide'], [t('hours_lost'), 'n wide'], [t('eff_short'), '']],
+        r.by_contractor.map((c) => '<tr' + (c.id ? ' class="tap" data-who="' + esc(c.id) + '" role="button" tabindex="0"' : '') + '><td><b>' + esc(c.name) + '</b>' + (c.kind ? ' <span class="mute">(' + esc(t('kind_' + c.kind)) + ')</span>' : '') + '</td><td class="n num">' + num(c.workers) + '</td><td class="n num wide">' + num(c.manhours) + '</td><td class="n num wide">' + num(c.lost, 1) + '</td><td>' + (c.eff == null && !+c.incomplete ? noNormHtml() : effCell(c.eff) || '–') + '</td></tr>')) : '') +
+      (acts.length ? '<h3 style="margin:12px 0 6px">' + esc(behind ? t('furthest_behind', { a: behind.label, n: pct(behind.eff) }) : t('work_done_short')) + '</h3>' +
+        table([[t('activity'), ''], [t(one ? 'workers' : 'worker_days'), 'n'], [t('done_qty'), 'n'], [t('target'), 'n wide'], [t('each_worker_day'), 'n wide'], [t('eff_short'), '']],
+          acts.map((a) => '<tr><td>' + picSpan('activity', a.key) + '<b>' + esc(a.label) + '</b></td><td class="n num">' + num(a.workers) + '</td><td class="n num">' + (a.quantity == null ? '–' : num(a.quantity, 1)) + ' ' + esc(a.unit) + openQty(a) + '</td><td class="n num wide">' + (a.target == null ? '–' : num(a.target, 1) + ' ' + esc(a.unit)) + '</td><td class="n num wide">' + (a.per_worker == null ? '–' : num(a.per_worker, 1) + ' ' + esc(a.unit)) + '</td><td>' + (a.no_norm ? noNormHtml() : effCell(a.eff) || '–') + '</td></tr>')) : '') +
+      (anyNoNorm.length ? '<p class="hint">' + esc(t('no_norm_note', { a: anyNoNorm.map((a) => a.label).join(', ') })) + '</p>' : '') +
+      (r.lost_by.length ? '<h3 style="margin:12px 0 6px">' + esc(t('why_lost')) + '</h3><div class="bars">' + r.lost_by.map((x) => '<div class="bar"><span>' + picSpan('idle', x.key) + esc(x.label) + '</span><div class="trk"><i style="width:' + (100 * x.hours / maxH).toFixed(1) + '%"></i></div><em class="num">' + num(x.hours, 1) + ' h</em></div>').join('') + '</div>' : '')) +
+      '<h3 style="margin:12px 0 6px">' + esc(t('follow_up')) + '</h3>' + (!follow ? '<p class="mute">✓ ' + esc(t('follow_none')) + '</p>' : '<ul class="follow">' +
+        r.missing.map((x) => '<li><b>' + esc(x.location) + '</b> ' + esc(t('fu_missing')) + (one ? '' : ' <span class="mute">' + esc(dates(x.dates)) + '</span>') + '</li>').join('') +
+        r.returned.map((x) => '<li class="tap"' + tapAttr({ report: x.id }, x.code) + '><b>' + esc(place(x)) + '</b> ' + esc(t('fu_returned')) + ' <span class="mute">' + esc((x.code || '') + ' · ' + x.author + (one ? '' : ' · ' + fmtDate(x.date))) + '</span></li>').join('') +
+        r.incomplete.map((x) => '<li class="tap"' + tapAttr({ report: x.id }, x.code) + '><b>' + esc(place(x)) + '</b> ' + esc(t('fu_incomplete')) + ' ' + esc([...new Set(x.gaps.map(gapText))].join('; ')) + ' <span class="mute">' + esc((x.code || '') + ' · ' + x.author + (one ? '' : ' · ' + fmtDate(x.date))) + '</span></li>').join('') + '</ul>' +
+        '<p class="hint">' + esc(t('follow_note')) + '</p>') + madeLineHtml(r.made);
+  };
+  $('#sumSeg', box).addEventListener('click', (e) => { const b = e.target.closest('[data-k]'); if(!b) return; st.kind = b.dataset.k; $$('#sumSeg [data-k]', box).forEach((x) => x.setAttribute('aria-pressed', x === b)); draw(); });
+  $('#lrDate', box).addEventListener('change', (e) => { if(e.target.value){ st.anchor = e.target.value; draw(); } });
+  $('#lrWho', box).addEventListener('change', (e) => { labourWho = e.target.value; draw(); });
+  const pickWho = (e) => { const x = e.target.closest('[data-who]'); if(x && (e.type === 'click' || e.key === 'Enter')){ labourWho = x.dataset.who; draw(); } };
+  $('#lrBody', box).addEventListener('click', pickWho); $('#lrBody', box).addEventListener('keydown', pickWho);
+  bindSummaryTabs(box, () => { close(); if(st.kind === 'day') openDailySummary(st.anchor); else openPeriodSummary(st.kind, st.anchor); });
+  $('#lrPrint', box).addEventListener('click', printModal);
+  $('#lrDl', box).addEventListener('click', (e) => downloadMenu(e.currentTarget, (kk) => {
+    if(!last) return; const r = last, k = r.totals, p = (x) => x == null ? '' : Math.round(x * 100) + '%', wd = t(r.from === r.to ? 'workers' : 'worker_days');
+    return saveTables('AHCD ' + whoName(r).replace(/[^\p{L}\p{N} _-]+/gu, ' ').trim() + ' ' + site().code + ' ' + r.from + (r.to !== r.from ? ' to ' + r.to : ''), title(r) + ' · ' + when(r), [
+      { title: t('work_done_short'), rows: r.activities.map((a) => ({ [t('activity')]: a.label, [t('unit')]: a.unit, [wd]: a.workers, [t('done_qty')]: a.quantity ?? '', [t('target')]: a.target ?? (a.no_norm ? t('no_norm_set') : ''), [t('each_worker_day')]: a.per_worker ?? '', [t('k_eff')]: p(a.eff) })) },
+      { title: t('total'), rows: [{ [t('k_eff')]: p(k.eff), [wd]: k.workers, [t('k_manhours')]: k.manhours, [t('on_work')]: k.work_mh, [t('hours_lost')]: k.lost, [t('reports')]: k.reports }] },
+      { title: t('by_company'), rows: (r.by_contractor || []).map((c) => ({ [t('agency')]: c.name, [wd]: c.workers, [t('k_manhours')]: c.manhours, [t('hours_lost')]: c.lost, [t('k_eff')]: p(c.eff) })) },
+      { title: t('why_lost'), rows: r.lost_by.map((x) => ({ [t('idle_cause')]: x.label, [t('hours_lost')]: x.hours })) },
+      { title: t('follow_up'), rows: r.missing.map((x) => ({ [t('location')]: x.location, [t('report_no')]: '', [t('date')]: x.dates.join(', '), [t('status')]: t('fu_missing') }))
+        .concat(r.returned.map((x) => ({ [t('location')]: place(x), [t('report_no')]: x.code || '', [t('date')]: x.date, [t('status')]: t('fu_returned') })))
+        .concat(r.incomplete.map((x) => ({ [t('location')]: place(x), [t('report_no')]: x.code || '', [t('date')]: x.date, [t('status')]: t('fu_incomplete') + ' ' + [...new Set(x.gaps.map(gapText))].join('; ') }))) }], kk).catch((x) => toast(errText(x)));
   }));
   draw();
 }

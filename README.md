@@ -94,6 +94,32 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
     compared with the planned finish, beside the quantity needed per working day.
   - Fixed: someone who sees only some towers got a whole-site % that was too low. The whole-site row now shows only to
     people who see every place.
+- **Build 4.9 (no second combined report for construction managers):**
+  - Foreman, engineer, that engineer's construction manager, project manager. Once the construction manager signs an engineer's
+    report it is with the project manager straight away. Nobody builds a manager's report any more.
+  - Each engineer's **Reports to** (Admin, People) says which construction manager approves. With nobody set, any construction manager can.
+  - Construction manager marked away: the person above, else the project manager, approves. Another construction manager does not.
+  - Engineer away: the construction manager approves the crew reports and uses **Send for an engineer**; one signature sends and
+    approves it. A construction manager's own crew report goes up the same way.
+  - **Approve several** signs a batch of waiting engineers' reports once; each is approved on its own.
+  - The project manager's Reports list the approved engineers' reports with a construction manager filter. They can comment, or
+    send one back: it goes to the engineer and through the construction manager again.
+  - The manager's deadline is now "Construction manager approves by"; an approval after it is marked late. The plant manager's report keeps using the same time.
+  - Manager reports from before stay, open as before, and any still waiting can be accepted, sent back or fixed.
+- **Build 4.8 (a foreman can always send; the company report):**
+  - Missing or wrong efficiency data no longer stops a foreman. The form keeps every section; above Send it lists what is
+    missing, and the report goes. Still required: date, place, at least one worker, an activity on every work line, and the signature.
+  - The engineer (or whoever may verify or approve there) sees what is missing and fills it in with **Complete the report**. It stays the
+    foreman's report, the step is in the sign-offs, and verifying or approving waits until it is complete. It can also be sent back.
+    What the foreman first sent is kept (`reports.sent_as`).
+  - An incomplete report's quantities, workers and man-hours count; it stays out of efficiency, suggested norms and cost per unit until
+    completed. A missing photo, remark or typed "Other" reason does not touch the efficiency.
+  - An engineer's or manager's own crew report counts as approved when sent, so it keeps the full checks.
+  - **Company report**, the first page of Summary and a button on Home for whoever may open the dashboard: efficiency against the period before,
+    workers, man-hours, hours lost and why, each activity's done and expected quantity and output per worker, and the reports to follow up.
+    Day, week or month; print, PDF, Excel. Everything Summary showed before is under **Full summary**.
+  - It covers direct labour (a report with no contractor counts as direct). **Company report: also subcontractors** (Settings, Report
+    rules, off to start with) adds all subcontractors, everyone side by side, or one company at a time, each printed on its own.
 - **Build 4.7 (the QS screen is hidden):**
   - The QS screen, its statements to approve, its entries in Reports and its three ticks are hidden for everyone. Nothing is deleted.
     A site admin brings it back with **Show the QS screen** (Settings, Report rules).

@@ -15,6 +15,14 @@ begin
     else perform t.ok(p_name || ' (got: ' || sqlerrm || ')', false); end if;
   end;
 end $$;
+-- build 4.8: the report is accepted with exactly this gap listed (then undone, so the counts below stay as they were)
+create or replace function t.gap(p_name text, p_sql text, p_code text) returns void language plpgsql as $$
+declare v jsonb; begin
+  begin execute p_sql into v; raise exception 'UNDO'; exception when others then
+    if sqlerrm <> 'UNDO' then perform t.ok(p_name || ' (got: ' || sqlerrm || ')', false); return; end if; end;
+  perform t.ok(p_name || case when coalesce(v -> 'gaps', '[]') @> jsonb_build_array(jsonb_build_object('code', p_code)) then '' else ' (gaps: ' || coalesce(v ->> 'gaps', 'none') || ')' end,
+               coalesce(v -> 'gaps', '[]') @> jsonb_build_array(jsonb_build_object('code', p_code)));
+end $$;
 grant usage on schema t to authenticated, anon; grant execute on all functions in schema t to authenticated, anon;
 
 create table t.ids (name text primary key, id uuid);
@@ -78,7 +86,7 @@ update public.role_permissions set allowed = true where perm in ('see_costs', 's
 select t.login(t.id('f1'));
 do $$ begin perform public.save_report(t.report(t.id('c1'), t.id('loc_ta'), 12)); perform t.ok('sending the same report again changes it, not a second copy', (select count(*) from public.reports where client_id = t.id('c1')) = 1 and (select workers from public.reports where client_id = t.id('c1')) = 16); end $$;
 select t.fails('foreman cannot report for a location he is not on', $q$ select public.save_report(t.report(t.id('c2'), t.id('loc_tb'))) $q$, 'LOCATION_NOT_YOURS');
-select t.fails('more workers on activities than engaged is refused', $q$ select public.save_report(t.report(t.id('c2'), t.id('loc_ta'), 2, 20)) $q$, 'TOO_MANY_ON_WORK');
+select t.gap('more workers on activities than engaged: sent, and listed for the engineer', $q$ select public.save_report(t.report(t.id('c2'), t.id('loc_ta'), 2, 20)) $q$, 'hours_over');
 select t.fails('the app cannot write to a table directly', $q$ insert into public.reports (client_id) values (gen_random_uuid()) $q$, 'permission denied');
 select t.fails('the app cannot change a report directly', $q$ update public.reports set status = 'approved' $q$, 'permission denied');
 select t.logout();
@@ -300,9 +308,9 @@ reset role;
 insert into t.ids values ('c5', gen_random_uuid()), ('c6', gen_random_uuid());
 insert into t.ids select 'idle_other', id from public.idle_reasons where key = 'other';
 select t.login(t.id('f1'));
-select t.fails('photo needed when the site asks for one', $q$ select public.save_report(t.report(t.id('c5'), t.id('loc_ta'))) $q$, 'PHOTO_NEEDED');
-select t.fails('many idle workers need a remark', $q$ select public.save_report(t.report(t.id('c5'), t.id('loc_ta')) || '{"attachments":1,"idle_workers":5}') $q$, 'REMARKS_NEEDED_IDLE');
-select t.fails('"Other" idle reason needs the reason typed', $q$ select public.save_report(t.report(t.id('c5'), t.id('loc_ta')) || jsonb_build_object('attachments', 1, 'idle_reason_id', t.id('idle_other'))) $q$, 'IDLE_OTHER_NEEDED');
+select t.gap('photo needed when the site asks for one: sent, and listed for the engineer', $q$ select public.save_report(t.report(t.id('c5'), t.id('loc_ta'))) $q$, 'photo');
+select t.gap('many idle workers need a remark: sent, and listed for the engineer', $q$ select public.save_report(t.report(t.id('c5'), t.id('loc_ta')) || '{"attachments":1,"idle_workers":5}') $q$, 'remark');
+select t.gap('"Other" idle reason needs the reason typed: sent, and listed for the engineer', $q$ select public.save_report(t.report(t.id('c5'), t.id('loc_ta')) || jsonb_build_object('attachments', 1, 'idle_reason_id', t.id('idle_other'))) $q$, 'idle_other');
 do $$ declare r jsonb; begin
   r := public.save_report(t.report(t.id('c5'), t.id('loc_ta')) || jsonb_build_object('attachments', 1, 'idle_reason_id', t.id('idle_other'), 'idle_other', 'Waiting for the hoist'));
   perform t.ok('report with the new prefix and typed reason', r ->> 'report_code' = 'AWF-TA-0003'
@@ -360,16 +368,16 @@ do $$ declare r jsonb; v uuid; begin
   perform t.ok('the report shows idle lines, machines and line hours', jsonb_array_length(public.get_report(v) -> 'idle') = 2
     and public.get_report(v) -> 'equipment' -> 0 ->> 'key' = 'tower_crane' and (public.get_report(v) -> 'work' -> 0 ->> 'own_hours')::numeric = 5);
 end $$;
-select t.fails('build 4.0: paid hours left on no work line and no idle line are refused', $q$ select public.save_report(t.report3(t.id('c8'),
-  jsonb_build_object('work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 10, 'workers', 8, 'hours', 5))))) $q$, 'UNBOOKED_HOURS');
-select t.fails('more man-hours on work and idle than worked is refused', $q$ select public.save_report(t.report3(t.id('c8'),
-  jsonb_build_object('work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 10, 'workers', 14))))) $q$, 'TOO_MANY_HOURS');
-select t.fails('hours on a line cannot be more than the day', $q$ select public.save_report(t.report3(t.id('c8'),
-  jsonb_build_object('work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 10, 'workers', 2, 'hours', 11))))) $q$, 'WORK_HOURS');
-select t.fails('"Other" on an idle line needs the reason typed', $q$ select public.save_report(t.report3(t.id('c8'),
-  jsonb_build_object('idle', jsonb_build_array(jsonb_build_object('reason_id', t.id('idle_other'), 'workers', 2, 'hours', 2))))) $q$, 'IDLE_OTHER_NEEDED');
-select t.fails('a machine cannot run more than 24 hours', $q$ select public.save_report(t.report3(t.id('c8'),
-  jsonb_build_object('equipment', jsonb_build_array(jsonb_build_object('equipment_id', t.id('eq_crane'), 'hours_used', 20, 'hours_idle', 10))))) $q$, 'EQUIP_HOURS');
+select t.gap('build 4.0: paid hours left on no work line and no idle line: sent, and listed for the engineer', $q$ select public.save_report(t.report3(t.id('c8'),
+  jsonb_build_object('work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 10, 'workers', 8, 'hours', 5))))) $q$, 'hours_short');
+select t.gap('more man-hours on work and idle than worked: sent, and listed for the engineer', $q$ select public.save_report(t.report3(t.id('c8'),
+  jsonb_build_object('work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 10, 'workers', 14))))) $q$, 'hours_over');
+select t.gap('hours on a line cannot be more than the day: sent, and listed for the engineer', $q$ select public.save_report(t.report3(t.id('c8'),
+  jsonb_build_object('work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 10, 'workers', 2, 'hours', 11))))) $q$, 'hours');
+select t.gap('"Other" on an idle line needs the reason typed: sent, and listed for the engineer', $q$ select public.save_report(t.report3(t.id('c8'),
+  jsonb_build_object('idle', jsonb_build_array(jsonb_build_object('reason_id', t.id('idle_other'), 'workers', 2, 'hours', 2))))) $q$, 'idle_other');
+select t.gap('a machine cannot run more than 24 hours: sent, and listed for the engineer', $q$ select public.save_report(t.report3(t.id('c8'),
+  jsonb_build_object('equipment', jsonb_build_array(jsonb_build_object('equipment_id', t.id('eq_crane'), 'hours_used', 20, 'hours_idle', 10))))) $q$, 'equip');
 do $$ begin
   perform public.save_report(t.report3(t.id('c8'), jsonb_build_object('idle', '[]'::jsonb, 'equipment', '[]'::jsonb,
     'work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 10, 'workers', 14)))));
@@ -556,6 +564,14 @@ do $$ begin perform public.admin_delete_announcement(t.id('ann1'));
     and public.admin_bin(t.id('wf')) -> 'log' -> 0 ->> 'action' = 'delete_announcement'); end $$;
 select t.logout();
 
+-- build 4.9: nobody builds a manager report any more; this puts in one from before, as it sits in a live database
+create or replace function t.old_manager_report(p_ids uuid[], p_kids uuid[]) returns uuid language plpgsql security definer as $f$
+declare v uuid; begin
+  insert into public.rollups (site_id, level, report_date, title, report_ids, child_ids, location_ids, author_id, author_name, author_role, code)
+  values (t.id('wf'), 'manager', (now() at time zone 'Asia/Dubai')::date, 'Tower A', p_ids, p_kids, array[t.id('loc_ta')], t.id('mgr'), 'Manager M', 'manager',
+    'WF-MR-' || lpad(((select count(*) from public.rollups where level = 'manager') + 1)::text, 4, '0')) returning id into v;
+  insert into public.rollup_events (rollup_id, action, actor_id, actor_name, actor_role, signature) values (v, 'send', t.id('mgr'), 'Manager M', 'manager', t.sig());
+  return v; end $f$;
 -- ---- build 3.3: reports to, area and manager reports, project manager, comments, my people
 insert into t.ids values ('c20', gen_random_uuid()), ('c21', gen_random_uuid()), ('c22', gen_random_uuid());
 select t.login(t.id('admin'));
@@ -613,13 +629,12 @@ do $$ declare r jsonb; begin
   perform public.review_rollup(t.id('ar1'), 'approve', t.sig(), 'Good');
   perform t.ok('manager approves it, signed', (select status from public.rollups where id = t.id('ar1')) = 'approved'
     and exists (select 1 from public.rollup_events where rollup_id = t.id('ar1') and action = 'approve' and signature is not null));
-  r := public.send_rollup(t.id('wf'), jsonb_build_object('level', 'manager', 'report_date', current_date, 'signature', t.sig(), 'child_ids', jsonb_build_array(t.id('ar1'))));
-  insert into t.ids values ('mr1', (r ->> 'id')::uuid);
-  perform t.ok('manager sends a signed manager report built from area reports', r ->> 'code' like '%-MR-0001'
+  insert into t.ids values ('mr1', t.old_manager_report(array[t.id('r20')], array[t.id('ar1')]));
+  perform t.ok('4.9: an older manager report still opens with its area reports', (select code from public.rollups where id = t.id('mr1')) like '%-MR-0001'
     and (public.get_rollup(t.id('mr1')) -> 'children' -> 0 ->> 'id') = t.id('ar1')::text);
 end $$;
 select t.logout();
-select t.ok('the manager report reaches the project manager', exists (select 1 from public.notifications where rollup_id = t.id('mr1') and user_id = t.id('pm')));
+select t.ok('4.9: the approved area report reaches the project manager straight away', exists (select 1 from public.notifications where rollup_id = t.id('ar1') and user_id = t.id('pm') and kind = 'rollup_ready'));
 select t.login(t.id('pm'));
 select t.fails('sending back needs a comment', $q$ select public.review_rollup(t.id('mr1'), 'send_back', '', '') $q$, 'COMMENT_NEEDED');
 do $$ begin
@@ -1012,8 +1027,8 @@ do $$ declare r jsonb; c jsonb; d date := (now() at time zone 'Asia/Dubai')::dat
   perform t.ok('the manager''s own crew report counts as approved when sent', r ->> 'status' = 'approved'
     and (select status = 'approved' and self_approved from public.reports where id = t.id('own1')));
   perform t.ok('it is signed off as his own report in the history', exists (select 1 from public.report_events where report_id = t.id('own1') and action = 'approve' and actor_id = t.id('mgr')));
-  c := public.rollup_candidates(t.id('wf'), 'manager', d);
-  perform t.ok('it shows in his manager''s daily report choices', exists (select 1 from jsonb_array_elements(c -> 'own') x where (x ->> 'id')::uuid = t.id('own1') and x -> 'used_in' = 'null'::jsonb));
+  c := public.rollup_candidates(t.id('wf'), 'cover', d);
+  perform t.ok('it shows in what he can send up', exists (select 1 from jsonb_array_elements(c -> 'own') x where (x ->> 'id')::uuid = t.id('own1') and x -> 'used_in' = 'null'::jsonb));
   perform t.ok('the dashboard counts self-approved reports', (public.dashboard(t.id('wf'), 'loc', jsonb_build_object('from', d, 'to', d)) -> 'kpi' ->> 'self_approved')::int >= 1);
 end $$;
 select t.logout();
@@ -1030,18 +1045,18 @@ select t.fails('a crew report already in one engineer''s daily report cannot go 
 select t.logout();
 select t.login(t.id('mgr'));
 do $$ declare r jsonb; g jsonb; d date := (now() at time zone 'Asia/Dubai')::date; begin
-  r := public.send_rollup(t.id('wf'), jsonb_build_object('level', 'manager', 'report_date', d, 'signature', t.sig(), 'report_ids', jsonb_build_array(t.id('own1'))));
+  r := public.send_rollup(t.id('wf'), jsonb_build_object('level', 'area', 'cover', true, 'report_date', d, 'signature', t.sig(), 'report_ids', jsonb_build_array(t.id('own1'))));
   insert into t.ids values ('mr_own', (r ->> 'id')::uuid);
-  perform t.ok('the manager sends his daily report with his own crew report in it', (select t.id('own1') = any (report_ids) from public.rollups where id = t.id('mr_own')));
+  perform t.ok('4.9: the manager sends his own crew report up with one signature, and it counts as approved', (select t.id('own1') = any (report_ids) and status = 'approved' and cover from public.rollups where id = t.id('mr_own'))
+    and exists (select 1 from public.rollup_events where rollup_id = t.id('mr_own') and action = 'approve' and signature is not null));
   g := public.get_rollup(t.id('mr_own'));
-  perform t.ok('its figures include the own report''s workers', (g -> 'figures' -> 'kpi' ->> 'workers')::int >= 6 or (g -> 'figures') ? 'by_author');
-  perform t.ok('the choices now show where the report went', exists (select 1 from jsonb_array_elements(public.rollup_candidates(t.id('wf'), 'manager', d) -> 'own') x
-    where (x ->> 'id')::uuid = t.id('own1') and x -> 'used_in' is not null and x -> 'used_in' <> 'null'::jsonb));
+  perform t.ok('its figures include the own report''s workers', (g -> 'figures' -> 'totals' ->> 'workers')::int >= 6);
+  perform t.ok('the choices now show where the report went', (select x -> 'used_in' <> 'null'::jsonb from jsonb_array_elements(public.rollup_candidates(t.id('wf'), 'cover', d) -> 'own') x where (x ->> 'id')::uuid = t.id('own1')));
 end $$;
-select t.fails('an own crew report goes up only once', $q$ select public.send_rollup(t.id('wf'), jsonb_build_object('level', 'manager',
+select t.fails('an own crew report goes up only once', $q$ select public.send_rollup(t.id('wf'), jsonb_build_object('level', 'area', 'cover', true,
   'report_date', (now() at time zone 'Asia/Dubai')::date, 'signature', t.sig(), 'report_ids', jsonb_build_array(t.id('own1')))) $q$, 'ALREADY_SENT');
-select t.fails('a manager''s daily report needs at least one report', $q$ select public.send_rollup(t.id('wf'), jsonb_build_object('level', 'manager',
-  'report_date', (now() at time zone 'Asia/Dubai')::date, 'signature', t.sig())) $q$, 'NOTHING_TO_SEND');
+select t.fails('4.9: a new manager''s report cannot be built', $q$ select public.send_rollup(t.id('wf'), jsonb_build_object('level', 'manager',
+  'report_date', (now() at time zone 'Asia/Dubai')::date, 'signature', t.sig())) $q$, 'MANAGER_REPORT_OFF');
 select t.logout();
 select t.login(t.id('f1'));
 do $$ declare r jsonb; begin
@@ -1552,11 +1567,11 @@ $$;
 grant execute on all functions in schema t to authenticated, anon;
 insert into t.ids values ('c_late', gen_random_uuid());
 select t.login(t.id('f1'));
-select t.fails('4.0: the evening hours of those who stayed must be booked too', $q$ select public.save_report(t.late(gen_random_uuid(),
-  jsonb_build_object('work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 40, 'workers', 10))))) $q$, 'UNBOOKED_HOURS');
-select t.fails('4.0: more stayed longer than were in the crew', $q$ select public.save_report(t.late(gen_random_uuid(), jsonb_build_object('late_workers', 11))) $q$, 'BAD_LATE');
-select t.fails('4.0: a line cannot pass the longest day (10 + 4 h)', $q$ select public.save_report(t.late(gen_random_uuid(),
-  jsonb_build_object('work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 40, 'workers', 4, 'hours', 15))))) $q$, 'WORK_HOURS');
+select t.gap('4.0: the evening hours of those who stayed must be booked too: sent, and listed for the engineer', $q$ select public.save_report(t.late(gen_random_uuid(),
+  jsonb_build_object('work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 40, 'workers', 10))))) $q$, 'hours_short');
+select t.gap('4.0: more stayed longer than were in the crew: sent, and listed for the engineer', $q$ select public.save_report(t.late(gen_random_uuid(), jsonb_build_object('late_workers', 11))) $q$, 'late');
+select t.gap('4.0: a line cannot pass the longest day (10 + 4 h): sent, and listed for the engineer', $q$ select public.save_report(t.late(gen_random_uuid(),
+  jsonb_build_object('work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 40, 'workers', 4, 'hours', 15))))) $q$, 'hours');
 do $$ declare v uuid; begin
   v := (public.save_report(t.late(t.id('c_late'))) ->> 'id')::uuid; insert into t.ids values ('r_late', v);
   perform t.ok('4.0: paid man-hours are 6 x 10 + 4 x 14 = 116, not 10 x 14', (select paid_mh from public.reports where id = v) = 116);
@@ -1604,7 +1619,7 @@ end $$;
 select t.logout();
 select t.login(t.id('mgr'));
 do $$ declare c jsonb; d date := (now() at time zone 'Asia/Dubai')::date; begin
-  c := public.rollup_candidates(t.id('wf'), 'manager', d);
+  c := public.rollup_candidates(t.id('wf'), 'cover', d);
   perform t.ok('4.6: a crew report no engineer has sent up is offered to the manager, filed under the engineer',
     exists (select 1 from jsonb_array_elements(c -> 'own') x where (x ->> 'id')::uuid = t.id('eown') and not (x ->> 'mine')::boolean and x ? 'engineer'));
 end $$;
@@ -1635,6 +1650,128 @@ select t.fails('4.7: with the screen off, nothing can be signed', $q$ select pub
 select t.logout();
 select t.ok('4.7: nothing was deleted', (select count(*) from public.qs_signoffs) = (select s + 1 from t.qs_before) and (select count(*) from public.activity_boq) = (select b from t.qs_before));
 
+-- ================================================================ build 4.9: approved engineers' reports go straight to the project manager
+-- a second construction manager with his own engineer and foreman, on the same towers
+select t.login(t.id('admin'));
+do $$ declare r jsonb; begin
+  r := public.admin_create_person(t.id('wf'), 'cm2', 'cm2pass12', 'Manager Two', 'manager', false, array[t.id('loc_ta'), t.id('loc_tb')]); insert into t.ids values ('mgr2', (r ->> 'id')::uuid);
+  r := public.admin_create_person(t.id('wf'), 'eng2', 'eng2pass1', 'Engineer Two', 'engineer', false, array[t.id('loc_ta')]); insert into t.ids values ('eng2', (r ->> 'id')::uuid);
+  r := public.admin_create_person(t.id('wf'), 'fm2', 'fm2pass12', 'Foreman Two', 'super_foreman', false, array[t.id('loc_ta')]); insert into t.ids values ('fm2', (r ->> 'id')::uuid);
+  perform public.team_update(t.id('wf'), t.id('fm2'), jsonb_build_object('reports_to', t.id('eng2')));
+  perform public.team_update(t.id('wf'), t.id('eng2'), jsonb_build_object('reports_to', t.id('mgr2')));
+  perform public.team_update(t.id('wf'), t.id('mgr2'), jsonb_build_object('reports_to', t.id('pm')));
+end $$;
+select t.logout();
+-- fixed people: everyone present, nobody's own ticks
+update public.site_members set away = false where site_id = t.id('wf');
+create or replace function t.crew49(p_key text, p_who text, p_floor text, p_day integer) returns void language plpgsql as $f$ declare r jsonb; begin
+  perform t.login(t.id(p_who));
+  r := public.save_report(t.report(gen_random_uuid(), t.id('loc_ta')) || jsonb_build_object('attachments', 1, 'floor', p_floor, 'report_date', (now() at time zone 'Asia/Dubai')::date - p_day));
+  insert into t.ids values (p_key, (r ->> 'id')::uuid); perform t.logout(); end $f$;
+create or replace function t.approve49(p_key text, p_who text) returns void language plpgsql as $f$ begin
+  perform t.login(t.id(p_who)); perform public.review_report(t.id(p_key), 'verify', '', ''); perform public.review_report(t.id(p_key), 'approve', t.sig(), ''); perform t.logout(); end $f$;
+create or replace function t.area49(p_key text, p_who text, p_crew text, p_day integer, p_cover boolean default false) returns void language plpgsql as $f$ declare r jsonb; begin
+  perform t.login(t.id(p_who));
+  r := public.send_rollup(t.id('wf'), jsonb_build_object('level', 'area', 'cover', p_cover, 'report_date', (now() at time zone 'Asia/Dubai')::date - p_day, 'signature', t.sig(), 'report_ids', jsonb_build_array(t.id(p_crew))));
+  insert into t.ids values (p_key, (r ->> 'id')::uuid); perform t.logout(); end $f$;
+select t.crew49('c49a', 'fm2', 'P49', 2); select t.approve49('c49a', 'eng2'); select t.area49('a49a', 'eng2', 'c49a', 2);
+select t.ok('4.9: an engineer''s report alerts only that engineer''s construction manager', (select array_agg(user_id) from public.notifications where rollup_id = t.id('a49a')) = array[t.id('mgr2')]);
+select t.login(t.id('mgr'));
+select t.ok('4.9: another construction manager does not have it waiting', not exists (select 1 from jsonb_array_elements(public.list_rollups(t.id('wf'), '{}')) x where (x ->> 'id')::uuid = t.id('a49a') and (x ->> 'waiting_on_me')::boolean));
+select t.fails('4.9: nor can he approve it', $q$ select public.review_rollup(t.id('a49a'), 'verify_approve', t.sig(), '') $q$, 'NOT_ALLOWED');
+select t.logout();
+select t.login(t.id('pm'));
+select t.fails('4.9: the project manager cannot approve while the construction manager is here', $q$ select public.review_rollup(t.id('a49a'), 'verify_approve', t.sig(), '') $q$, 'NOT_ALLOWED');
+select t.fails('4.9: nor send back a report not yet approved', $q$ select public.review_rollup(t.id('a49a'), 'send_back', '', 'x') $q$, 'NOT_ALLOWED');
+select t.logout();
+select t.login(t.id('mgr2'));
+select t.fails('4.9: approval still needs a signature', $q$ select public.review_rollup(t.id('a49a'), 'verify_approve', '', '') $q$, 'SIGNATURE_NEEDED');
+do $$ begin perform public.review_rollup(t.id('a49a'), 'verify_approve', t.sig(), ''); end $$;
+select t.logout();
+select t.ok('4.9: once approved, the project manager is alerted', exists (select 1 from public.notifications where rollup_id = t.id('a49a') and user_id = t.id('pm') and kind = 'rollup_ready'));
+select t.login(t.id('pm'));
+do $$ declare x jsonb; begin
+  select y into x from jsonb_array_elements(public.list_rollups(t.id('wf'), '{}')) y where (y ->> 'id')::uuid = t.id('a49a');
+  perform t.ok('4.9: the list says whose engineer it is and who approved it', x ->> 'manager' = 'Manager Two' and x ->> 'approved_by' = 'Manager Two' and not (x ->> 'waiting_on_me')::boolean);
+  perform t.ok('4.9: Home counts the reports approved today', (public.my_approvals(t.id('wf')) ->> 'ready')::int >= 1);
+  perform public.review_rollup(t.id('a49a'), 'send_back', '', 'Workers look low');
+end $$;
+select t.logout();
+select t.ok('4.9: a send-back goes to the engineer, and the construction manager is told', (select count(distinct user_id) from public.notifications where rollup_id = t.id('a49a') and kind = 'sent_back' and user_id in (t.id('eng2'), t.id('mgr2'))) = 2);
+select t.login(t.id('eng2'));
+do $$ begin
+  perform public.send_rollup(t.id('wf'), jsonb_build_object('id', t.id('a49a'), 'level', 'area', 'cover', true, 'report_date', (now() at time zone 'Asia/Dubai')::date - 2, 'signature', t.sig(), 'report_ids', jsonb_build_array(t.id('c49a'))));
+  perform t.ok('4.9: the corrected report goes through the construction manager again', (select status = 'sent' and not cover from public.rollups where id = t.id('a49a')));
+end $$;
+select t.fails('4.9: an engineer cannot send a report that approves itself', $q$ select public.send_rollup(t.id('wf'), jsonb_build_object('level', 'area', 'cover', true, 'report_date', (now() at time zone 'Asia/Dubai')::date - 2,
+  'signature', t.sig(), 'report_ids', jsonb_build_array(t.id('c49a')))) $q$, 'NOT_ALLOWED');
+select t.logout();
+-- the construction manager is away: the project manager stands in, the other construction manager does not
+update public.site_members set away = true where site_id = t.id('wf') and user_id = t.id('mgr2');
+select t.login(t.id('mgr'));
+select t.fails('4.9: another construction manager does not stand in', $q$ select public.review_rollup(t.id('a49a'), 'verify_approve', t.sig(), '') $q$, 'NOT_ALLOWED');
+select t.logout();
+select t.login(t.id('exe'));
+select t.fails('4.9: nor does an executive', $q$ select public.review_rollup(t.id('a49a'), 'verify_approve', t.sig(), '') $q$, 'NOT_ALLOWED');
+select t.logout();
+select t.login(t.id('pm'));
+do $$ begin
+  perform t.ok('4.9: while the construction manager is away it waits for the project manager', exists (select 1 from jsonb_array_elements(public.list_rollups(t.id('wf'), '{}')) x where (x ->> 'id')::uuid = t.id('a49a') and (x ->> 'waiting_on_me')::boolean));
+  perform public.review_rollup(t.id('a49a'), 'verify_approve', t.sig(), '');
+  perform t.ok('4.9: and the project manager approves it, signed', (select status from public.rollups where id = t.id('a49a')) = 'approved'
+    and (select x ->> 'manager' = 'Manager Two' and x ->> 'approved_by' = (select full_name from public.profiles where id = t.id('pm')) from jsonb_array_elements(public.list_rollups(t.id('wf'), '{}')) x where (x ->> 'id')::uuid = t.id('a49a')));
+end $$;
+select t.logout();
+select t.crew49('c49b', 'fm2', 'P49', 3); select t.approve49('c49b', 'eng2'); select t.area49('a49b', 'eng2', 'c49b', 3);
+select t.ok('4.9: a new report alerts the project manager while the construction manager is away', (select array_agg(user_id) from public.notifications where rollup_id = t.id('a49b') and kind = 'rollup_sent') = array[t.id('pm')]);
+update public.site_members set reports_to = null where site_id = t.id('wf') and user_id = t.id('mgr2');
+select t.ok('4.9: also when nobody is set above the construction manager who is away', private.reviews_rollup(t.id('a49b'), t.id('pm')) and not private.reviews_rollup(t.id('a49b'), t.id('mgr')) and not private.reviews_rollup(t.id('a49b'), t.id('exe')));
+update public.site_members set away = false, reports_to = t.id('pm') where site_id = t.id('wf') and user_id = t.id('mgr2');
+update public.site_members set reports_to = null where site_id = t.id('wf') and user_id = t.id('eng2');
+select t.ok('4.9: with no construction manager set for the engineer, any of them can approve', private.reviews_rollup(t.id('a49b'), t.id('mgr')) and private.reviews_rollup(t.id('a49b'), t.id('mgr2')) and not private.reviews_rollup(t.id('a49b'), t.id('eng')));
+update public.site_members set reports_to = t.id('pm') where site_id = t.id('wf') and user_id = t.id('eng2');
+select t.ok('4.9: an engineer who reports straight to the project manager is approved there', private.reviews_rollup(t.id('a49b'), t.id('pm')) and not private.reviews_rollup(t.id('a49b'), t.id('mgr')));
+update public.site_members set reports_to = t.id('mgr2') where site_id = t.id('wf') and user_id = t.id('eng2');
+-- the approve-by time
+update public.sites set manager_due_time = '09:00' where id = t.id('wf');
+update public.rollups set sent_at = (report_date + time '18:00') at time zone 'Asia/Dubai' where id = t.id('a49b');
+select t.login(t.id('mgr2'));
+do $$ begin perform public.review_rollup(t.id('a49b'), 'verify_approve', t.sig(), '');
+  perform t.ok('4.9: sent in time and approved after the approve-by time: approved late', (select approved_late from public.rollups where id = t.id('a49b'))); end $$;
+select t.logout();
+select t.crew49('c49c', 'fm2', 'P49', 4); select t.approve49('c49c', 'eng2'); select t.area49('a49c', 'eng2', 'c49c', 4);
+select t.login(t.id('mgr2'));
+do $$ begin perform public.review_rollup(t.id('a49c'), 'verify_approve', t.sig(), '');
+  perform t.ok('4.9: sent late by the engineer: the approval is not marked late', (select not approved_late from public.rollups where id = t.id('a49c'))); end $$;
+select t.logout();
+update public.sites set manager_due_time = null where id = t.id('wf');
+-- the engineer is away: the construction manager approves the crew report and sends it up
+select t.crew49('c49d', 'fm2', 'P49', 5);
+update public.site_members set away = true where site_id = t.id('wf') and user_id = t.id('eng2');
+select t.approve49('c49d', 'mgr2');
+select t.login(t.id('mgr2'));
+select t.ok('4.9: he is offered the crew report of his engineer who is away', exists (select 1 from jsonb_array_elements(public.rollup_candidates(t.id('wf'), 'cover', (now() at time zone 'Asia/Dubai')::date - 5) -> 'own') x where (x ->> 'id')::uuid = t.id('c49d') and not (x ->> 'engineer_here')::boolean));
+select t.logout();
+select t.login(t.id('mgr'));
+select t.ok('4.9: another construction manager is not', not exists (select 1 from jsonb_array_elements(public.rollup_candidates(t.id('wf'), 'cover', (now() at time zone 'Asia/Dubai')::date - 5) -> 'own') x where (x ->> 'id')::uuid = t.id('c49d')));
+select t.fails('4.9: and cannot send it', $q$ select public.send_rollup(t.id('wf'), jsonb_build_object('level', 'area', 'cover', true, 'report_date', (now() at time zone 'Asia/Dubai')::date - 5, 'signature', t.sig(), 'report_ids', jsonb_build_array(t.id('c49d')))) $q$, 'NOTHING_TO_SEND');
+select t.logout();
+select t.area49('a49d', 'mgr2', 'c49d', 5, true);
+select t.ok('4.9: sent for the engineer, it is approved and with the project manager', (select status = 'approved' and cover from public.rollups where id = t.id('a49d'))
+  and exists (select 1 from public.notifications where rollup_id = t.id('a49d') and user_id = t.id('pm') and kind = 'rollup_ready'));
+select t.login(t.id('pm'));
+do $$ begin
+  perform t.ok('4.9: it says whose place it was sent in', public.get_rollup(t.id('a49d')) ->> 'engineers' like '%Engineer Two%');
+  perform public.review_rollup(t.id('a49d'), 'send_back', '', 'Check the floor'); end $$;
+select t.logout();
+select t.login(t.id('mgr2'));
+do $$ begin
+  perform t.ok('4.9: sent back, it waits for the construction manager who sent it', exists (select 1 from jsonb_array_elements(public.list_rollups(t.id('wf'), '{}')) x where (x ->> 'id')::uuid = t.id('a49d') and (x ->> 'waiting_on_me')::boolean));
+  perform public.send_rollup(t.id('wf'), jsonb_build_object('id', t.id('a49d'), 'level', 'area', 'report_date', (now() at time zone 'Asia/Dubai')::date - 5, 'signature', t.sig(), 'report_ids', jsonb_build_array(t.id('c49d'))));
+  perform t.ok('4.9: and is approved again when he sends it again', (select status = 'approved' and cover from public.rollups where id = t.id('a49d')));
+end $$;
+select t.logout();
+update public.site_members set away = false where site_id = t.id('wf');
 -- ================================================================ planned quantities by the project manager
 select t.logout();
 insert into auth.users (email) values ('pmplan@wf.local'), ('cmplan@wf.local');

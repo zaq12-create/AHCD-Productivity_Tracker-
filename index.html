@@ -79,6 +79,9 @@ details.sg[open]>summary{margin-bottom:8px}
 .printhead .pt{font-size:18px;font-weight:700}
 .printhead .pd{font-size:12px;color:#444}
 .printhead .pl{font-size:12px;color:#444}.printhead .pl b{display:inline-block;min-width:118px;color:#777;font-weight:600}
+ul.gaps,ul.follow{margin:6px 0 0;padding-inline-start:20px}ul.gaps li{margin:2px 0}ul.follow li{margin:6px 0;line-height:1.45}ul.follow li.tap b{text-decoration:underline}
+#eGapBox{margin-top:12px}
+#lrBody .sumtbl .mute,#lrBody .follow .mute,.sumtbl small.mute{font-size:11.5px;font-weight:400}#lrBody .bar span{font-size:13.5px}
 .sumtbl{width:100%;border-collapse:collapse;font-size:13px}
 .sumtbl th,.sumtbl td{border:1px solid #ccc;padding:5px 6px;text-align:start}
 .sumtbl th{background:#f3eeea}
@@ -296,6 +299,8 @@ details.more>summary{cursor:pointer;font-weight:600;color:var(--red);min-height:
   .onepage .kpis{display:grid!important;grid-template-columns:repeat(5,1fr)!important;gap:6px!important;margin:10px 0 8px}
   .onepage .kpi{padding:6px 8px!important;min-height:0!important;border-radius:6px}
   .onepage .kpi span{font-size:10px}.onepage .kpi b{font-size:17px}.onepage .kpi small{font-size:9.5px}
+  .onepage .kpi.hero,.onepage .bar i,.onepage .bar .trk{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .onepage .kpis.lr{grid-template-columns:repeat(4,1fr)!important}.onepage ul.follow li{margin:1px 0;font-size:11.5px}
   .onepage .banner{padding:5px 9px;font-size:11.5px;margin:0 0 4px}
   .onepage h3{font-size:13px;margin:10px 0 4px!important}
   .onepage p{margin:0;font-size:11.5px}
@@ -564,7 +569,7 @@ label.row>input[type=checkbox]{flex:none;width:22px;height:22px;margin:0}
 .cmts{list-style:none;margin:0 0 10px;padding:0;display:grid;gap:8px}.cmts li{display:flex;gap:10px;border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:#fff}
 .cmts li p{margin:4px 0 0;white-space:pre-wrap}.cmts li.cm-flag{border-color:var(--rose)}.cmts li.cm-question{border-color:#c98a2e}.cmts li.done{opacity:.8}
 .ru-loc h3,.ru-sec h3{font-size:15px;margin:12px 0 6px}.ru-pick{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-height:44px;border-bottom:1px solid var(--line)}
-.ru-pick.off{opacity:.6}.ru-sec{border-top:1px solid var(--line);margin-top:10px}
+.ru-pick>span:not(.badge){flex:1 1 60%;min-width:0}.ru-pick.off{opacity:.6}.ru-sec{border-top:1px solid var(--line);margin-top:10px}
 .ru-h{font-size:15px;margin:14px 0 4px}
 /* build 3.9: contractor rows on the Labour rates screen */
 .nrev{border:1px solid var(--amber);border-radius:10px;padding:10px;background:#fff8ec;margin-top:6px}

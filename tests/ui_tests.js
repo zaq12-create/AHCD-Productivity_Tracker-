@@ -320,8 +320,7 @@ async function newPage(){
     await page.fill('.idle-line [data-k=hours]', '2');
     // 4.6: whose time was lost: the crew's trades are ticks; nothing is ticked while the crew has two trades
     ok('4.6: the idle line lists the crew\'s two trades as ticks', (await page.$$('.idle-line [data-itick]')).length === 2 && !(await page.$('.idle-line [data-itick]:checked')));
-    await sign(page, '#ePad'); await page.click('#eSubmit');
-    ok('4.3: an idle line with no trade is stopped', (await text(page, '#eErr')).includes('pick the trade'), await text(page, '#eErr'));
+    ok('4.8: an idle line with no trade is listed for the engineer, not stopped', /still send/.test(await text(page, '#eGaps')) && /Idle time: trade/.test(await text(page, '#eGaps')), await text(page, '#eGaps'));
     await page.check('.idle-line [data-itick="' + wt0 + '"]');
     ok('4.6: a ticked trade counts all its workers', await page.$eval('.idle-line [data-it="' + wt0 + '"]', (i) => i.value) === '20');
     await page.check('.idle-line [data-itick="' + wt3 + '"]');
@@ -330,9 +329,9 @@ async function newPage(){
     await page.fill('.idle-line [data-it="' + wt0 + '"]', '4');
     ok('the idle line shows the lost man-hours', (await text(page, '.idle-line')).includes('8'));
     ok('4.6: the work line\'s hours drop by the idle time at once (8 - 8/23 = 7.65)', await page.$eval('#eWork [data-k=hours]', (i) => i.value) === '7.65', await page.$eval('#eWork [data-k=hours]', (i) => i.value));
-    await sign(page, '#ePad'); await page.click('#eSubmit');
-    ok('Other with nothing typed is stopped', (await text(page, '#eErr')).includes('type the reason'), await text(page, '#eErr'));
+    ok('4.8: Other with nothing typed is listed too', /reason for the "Other"/.test(await text(page, '#eGaps')), await text(page, '#eGaps'));
     await page.fill('.idle-line [data-k=note]', 'Waiting for the hoist');
+    ok('4.8: the note goes away once everything is filled in', (await text(page, '#eGaps')) === '', await text(page, '#eGaps'));
     // a tower crane
     const crane = await id("select id from public.equipment_types where key = 'tower_crane'");
     await page.click('#eAddEquip'); await page.waitForSelector('.tile[data-id="' + crane + '"]'); await page.click('.tile[data-id="' + crane + '"]');
@@ -423,7 +422,7 @@ async function newPage(){
     await shot(page, '16-notifications'); await fits(page, 'notifications');
     await closeModal(page);
     ok('Home has no Dashboard, Daily summary or Register shortcut buttons', !(await page.$('#view .home [data-go=dash]')) && !(await page.$('#hDaily')));
-    await page.click('nav:visible [data-v=reg]'); await page.click('#rDaily');
+    await page.click('nav:visible [data-v=reg]'); await page.click('#rDaily'); await page.click('#sumTabs [data-st=full]');
     await page.waitForSelector('.sumtbl, #dsBody .err');
     ok('the daily summary opens', !(await page.$('#dsBody .err')), await text(page, '#dsBody'));
     ok('the daily summary lists the day\'s reports', (await text(page, '#dsBody')).includes('WF-TA-0001'));
@@ -532,23 +531,40 @@ async function newPage(){
     await submitEntry(page);
     await page.waitForTimeout(700);
     ok('the manager\'s own crew report is approved when sent', (await A("select count(*)::int n from public.reports r join public.profiles p on p.id = r.author_id where p.role = 'manager' and r.status = 'approved' and r.self_approved"))[0].n === 1);
-    await page.click('nav:visible [data-v=more]'); await page.click('[data-go=rollups]'); await page.waitForSelector('#ruNewM');
+    await page.click('nav:visible [data-v=more]'); await page.click('[data-go=rollups]'); await page.waitForSelector('#ruCover');
     ok('the menu says Daily reports up the line', (await text(page, '#view')).includes('Daily reports up the line'));
-    await page.click('#ruCatch'); await page.waitForSelector('#cuList table');
+    ok('4.9: a construction manager has no second report to build', !/New manager/.test(await text(page, '#view')) && !(await page.$('#ruNewM')));
+    await page.click('#ruCover'); await page.waitForSelector('#ruDays'); await page.click('#ruDays'); await page.waitForSelector('#cuList table');
     ok('4.6: catch up missed days lists the last 7 days, one daily report per day', (await page.$$('#cuList tbody tr')).length === 7 && (await page.$eval('#cuSend', (b) => b.disabled)));
     await shot(page, '37c-catch-up');
     await closeModal(page);
-    await page.click('#ruNewM'); await page.waitForSelector('#ruPick input[data-own]');
-    ok('4.6: his own crew report sits with reports no engineer sent up, filed under the engineer, ticked', (await page.$eval('#ruPick input[data-own]', (i) => i.checked)) && (await text(page, '#ruPick')).includes('no engineer has sent up') && (await text(page, '#ruPick')).includes('Filed under engineer'));
+    await page.click('#ruCover'); await page.waitForSelector('#ruPick input[data-own]');
+    ok('4.6: his own crew report sits with reports no engineer sent up, filed under the engineer, ticked', (await page.$eval('#ruPick input[data-own]', (i) => i.checked)) && (await text(page, '#ruPick')).includes('not sent up yet') && (await text(page, '#ruPick')).includes('Filed under engineer'));
     await shot(page, '37-manager-own-reports');
     await sign(page, '#ruPad'); await page.click('#ruSend'); await page.waitForSelector('.modal .signoffs');
     ok('4.5: the manager report shows activities with a Contractor column, and the contractor table', !!(await page.$('.modal .acttbl')) && (await page.$$eval('.modal .acttbl th', (a) => a.map((x) => x.textContent))).some((x) => x.startsWith('Contractor')) && (await text(page, '.modal')).includes('Contractors'));
+    await page.$eval('.modal .acttbl th .help', (b) => b.scrollIntoView({ block: 'center' })); await page.waitForTimeout(200);   // scrolling closes a tip, so scroll first
     await page.click('.modal .acttbl th .help'); await page.waitForSelector('.ftip');
     ok('4.5: tapping ? on a number column explains it', (await text(page, '.ftip')).length > 30, await text(page, '.ftip'));
     await shot(page, '37b-manager-report-tip');
     await page.click('.modal h2'); await page.waitForFunction(() => !document.querySelector('.ftip'));
-    ok('the manager sends it with his own report in it', (await A("select count(*)::int n from public.rollups where level = 'manager' and cardinality(report_ids) >= 1"))[0].n >= 1);
+    ok('the manager sends it with his own report in it', (await A("select count(*)::int n from public.rollups where level = 'area' and cover and status = 'approved' and cardinality(report_ids) >= 1"))[0].n === 1);
+    ok('4.9: the report says the construction manager sent it, and is approved', /Sent (in the place of|by the construction manager)/.test(await text(page, '.modal')) && (await text(page, '.modal')).includes('Approved'));
     await page.evaluate(() => document.querySelectorAll('#modals .modal').forEach((m) => m.remove()));
+    // build 4.9: two engineers' reports waiting, approved with one signature, then with the project manager
+    await A(`insert into public.rollups (site_id, level, report_date, title, report_ids, location_ids, author_id, author_name, author_role, code)
+      select r.site_id, 'area', r.report_date, 'Tower ' || n, array[r.id], array[r.location_id], p.id, p.full_name, 'engineer', 'WF-AR-90' || n
+      from public.reports r, generate_series(1, 2) n, public.profiles p where p.login_id = 'e200' and r.id = (select id from public.reports where status = 'approved' and not self_approved limit 1)`);
+    await A("insert into public.rollup_events (rollup_id, action, actor_id, actor_name, actor_role) select id, 'send', author_id, author_name, author_role from public.rollups where code like 'WF-AR-90%'");
+    await A("update public.site_members set reports_to = (select id from public.profiles where login_id = 'm300') where user_id = (select id from public.profiles where login_id = 'e200')");
+    await page.click('nav:visible [data-v=inbox]'); await page.waitForSelector('#ibMany:not([hidden])');
+    ok('4.9: Approve several says how many wait', (await text(page, '#ibMany')).includes('(2)'));
+    await shot(page, '49-cm-reports'); await fits(page, 'construction manager reports');
+    await page.click('#ibMany'); await page.waitForSelector('#amList input');
+    ok('4.9: nothing is approved without a signature', await page.$eval('#amOk', (b) => b.disabled));
+    await sign(page, '#amPad'); await shot(page, '49-approve-several'); await page.click('#amOk');
+    await page.waitForFunction(() => !document.querySelector('#amOk'));
+    ok('4.9: one signature approves both, each on its own', (await A("select count(*)::int n from public.rollups x join public.rollup_events e on e.rollup_id = x.id and e.action = 'verify_approve' and e.signature is not null where x.code like 'WF-AR-90%' and x.status = 'approved'"))[0].n === 2);
     // rates with a start date, on their own screen
     await page.click('nav:visible [data-v=more]'); await page.waitForSelector('#view [data-go]');
     ok('4.0: a construction manager does not set rates by default (the QS does)', !(await page.$('[data-go=rates]')));
@@ -638,6 +654,17 @@ async function newPage(){
     ok('4.7: the PM has no QS button or QS tile', !(await page.$('nav [data-v=qs]')) && !(await text(page, '#view')).includes('QS'));
     await page.click('nav:visible [data-v=inbox]'); await page.waitForSelector('#ibWho');
     ok('4.7: the PM\'s Reports tab has no QS statements', !(await text(page, '#view')).includes('QS'), await text(page, '#view')); await shot(page, '47-pm-reports');
+    await page.waitForSelector('#ibList table');
+    ok('4.9: the PM sees the approved engineers\' reports and whose engineer it is', (await text(page, '#ibList')).includes('WF-AR-901') && (await text(page, '#ibList')).includes('Mgr Sara') && !(await page.$('#ibWho option[value=manager]')), await text(page, '#ibList'));
+    await page.selectOption('#ibCm', 'Mgr Sara'); await page.waitForFunction(() => document.querySelectorAll('#ibCm option').length > 1 && document.querySelector('#ibList table'));
+    ok('4.9: the PM filters by construction manager', (await page.$eval('#ibCm', (x) => x.value)) === 'Mgr Sara' && (await text(page, '#ibList')).includes('WF-AR-902'));
+    await shot(page, '49-pm-reports'); await fits(page, 'PM reports');
+    await page.click('#ibList tr.tap:has-text("WF-AR-901")'); await page.waitForSelector('.modal [data-act=send_back]');
+    ok('4.9: the PM can send it back, with nothing to approve', !(await page.$('.modal [data-act=verify_approve]')) && !(await page.$('.modal [data-act=accept]')));
+    await shot(page, '49-pm-report'); await page.click('.modal [data-act=send_back]'); await page.fill('#rvCom', 'Please check the workers'); await page.click('#rvOk');
+    await page.waitForFunction(() => !document.querySelector('#rvOk') && document.querySelector('.modal') && document.querySelector('.modal').textContent.includes('Please check the workers'));
+    ok('4.9: sending back returns it to the engineer', (await A("select status from public.rollups where code = 'WF-AR-901'"))[0].status === 'returned');
+    await page.evaluate(() => document.querySelectorAll('#modals .modal').forEach((m) => m.remove()));
     await signOutUI(page);
     await signIn(page, 'abdul@example.com'); await page.waitForSelector('nav:visible [data-v=more]'); await page.click('nav:visible [data-v=more]'); await page.click('[data-go=admin]');
     await page.waitForSelector('#ssSave'); await page.evaluate(() => { document.querySelector('#ssQs').closest('details').open = true; });
@@ -921,6 +948,105 @@ async function newPage(){
     ok('4.3: one signature and one Send made one report per contractor, at the same place', (await A("select count(*)::int n from public.reports"))[0].n === g0 + 2 && g1[0].a === 2 && g1[0].l === 1, JSON.stringify(g1));
     ok('4.3: nothing is left in progress after sending', await page.evaluate(() => !draftList().length));
     await ctx.close();
+    // ------------------------------------------- build 4.8: sending with gaps, completing, the company report
+    await A("update public.sites set photos_required = true where code = 'WF'");
+    ({ page, ctx } = await newPage());
+    await page.setViewportSize({ width: 390, height: 844 });
+    await signIn(page, 'f100'); await page.waitForSelector('#hNew');
+    ok('4.8: a foreman has no company report button', !(await page.$('#hReport')));
+    await page.click('#hNew'); await page.waitForSelector('#eAg');
+    await page.selectOption('#eAg', { label: 'Direct labour' });
+    ok('4.8: nothing is listed on an empty form', (await text(page, '#eGaps')) === '');
+    await (await (await trade(page, 0)).$('input')).fill('6');
+    await page.click('#eAddWork'); await page.selectOption('#eWork select', gShut);
+    const gapsNow = await text(page, '#eGaps');
+    ok('4.8: the note says it can still be sent, and what the engineer will complete', /still send/.test(gapsNow) && /Quantity of/.test(gapsNow) && /photo of the work/.test(gapsNow), gapsNow);
+    ok('4.8: no misleading efficiency while the quantity is open', /once the report is complete/.test(await text(page, '#eSum')) || !/%/.test(await text(page, '#eSum')), await text(page, '#eSum'));
+    await shot(page, '60-form-with-gaps'); await fits(page, 'form with gaps');
+    await page.click('#eSubmit');
+    ok('4.8: it still has to be signed', /sign/i.test(await text(page, '#eErr')), await text(page, '#eErr'));
+    await submitEntry(page); await page.waitForSelector('#rBody tr[data-id]');
+    ok('4.8: the foreman is told the engineer completes the rest', /engineer will complete/.test(await text(page, '#toast')), await text(page, '#toast'));
+    const gr = (await A("select id, report_code, incomplete, gaps from public.reports order by created_at desc limit 1"))[0];
+    ok('4.8: sent with two gaps, the same two the form listed', gr.incomplete && gr.gaps.map((g) => g.code).sort().join() === 'photo,quantity', JSON.stringify(gr.gaps));
+    ok('4.8: the register marks it incomplete', !!(await page.$('#rBody tr[data-id="' + gr.id + '"] [data-gaps]')));
+    await page.click('#rBody tr[data-id="' + gr.id + '"]'); await page.waitForSelector('#dGaps');
+    ok('4.8: the foreman sees what is left, without a Complete button', /For the engineer/.test(await text(page, '#dGaps')) && !(await page.$('[data-act=complete]')));
+    await shot(page, '61-sent-with-gaps'); await fits(page, 'report with gaps'); await ctx.close();
+    // wrong in every way the form allows: still goes out, and matches the database's own list
+    ({ page, ctx } = await newPage()); await signIn(page, 'f100'); await page.click('#hNew'); await page.waitForSelector('#eAg');
+    await page.selectOption('#eAg', { label: 'Direct labour' });
+    await (await (await trade(page, 0)).$('input')).fill('3');
+    await page.click('#eAddWork'); await page.selectOption('#eWork select', gShut);
+    await page.fill('#eWork [data-k=quantity]', '12'); await page.fill('#eWork [data-k=hours]', '30');
+    await page.click('#eAddIdle'); await page.click('.tiles .tile'); await page.fill('.idle-line [data-k=hours]', '20');
+    await page.click('#eLateBox > summary'); await page.fill('#eLate [data-k=workers]', '50');
+    const formCodes = await page.evaluate(() => entryGaps(entry).map((g) => g.code).sort().join());
+    await submitEntry(page); await page.waitForSelector('#rBody tr[data-id]');
+    const gw = (await A("select id, gaps, author_id from public.reports order by created_at desc limit 1"))[0];
+    ok('4.8: a report wrong in many places still goes through; form and database list the same', gw.gaps.map((g) => g.code).sort().join() === formCodes && /late/.test(formCodes) && /idle/.test(formCodes), formCodes + ' / ' + JSON.stringify(gw.gaps));
+    // a line without an activity cannot be sent
+    await page.click('nav:visible [data-v=new]'); await page.waitForSelector('#eAg'); await (await (await trade(page, 0)).$('input')).fill('2'); await page.click('#eAddWork'); await sign(page, '#ePad'); await page.click('#eSubmit');
+    ok('4.8: a work line needs its activity', /Choose the activity/.test(await text(page, '#eErr')), await text(page, '#eErr'));
+    await ctx.close();
+
+    // the engineer completes the first one
+    ({ page, ctx } = await newPage()); await signIn(page, 'e200'); await page.waitForSelector('#hReport');
+    await page.click('nav:visible [data-v=reg]'); await page.waitForSelector('#rQuick'); await page.selectOption('#rQuick', 'gaps');
+    await page.waitForFunction(() => document.querySelectorAll('#rBody tr[data-id]').length === 2);
+    ok('4.8: the engineer can list the incomplete reports', true);
+    await page.click('#rBody tr[data-id="' + gw.id + '"]'); await page.waitForSelector('[data-act=complete]'); await page.click('[data-act=complete]'); await page.waitForSelector('#eComplete');
+    ok('4.8: the wrong lines come back as the foreman typed them', await page.$eval('#eWork [data-k=hours]', (i) => i.value) === '30' && await page.$eval('#eLate [data-k=workers]', (i) => i.value) === '50' && await page.$eval('.idle-line [data-k=hours]', (i) => i.value) === '20');
+    await page.click('#eCancel'); await page.waitForSelector('#rBody tr[data-id="' + gr.id + '"]');
+    await page.click('#rBody tr[data-id="' + gr.id + '"]'); await page.waitForSelector('[data-act=complete]');
+    ok('4.8: no approving until it is complete, but it can be returned', !(await page.$('[data-act=verify]')) && !(await page.$('[data-act=verify_approve]')) && !!(await page.$('[data-act=return]')));
+    await shot(page, '62-engineer-gaps'); await fits(page, 'engineer, report with gaps');
+    await page.click('[data-act=complete]'); await page.waitForSelector('#eComplete');
+    ok('4.8: completing opens the foreman\'s form under the foreman\'s name, with no signature box', /Foreman Anil/.test(await text(page, '#eComplete')) && !(await page.$('.c-sign')) && await page.$eval('#eWork [data-k=workers]', (i) => i.value) === '6');
+    await page.click('#eSubmit');
+    ok('4.8: the engineer has to fill in all of it', /quantity/i.test(await text(page, '#eErr')), await text(page, '#eErr'));
+    await page.fill('#eWork [data-k=quantity]', '48');
+    await page.setInputFiles('#ePhotoIn', { name: 'wall.png', mimeType: 'image/png', buffer: fs.readFileSync(path.join(ROOT, 'icon-192.png')) }); await page.waitForSelector('#ePhotos img');
+    await shot(page, '63-engineer-completes'); await fits(page, 'engineer completes');
+    await page.click('#eSubmit');
+    for(let i = 0; i < 2; i++){ const c = await page.waitForSelector('#cOk', { timeout: 2000 }).catch(() => null); if(!c) break; await page.click('#cOk'); await page.waitForTimeout(250); }
+    await page.waitForSelector('.modal [data-act=verify_approve]');
+    const gd = (await A('select r.gaps, r.incomplete, p.login_id, r.status, (select count(*)::int from public.report_photos ph where ph.report_id = r.id) ph from public.reports r join public.profiles p on p.id = r.author_id where r.id = $1', [gr.id]))[0];
+    ok('4.8: completed: back on the report, ready to approve, photo added, still the foreman\'s', !gd.gaps.length && !gd.incomplete && gd.login_id === 'f100' && gd.status === 'submitted' && gd.ph === 1 && /Completed/.test(await text(page, '.modal .signoffs')), JSON.stringify(gd));
+    await closeModal(page);
+    // the company report
+    await page.click('#hLogo'); await page.click('#hReport'); await page.waitForSelector('#lrBody .kpis');
+    const lr1 = await text(page, '#lrBody');
+    ok('4.8: Home opens the company report on direct labour', /Direct labour/.test(lr1) && /efficiency/i.test(lr1) && /Reports to follow up/.test(lr1) && /Incomplete:/.test(lr1), lr1.slice(0, 500));
+    ok('4.8: there is nothing to choose while subcontractors are off', !(await page.isVisible('#lrWho')));
+    await page.waitForTimeout(3500); await shot(page, '64-company-report-phone'); await fits(page, 'company report');
+    await page.click('#sumSeg [data-k=week]'); await page.waitForFunction(() => /Workers a day/.test(document.querySelector('#lrBody').textContent));
+    await page.click('#sumSeg [data-k=month]'); await page.waitForTimeout(500); ok('4.8: week and month work too', !(await page.$('#lrBody .err')));
+    await page.click('#sumTabs [data-st=full]'); await page.waitForSelector('#psBody .kpis'); ok('4.8: the full summary is one tap away, on the same period', await page.$eval('#sumSeg [data-k=month]', (b) => b.getAttribute('aria-pressed') === 'true'));
+    await ctx.close();
+    // subcontractors, once an admin switches them on
+    ({ page, ctx } = await newPage()); await page.setViewportSize({ width: 1280, height: 900 });
+    await signIn(page, 'abdul@example.com'); await page.evaluate(() => go('admin')); await page.waitForSelector('#ssAllLab', { state: 'attached' });
+    ok('4.8: subcontractors in the company report start off', !(await page.$eval('#ssAllLab', (c) => c.checked)));
+    await page.evaluate(() => { document.querySelector('#ssAllLab').checked = true; document.querySelector('#ssSave').click(); });
+    await page.waitForFunction(() => document.querySelector('#toast').textContent === 'Saved');
+    ok('4.8: an admin switches them on', (await A("select report_all_labour from public.sites where code = 'WF'"))[0].report_all_labour === true);
+    await page.click('#hLogo'); await page.click('#hReport'); await page.waitForSelector('#lrWho option', { state: 'attached' });
+    await page.selectOption('#lrWho', 'all'); await page.waitForSelector('#lrBody [data-who]');
+    ok('4.8: everyone: every company side by side', /Al Noor/.test(await text(page, '#lrBody')) && /Direct labour/.test(await text(page, '#lrBody')));
+    await shot(page, '65-company-report-all');
+    await page.click('#lrBody [data-who]:has-text("Al Noor")'); await page.waitForFunction(() => /^Al Noor Contracting/.test(document.querySelector('#lrBody h2').textContent));
+    ok('4.8: tapping a company shows it alone', !(await page.$('#lrBody [data-who]')) && await page.$eval('#lrWho', (x) => /Al Noor/.test(x.selectedOptions[0].text)));
+    await shot(page, '66-company-report-one');
+    await page.click('#lrDl'); const [lrX] = await Promise.all([page.waitForEvent('download', { timeout: 15000 }), page.click('.dl-list [data-k=pdf]')]);
+    ok('4.8: one company\'s report downloads under its own name', /Al Noor/.test(lrX.suggestedFilename()), lrX.suggestedFilename());
+    await page.selectOption('#lrWho', 'all'); await page.waitForSelector('#lrBody [data-who]');
+    await page.evaluate(() => document.body.classList.add('printing-modal')); await page.emulateMedia({ media: 'print' });
+    const lrPdf = await page.pdf({ format: 'A4', preferCSSPageSize: true }); fs.writeFileSync(path.join(shots || '/tmp', '67-company-report-print.pdf'), lrPdf);
+    ok('4.8: the company report prints on one A4 page', (lrPdf.toString('latin1').match(/\/Type\s*\/Page[^s]/g) || []).length === 1);
+    await page.emulateMedia({ media: 'screen' }); await ctx.close();
+    await A("update public.sites set photos_required = false where code = 'WF'");
+
     // ------------------------------------------- build 4.0: screen audit, the PM and executive at three widths
     for(const [w, h, tag] of [[1366, 860, 'desktop'], [820, 1100, 'tablet'], [390, 844, 'phone']]){
       ({ page, ctx } = await newPage());
@@ -936,6 +1062,55 @@ async function newPage(){
         if(tag === 'desktop') ok('4.0: the PM reads the QS screen without a sign button', !(await page.$('#qsSign')) && (await text(page, '#view')).includes('approve or return')); }
       await ctx.close();
     }
+    // ------------------------------------------- build 5.0: planned quantities
+    ({ page, ctx } = await newPage());
+    await signIn(page, 'p900'); await page.waitForSelector('nav:visible [data-v=more]'); await page.click('nav:visible [data-v=more]');
+    await page.click('#mPlan'); await page.waitForSelector('#planRows .plan-row');
+    await A('delete from public.activity_plans'); await page.evaluate(() => renderPlan()); await page.waitForSelector('#planRows .plan-row');
+    const nActs = await page.evaluate(() => state.data.activities.length);
+    ok('5.0: the PM sees every activity with a box, whole site first', (await page.$$('#planRows .plan-row')).length === nActs && (await text(page, '#planLocs [aria-pressed=true]')) === 'Whole site');
+    await fits(page, 'planned quantities');
+    await page.evaluate(() => { const d = new DataTransfer(); d.setData('text', '20,000\r\n1500\n900\n'); document.querySelector('#planRows [data-k=q]').dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); });
+    ok('5.0: a column from Excel fills the boxes downwards', (await page.$$eval('#planRows [data-k=q]', (x) => x.slice(0, 4).map((i) => i.value))).join('|') === '20,000|1500|900|');
+    await page.fill('#planRows .plan-row:nth-child(1) [data-k=f]', await page.evaluate(() => addDays(todayStr(), 60)));
+    await page.click('#planSave'); await page.waitForFunction(() => !Object.keys(planState.draft).length && planState.board.plans.length === 3);
+    ok('5.0: 20,000 is saved as twenty thousand', +(await A('select max(planned_qty) q from public.activity_plans'))[0].q === 20000);
+    const ta = await page.evaluate(() => state.data.locations.find((l) => l.code === 'TA').id);
+    await page.click('#planLocs [data-l="' + ta + '"]');
+    await page.fill('#planRows .plan-row:nth-child(1) [data-k=q]', '21000');
+    await page.click('#planLocs [data-l=""]'); await shot(page, '60-plan-over');
+    ok('5.0: towers over the site total are flagged, with a one-tap fix', (await text(page, '#planRows .plan-row:nth-child(1)')).includes('1,000 m² more than the site total'));
+    await page.click('#planRows [data-fix]');
+    ok('5.0: the fix raises the site total', (await page.inputValue('#planRows .plan-row:nth-child(1) [data-k=q]')) === '21000');
+    await page.fill('#planRows .plan-row:nth-child(1) [data-k=q]', '25000');
+    ok('5.0: what is not shared to towers yet is shown while typing', (await text(page, '#planRows .plan-row:nth-child(1) [data-note]')).includes('4,000 m² not shared'));
+    await page.fill('#planRows .plan-row:nth-child(4) [data-k=q]', 'abc'); await page.click('#planSave');
+    ok('5.0: a box that is not a number is refused, with its name', (await text(page, '#planErr')).includes('above zero')); await page.fill('#planRows .plan-row:nth-child(4) [data-k=q]', '');
+    await page.click('#planSave'); await page.waitForFunction(() => !Object.keys(planState.draft).length);
+    await page.click('#plNew'); await page.waitForSelector('#aaEn'); await page.fill('#aaEn', 'Curtain wall'); await page.selectOption('#aaUnit', 'm²');
+    ok('5.0: adding an activity here does not ask for a norm', !(await page.isVisible('#aaRate')));
+    await page.click('#aaSave'); await page.waitForFunction(() => (document.activeElement.getAttribute('aria-label') || '').startsWith('Curtain wall'));
+    ok('5.0: the new activity is in the list with its box ready', true);
+    await page.keyboard.type('800'); await page.click('#planSave'); await page.waitForFunction(() => !Object.keys(planState.draft).length); await page.waitForTimeout(200);
+    await page.evaluate(() => scrollTo(0, 0)); await page.waitForTimeout(3000); await shot(page, '61-plan-set-phone');
+    await page.click('#planTabs [data-t=see]'); await page.waitForSelector('[data-place=site] .plan');
+    ok('5.0: progress shows the site and the tower apart', (await page.$$('[data-place=site] .plan')).length === 4 && (await page.$$('[data-place="' + ta + '"] .plan')).length === 1);
+    await fits(page, 'plan progress'); await shot(page, '62-plan-progress-phone');
+    await page.setViewportSize({ width: 1366, height: 860 }); await shot(page, '63-plan-progress-desktop'); await page.click('#planTabs [data-t=set]'); await shot(page, '64-plan-set-desktop');
+    await page.evaluate(() => setLang('ur')); await page.waitForTimeout(500); await page.setViewportSize({ width: 390, height: 844 }); if(await page.$('#planRows')) await fits(page, 'planned quantities in Urdu'); await shot(page, '65-plan-urdu');
+    await page.evaluate(() => setLang('en')); await page.waitForTimeout(300);
+    await ctx.close();
+    ({ page, ctx } = await newPage());
+    await signIn(page, 'm300'); await page.click('nav:visible [data-v=more]'); await page.click('#mPlan'); await page.waitForSelector('[data-place]');
+    ok('5.0: the construction manager reads the plan and cannot type in it', !(await page.$('#planTabs')) && !(await page.$('#planSave')) && !(await page.$('#plNew')) && !!(await page.$('[data-place="' + ta + '"] .plan')) && !(await page.$('[data-place=site]')));
+    ok('5.0: he is told what is planned for the site only', (await text(page, '[data-place="' + ta + '"]')).includes('not yet shared to this place'));
+    await fits(page, 'the construction manager plan'); await shot(page, '66-plan-cm');
+    await ctx.close();
+    ({ page, ctx } = await newPage());
+    await signIn(page, 'e200'); await page.click('nav:visible [data-v=more]'); await page.waitForSelector('#mTargets');
+    ok('5.0: an engineer has targets but no plan button until switched on', !(await page.$('#mPlan')));
+    await page.click('#mTargets'); await page.waitForSelector('#tgAct'); ok('5.0: the targets screen still opens', !(await page.$('#ptTabs')));
+    await ctx.close();
   }catch(e){ fail++; console.log('FAIL the run stopped: ' + e.message.split('\n').slice(0, 3).join(' ')); try{ const ps = browser.contexts().flatMap((c) => c.pages()); if(ps.length && shots) await ps[ps.length - 1].screenshot({ path: path.join(shots, 'zz-failed.png'), fullPage: true }); }catch(x){} }
   ok('no script errors in the browser', errors.length === 0, errors.slice(0, 3).join(' | '));
   await browser.close(); await bridge.pool.end();
