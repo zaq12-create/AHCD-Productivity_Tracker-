@@ -710,7 +710,9 @@ insert into public.permission_keys (key, label, sort_order) values
   ('approve_norms',  'Approve productivity norms (one norm per activity for every site)', 27),
   ('qs_edit',        'QS: sign QS statements and edit BOQ codes', 28),
   ('qs_approve',     'Approve or return a signed QS statement (signed)', 29),
-  ('crew_reports',   'Open the Crew reports list (every foreman''s report), besides the reports that come up to them', 30)
+  ('crew_reports',   'Open the Crew reports list (every foreman''s report), besides the reports that come up to them', 30),
+  ('see_plans',      'See the planned quantities of their places', 31),
+  ('set_plans',      'Set planned quantities and add activities', 32)
 on conflict (key) do update set label = excluded.label, sort_order = excluded.sort_order;
 
 -- Starting ticks for a new site (Abdul's table, 14 Dec 2026).
@@ -747,6 +749,8 @@ returns boolean language sql immutable set search_path = '' as $$
     when 'approve_norms'  then p_role in ('project_manager','executive')
     when 'plant_view'     then p_role in ('plant_manager','plant_supervisor','manager','project_manager','executive','quantity_surveyor')
     when 'crew_reports'   then p_role in ('manager','project_manager','executive','quantity_surveyor')
+    when 'see_plans'      then p_role in ('manager','project_manager','executive')
+    when 'set_plans'      then p_role = 'project_manager'
     else false end
 $$;
 
@@ -797,6 +801,7 @@ $$;
 create or replace function private.can(p_site uuid, p_perm text)
 returns boolean language sql stable security definer set search_path = '' as $$
   select private.can_tick(p_site, p_perm) or (p_perm = 'see_costs' and private.can_tick(p_site, 'set_rates'))
+      or (p_perm = 'see_plans' and private.can_tick(p_site, 'set_plans'))
 $$;
 
 create or replace function private.can_see_location(p_loc uuid)
@@ -938,7 +943,9 @@ create policy sel on public.equipment_types for select to authenticated using (p
 drop policy if exists sel on public.location_floors;
 create policy sel on public.location_floors for select to authenticated using (private.can_see_location(location_id));
 drop policy if exists sel on public.activity_plans;
-create policy sel on public.activity_plans for select to authenticated using (private.is_member(site_id));
+-- only people who may see plans, and only for their own places (the whole-site figure: those who see every place)
+create policy sel on public.activity_plans for select to authenticated using (private.is_site_admin(site_id)
+  or (private.can(site_id, 'see_plans') and case when location_id is null then private.can(site_id, 'all_locations') else private.can_see_location(location_id) end));
 
 -- ======================================================= app functions
 -- Every function checks the signed-in person itself. They return JSON so a
@@ -1716,7 +1723,7 @@ begin
         from (select e.equipment_id, sum(e.units * e.hours_used) u, sum(e.units * e.hours_idle) i, count(distinct e.report_id) n
               from public.report_equipment e where e.report_id = any (v_reports) group by 1) z
         join public.equipment_types et on et.id = z.equipment_id),
-    'plans', private.plan_progress(p_site, v_locs, v_lang),
+    'plans', case when private.can(p_site, 'see_plans') or private.is_site_admin(p_site) then private.plan_progress(p_site, v_locs, v_lang) else '[]'::jsonb end,
     'by_agency', (select coalesce(jsonb_agg(jsonb_build_object('id', z.agency_id, 'name', coalesce(g.name, '—'), 'kind', g.kind, 'workers', z.workers, 'manhours', z.manhours, 'eff', y.eff) order by y.eff desc nulls last), '[]')
         from (select r.agency_id, sum(r.workers) workers, sum(r.paid_mh) manhours from public.reports r where r.id = any (v_reports) group by 1) z
         left join (select r.agency_id, case when sum(w.spent) > 0 then round(sum(w.earned) / sum(w.spent), 4) end eff
@@ -2629,56 +2636,136 @@ returns text language sql stable security definer set search_path = '' as $$
   from public.report_idle i left join public.idle_reasons ir on ir.id = i.reason_id where i.report_id = p_report
 $$;
 
--- Planned quantities against what was done (reports not returned), with the pace of the last 14 days
--- and the finish date that pace gives. p_locs limits it to the locations the person may see.
+-- The part of a work line that counts as progress against the plan. Everything asks here, so work that is done but
+-- is not progress (rework, later) can be left out in this one place.
+create or replace function private.plan_quantity(w public.report_work)
+returns numeric language sql immutable set search_path = '' as $$ select w.quantity $$;
+-- Planned quantities against what was done, and whether each one is on track. p_locs: the places the person sees.
+-- One plan per activity: a site total, tower shares of that total, or both. Shares are never added on top of the total.
+--   * done = approved quantities; quantities still waiting for approval are shown apart.
+--   * the whole-site row is shown only when p_locs covers every active place, and counts the whole site's work.
+--   * pace = approved quantity of the last 14 days over its working days (days off and stopped days left out),
+--     counted from the first approved day, so work that has just started is not made to look slow. Today counts once
+--     something of today is approved.
+--   * status compares the finish date at that pace with the planned finish (a tower without its own uses the site's).
 create or replace function private.plan_progress(p_site uuid, p_locs uuid[], p_lang text)
 returns jsonb language sql stable security definer set search_path = '' as $$
-  select coalesce(jsonb_agg(jsonb_build_object('id', pl.id, 'activity_id', a.id, 'activity', private.label(a.labels, a.key, p_lang), 'unit', a.unit,
-      'location_id', pl.location_id, 'location', l.name, 'planned', pl.planned_qty, 'done', d.done, 'pending', d.pending, 'pct', round(least(d.done / pl.planned_qty, 9.99), 4),
-      -- build 3.5: the pace is per working day (days off and stopped days left out), and the finish date skips them too
-      'per_day', round(d.last14 / greatest(wd.n, 1), 2), 'start_date', pl.start_date, 'finish_date', pl.finish_date, 'note', pl.note,
-      'forecast', case when d.done >= pl.planned_qty then null when d.last14 > 0
-                       then private.work_day_after(p_site, pl.location_id, (now() at time zone 'Asia/Dubai')::date,
-                              ceil((pl.planned_qty - d.done) / (d.last14 / greatest(wd.n, 1)))::integer) end,
-      'complete', d.done >= pl.planned_qty)
-      order by l.sort_order nulls first, a.sort_order), '[]')
-  from public.activity_plans pl join public.activities a on a.id = pl.activity_id
-  left join public.locations l on l.id = pl.location_id
-  cross join lateral (
-    -- build 4.0: progress and the forecast use checked (approved) quantities; quantities still waiting are shown apart
-    select coalesce(sum(w.quantity) filter (where r.status = 'approved'), 0) done,
-           coalesce(sum(w.quantity) filter (where r.status <> 'approved'), 0) pending,
-           coalesce(sum(w.quantity) filter (where r.status = 'approved' and r.report_date > (now() at time zone 'Asia/Dubai')::date - 14), 0) last14
-    from public.report_work w join public.reports r on r.id = w.report_id
-    where r.site_id = p_site and w.activity_id = pl.activity_id and r.status <> 'returned'
-      and (pl.start_date is null or r.report_date >= pl.start_date)
-      and (case when pl.location_id is null then r.location_id = any (p_locs) else r.location_id = pl.location_id end)) d
-  cross join lateral (select count(*) n from generate_series((now() at time zone 'Asia/Dubai')::date - 13, (now() at time zone 'Asia/Dubai')::date, interval '1 day') g
-                      where private.work_day(p_site, pl.location_id, g::date)) wd
-  where pl.site_id = p_site and (pl.location_id is null or pl.location_id = any (p_locs))
+  with td as (select (now() at time zone 'Asia/Dubai')::date d),
+  pl as (
+    select x.*, coalesce(x.finish_date, st.finish_date) fin
+    from public.activity_plans x
+    left join public.activity_plans st on x.location_id is not null and st.site_id = x.site_id and st.activity_id = x.activity_id and st.location_id is null
+    where x.site_id = p_site and case when x.location_id is not null then x.location_id = any (p_locs)
+      else not exists (select 1 from public.locations l where l.site_id = p_site and l.active and l.id <> all (p_locs)) end),
+  q as (
+    select pl.*, d.done, d.pending, d.last14, d.today,
+      case when d.last14 > 0 then d.last14 / greatest((select count(*) from generate_series(greatest(d.first_day, td.d - 13), case when d.today > 0 then td.d else td.d - 1 end, interval '1 day') g
+                                                        where private.work_day(p_site, pl.location_id, g::date)), 1) end pace,
+      case when pl.fin >= td.d and d.done < pl.planned_qty then (select count(*) from generate_series(case when d.today > 0 then td.d + 1 else td.d end, pl.fin, interval '1 day') g
+                                                        where private.work_day(p_site, pl.location_id, g::date)) end days_left
+    from pl cross join td cross join lateral (
+      select coalesce(sum(private.plan_quantity(w)) filter (where r.status = 'approved'), 0) done,
+             coalesce(sum(private.plan_quantity(w)) filter (where r.status <> 'approved'), 0) pending,
+             coalesce(sum(private.plan_quantity(w)) filter (where r.status = 'approved' and r.report_date between td.d - 13 and td.d), 0) last14,
+             coalesce(sum(private.plan_quantity(w)) filter (where r.status = 'approved' and r.report_date = td.d), 0) today,
+             min(r.report_date) filter (where r.status = 'approved' and w.quantity > 0) first_day
+      from public.report_work w join public.reports r on r.id = w.report_id
+      where r.site_id = p_site and w.activity_id = pl.activity_id and r.status <> 'returned'
+        and (pl.start_date is null or r.report_date >= pl.start_date)
+        and (pl.location_id is null or r.location_id = pl.location_id)) d),
+  z as (select q.*, case when q.done < q.planned_qty and q.pace > 0
+                         then private.work_day_after(p_site, q.location_id, case when q.today > 0 then td.d else td.d - 1 end, least(ceil((q.planned_qty - q.done) / q.pace), 5000)::integer) end forecast
+        from q cross join td)
+  select coalesce(jsonb_agg(jsonb_build_object('id', z.id, 'activity_id', a.id, 'activity', private.label(a.labels, a.key, p_lang), 'unit', a.unit,
+      'location_id', z.location_id, 'location', l.name, 'planned', z.planned_qty, 'done', z.done, 'pending', z.pending, 'pct', round(least(z.done / z.planned_qty, 9.99), 4),
+      'per_day', round(coalesce(z.pace, 0), 2), 'start_date', z.start_date, 'finish_date', z.fin, 'own_finish', z.finish_date, 'note', z.note,
+      'need_per_day', case when z.days_left > 0 then round((z.planned_qty - z.done) / z.days_left, 2) end,
+      'forecast', z.forecast, 'complete', z.done >= z.planned_qty,
+      'status', case when z.done >= z.planned_qty then 'done' when z.fin < td.d or z.days_left = 0 then 'late' when z.fin is null then 'no_date'
+                     when z.pace is null then case when z.done > 0 then 'stopped' else 'not_started' end
+                     when z.forecast is null or z.forecast > z.fin then 'behind' else 'on_track' end,
+      'updated_by', z.updated_by_name, 'updated_at', z.updated_at)
+      order by l.sort_order nulls first, l.code, a.sort_order, a.key), '[]')
+  from z cross join td join public.activities a on a.id = z.activity_id left join public.locations l on l.id = z.location_id
 $$;
 revoke execute on function private.floor_list(uuid), private.idle_text(uuid, text), private.plan_progress(uuid, uuid[], text),
   private.clean_weather(jsonb) from public, anon, authenticated;
 
--- Plans the signed-in person may see (their locations, or all with the executive tick).
+-- The places whose plans the signed-in person sees; empty without the "see planned quantities" tick.
+create or replace function private.plan_locations(p_site uuid)
+returns uuid[] language sql stable security definer set search_path = '' as $$
+  select coalesce(array_agg(l.id), '{}') from public.locations l
+  where l.site_id = p_site and l.active and (private.can(p_site, 'see_plans') or private.is_site_admin(p_site)) and l.id in (select private.my_locations(p_site))
+$$;
+revoke execute on function private.plan_locations(uuid) from public, anon, authenticated;
+
 create or replace function public.plans(p_site uuid)
 returns jsonb language plpgsql stable security definer set search_path = '' as $$
-declare v_locs uuid[]; v_lang text;
+declare v_lang text; v_locs uuid[] := private.plan_locations(p_site);
 begin
   if not private.is_member(p_site) then raise exception 'NOT_ON_SITE'; end if;
   select language into v_lang from public.profiles where id = (select auth.uid());
-  select coalesce(array_agg(l.id), '{}') into v_locs from public.locations l
-  where l.site_id = p_site and l.active and (private.can(p_site, 'exec_dashboard') or private.is_site_admin(p_site) or l.id in (select private.my_locations(p_site)));
-  return private.plan_progress(p_site, v_locs, v_lang);
+  return case when cardinality(v_locs) = 0 then '[]'::jsonb else private.plan_progress(p_site, v_locs, v_lang) end;
 end $$;
 
--- Add or change a planned quantity (needs the norms tick, or site admin).
+-- The planning screen: the plans, what was approved per activity and place (also where nothing is planned yet), and
+-- the activities planned for the whole site but not shared to one of the person's places.
+create or replace function public.plan_board(p_site uuid)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare v_locs uuid[] := private.plan_locations(p_site);
+begin
+  if not private.is_member(p_site) then raise exception 'NOT_ON_SITE'; end if;
+  if not (private.can(p_site, 'see_plans') or private.is_site_admin(p_site)) then raise exception 'NOT_ALLOWED_PLANS'; end if;
+  return jsonb_build_object(
+    'can_set', private.can(p_site, 'set_plans') or private.is_site_admin(p_site),
+    'whole_site', private.can(p_site, 'all_locations') or private.is_site_admin(p_site),
+    'plans', public.plans(p_site),
+    'done', (select coalesce(jsonb_agg(jsonb_build_object('activity_id', x.activity_id, 'location_id', x.location_id, 'done', x.q)), '[]')
+             from (select w.activity_id, r.location_id, sum(private.plan_quantity(w)) q from public.report_work w join public.reports r on r.id = w.report_id
+                   where r.site_id = p_site and r.status = 'approved' and r.location_id = any (v_locs) group by 1, 2) x),
+    'unshared', (select coalesce(jsonb_agg(jsonb_build_object('activity_id', s.activity_id, 'location_id', l.id)), '[]')
+             from public.activity_plans s cross join unnest(v_locs) l(id)
+             where s.site_id = p_site and s.location_id is null
+               and not exists (select 1 from public.activity_plans x where x.site_id = p_site and x.activity_id = s.activity_id and x.location_id = l.id)
+               and s.planned_qty > (select coalesce(sum(x.planned_qty), 0) from public.activity_plans x where x.site_id = p_site and x.activity_id = s.activity_id and x.location_id is not null)));
+end $$;
+
+create or replace function private.need_set_plans(p_site uuid)
+returns void language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not (private.can(p_site, 'set_plans') or private.is_site_admin(p_site)) then raise exception 'NOT_ALLOWED_PLANS'; end if;
+end $$;
+revoke execute on function private.need_set_plans(uuid) from public, anon, authenticated;
+
+-- Save the changed boxes of the planning screen in one go: all of them, or none.
+-- p: {rows: [{activity_id, location_id (empty = whole site), planned_qty (empty = no plan), start_date, finish_date}]}
+create or replace function public.save_plans(p_site uuid, p jsonb)
+returns integer language plpgsql security definer set search_path = '' as $$
+declare x jsonb; n integer := 0; v_loc uuid; v_act uuid;
+begin
+  perform private.need_set_plans(p_site);
+  if jsonb_typeof(p -> 'rows') is distinct from 'array' or jsonb_array_length(p -> 'rows') > 2000 then raise exception 'BAD_QTY'; end if;
+  for x in select * from jsonb_array_elements(p -> 'rows') loop
+    v_loc := nullif(x ->> 'location_id', '')::uuid; v_act := (x ->> 'activity_id')::uuid;
+    if coalesce(nullif(x ->> 'planned_qty', '')::numeric, 0) = 0 then
+      perform private.check_my_location(p_site, v_loc);
+      delete from public.activity_plans where site_id = p_site and activity_id = v_act and location_id is not distinct from v_loc;
+    else
+      perform public.admin_save_plan(p_site, jsonb_build_object('activity_id', v_act, 'location_id', v_loc, 'planned_qty', x -> 'planned_qty',
+        'start_date', x -> 'start_date', 'finish_date', x -> 'finish_date'));
+    end if;
+    n := n + 1;
+  end loop;
+  return n;
+end $$;
+
+-- Add or change a planned quantity (needs the "set planned quantities" tick, or site admin).
 -- p: {id, activity_id, location_id (empty = whole site), planned_qty, start_date, finish_date, note}
 create or replace function public.admin_save_plan(p_site uuid, p jsonb)
 returns uuid language plpgsql security definer set search_path = '' as $$
 declare v_id uuid := nullif(p ->> 'id', '')::uuid; v_loc uuid := nullif(p ->> 'location_id', '')::uuid; v_name text;
 begin
-  if not (private.can(p_site, 'set_norms') or private.is_site_admin(p_site)) then raise exception 'NOT_ALLOWED_NORMS'; end if;
+  perform private.need_set_plans(p_site);
   if coalesce(nullif(p ->> 'planned_qty', '')::numeric, 0) <= 0 then raise exception 'BAD_QTY'; end if;
   if not exists (select 1 from public.activities where id = (p ->> 'activity_id')::uuid and (site_id is null or site_id = p_site)) then raise exception 'NOT_FOUND'; end if;
   if v_loc is not null and not exists (select 1 from public.locations where id = v_loc and site_id = p_site) then raise exception 'NOT_FOUND'; end if;
@@ -2708,7 +2795,7 @@ end $$;
 create or replace function public.admin_delete_plan(p_site uuid, p_id uuid)
 returns void language plpgsql security definer set search_path = '' as $$
 begin
-  if not (private.can(p_site, 'set_norms') or private.is_site_admin(p_site)) then raise exception 'NOT_ALLOWED_NORMS'; end if;
+  perform private.need_set_plans(p_site);
   if not exists (select 1 from public.activity_plans where id = p_id and site_id = p_site) then raise exception 'NOT_FOUND'; end if;
   perform private.check_my_location(p_site, (select location_id from public.activity_plans where id = p_id));
   delete from public.activity_plans where id = p_id and site_id = p_site;
@@ -2773,13 +2860,13 @@ begin
 end $$;
 
 -- ---------------------------------------------------- build 3: add an activity with its norm
--- For people with the norms tick (not only admins): a new activity for this site, and its first norm.
+-- For people with the norms or the planning tick (not only admins): a new activity for this site, and its first norm.
 -- p: {labels:{en,hi,ur,ar}, unit, main_trade_key, rate, from, note}
 create or replace function public.add_activity(p_site uuid, p jsonb)
 returns uuid language plpgsql security definer set search_path = '' as $$
 declare v_id uuid; v_key text := regexp_replace(lower(trim(coalesce(p -> 'labels' ->> 'en', ''))), '[^a-z0-9]+', '_', 'g');
 begin
-  if not (private.can(p_site, 'set_norms') or private.is_site_admin(p_site)) then raise exception 'NOT_ALLOWED_NORMS'; end if;
+  if not (private.can(p_site, 'set_norms') or private.can(p_site, 'set_plans') or private.is_site_admin(p_site)) then raise exception 'NOT_ALLOWED_NORMS'; end if;
   v_key := trim(both '_' from v_key);
   if length(v_key) < 2 then raise exception 'NAME_NEEDED'; end if;
   if length(trim(coalesce(p ->> 'unit', ''))) < 1 then raise exception 'UNIT_NEEDED' using hint = 'Give the unit, for example m², m³, kg, m or no.'; end if;
@@ -5176,7 +5263,7 @@ do $$ declare f text; begin
     'admin_reset_password(uuid,text)','admin_set_active(uuid,boolean)','add_attachment(uuid,text,text,text,integer,text)',
     'admin_save_site_settings(uuid,jsonb)','admin_save_company(jsonb)','missing_reports(uuid,date)','daily_summary(uuid,date)',
     'my_notifications(integer)','read_notifications(uuid[])','admin_save_plan(uuid,jsonb)','admin_delete_plan(uuid,uuid)',
-    'plans(uuid)','admin_make_login_code(uuid,integer)','admin_cancel_login_codes(uuid)','admin_login_codes(uuid)',
+    'plans(uuid)','plan_board(uuid)','save_plans(uuid,jsonb)','admin_make_login_code(uuid,integer)','admin_cancel_login_codes(uuid)','admin_login_codes(uuid)',
     'add_activity(uuid,jsonb)','set_my_reminder(text,smallint[])','my_week(uuid)',
     'announcements(uuid)','announcement_photo(uuid)','admin_save_announcement(uuid,jsonb)','admin_delete_announcement(uuid)',
     'rollup_candidates(uuid,text,date)','send_rollup(uuid,jsonb)','list_rollups(uuid,jsonb)','get_rollup(uuid)',

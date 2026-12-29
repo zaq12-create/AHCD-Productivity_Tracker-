@@ -94,12 +94,6 @@ function confirmPassword(title, text, okLabel){
 // One Summary screen: Day / Week / Month.
 const summarySeg = (cur) => '<div style="flex:1 1 220px"><div class="seg" id="sumSeg" role="group" aria-label="' + esc(t('summary')) + '">' +
   [['day', t('daily')], ['week', t('weekly')], ['month', t('monthly')]].map(([k, n]) => '<button type="button" data-k="' + k + '" aria-pressed="' + (cur === k) + '">' + esc(n) + '</button>').join('') + '</div></div>';
-// Planned quantities and targets on one screen: two tabs.
-const planTabs = (cur, after) => { window.__planAfter = after; return (can('set_norms') || isAdmin()) && (can('set_targets') || isAdmin()) ? '<div class="tabs" id="ptTabs" style="margin-bottom:8px">' +
-  [['targets', '🎯 ' + t('targets')], ['plans', '📐 ' + t('planned_qty')]].map(([k, n]) => '<button class="chip" data-pt="' + k + '" aria-pressed="' + (cur === k) + '">' + esc(n) + '</button>').join('') + '</div>' : ''; };
-document.addEventListener('click', (e) => { const b = e.target.closest && e.target.closest('#ptTabs [data-pt]'); if(!b || b.getAttribute('aria-pressed') === 'true') return;
-  const m = b.closest('.modal'); if(m) m.remove(); const after = window.__planAfter; if(b.dataset.pt === 'plans') openPlans(after); else openTargets(after); });
-
 /* ------------------------------------------------- the sender's signature */
 // Box 7 of the report form: the sender signs before sending. The signature is kept with the draft
 // (and with a report waiting to send without signal), so it goes with the report.
@@ -458,7 +452,7 @@ async function openTargets(after){
       (x ? '<button class="btn d" id="tgDel" data-id="' + x.id + '">' + esc(t('remove')) + '</button>' : '') + '</div></div>'; };
   const body = () => '<div id="tgForm">' + form(null) + '</div>' + (list.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th>' + esc(t('location')) + '</th><th class="n">' + esc(t('target_qty')) + '</th><th>' + esc(t('target_period')) + '</th><th>' + esc(t('from')) + '</th><th></th></tr></thead><tbody>' +
     list.map((x) => '<tr><td>' + esc(x.activity) + '</td><td>' + esc(x.location || t('whole_site')) + '</td><td class="n num">' + num(x.quantity, 1) + ' ' + esc(x.unit) + '</td><td>' + esc(t(x.period === 'week' ? 'weekly' : 'daily')) + '</td><td class="num">' + esc(fmtDate(x.start_date)) + (x.end_date ? ' – ' + esc(fmtDate(x.end_date)) : '') + '</td><td><button class="btn s" data-edit="' + x.id + '">' + esc(t('edit')) + '</button></td></tr>').join('') + '</tbody></table></div>' : '');
-  openModal(modalHead('🎯 ' + esc(t('plan_targets'))) + planTabs('targets', after) + '<p class="hint">' + esc(t('h_targets')) + '</p><div id="tgBody">' + body() + '</div>', (box) => {
+  openModal(modalHead('🎯 ' + esc(t('plan_targets'))) + '<p class="hint">' + esc(t('h_targets')) + '</p><div id="tgBody">' + body() + '</div>', (box) => {
     const example = () => { const eg = $('#tgEg', box); if(!eg) return; const per = ($('#tgPer [aria-pressed=true]', box) || {}).dataset; const n = $$('#tgDays [aria-pressed=true]', box).length, q = evalSum($('#tgQty', box).value);
       eg.textContent = per && per.v === 'week' && n && q > 0 ? t('target_split_eg', { n: num(q / n, 1), d: n }) : ''; };
     box.addEventListener('input', example);
@@ -653,7 +647,7 @@ async function homeExtras(){
 
 /* ------------------------------------------------------------- help page */
 const HELP_ROLES = ['chargehand', 'super_foreman', 'engineer', 'manager', 'project_manager', 'executive', 'quantity_surveyor', 'plant_manager', 'plant_supervisor'];
-const HELP_STEPS = { chargehand: 5, super_foreman: 6, engineer: 6, manager: 6, project_manager: 5, executive: 5, quantity_surveyor: 5, plant_manager: 6, plant_supervisor: 5 };
+const HELP_STEPS = { chargehand: 5, super_foreman: 6, engineer: 6, manager: 6, project_manager: 6, executive: 5, quantity_surveyor: 5, plant_manager: 6, plant_supervisor: 5 };
 let helpRole = null;
 function renderHelp(){
   const r = helpRole || (HELP_ROLES.includes(state.me.role) ? state.me.role : 'super_foreman');

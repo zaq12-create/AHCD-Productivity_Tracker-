@@ -3,7 +3,7 @@
    Every read and write goes through a database function (see sql/001_setup.sql),
    so the rules live in one place and each screen needs one request. */
 'use strict';
-const APP_BUILD = '4.7';
+const APP_BUILD = '5.0';
 const CFG = window.WF_CONFIG || {};
 const sb = window.supabase.createClient(CFG.url, CFG.anonKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'wf-auth' }
@@ -541,7 +541,7 @@ function render(){
   if(!s || !state.data){ view.innerHTML = '<div class="card empty">' + esc(t('no_site_long')) + '</div>' + moreHtml(); bindMore(view); return; }
   if(state.view === 'dash' && !can('loc_dashboard') && can('exec_dashboard')) state.view = 'exec';
   ({ home: renderHome, dash: () => renderDashboard('loc'), exec: () => renderDashboard('exec'), new: () => renderEntry(), reg: renderRegister, inbox: renderInbox,
-     more: renderMore, norms: renderNorms, admin: renderAdmin, rollups: renderRollups, team: renderTeam, help: renderHelp, qs: renderQs, stops: renderStops, rates: renderRates, plant: renderPlant }[state.view] || renderHome)();
+     more: renderMore, norms: renderNorms, admin: renderAdmin, rollups: renderRollups, team: renderTeam, help: renderHelp, qs: renderQs, stops: renderStops, rates: renderRates, plant: renderPlant, plan: renderPlan }[state.view] || renderHome)();
 }
 
 // Excel library, loaded only when someone exports (keeps the first screen fast).
@@ -751,8 +751,8 @@ function dashboardHtml(r, filt, mode){
       ((a.contractors || []).length ? '<tr class="subrow"><td colspan="4">👷 ' + a.contractors.map((c) => '<b>' + esc(c.name) + '</b> <span class="num">' + num(c.quantity, 1) + '</span> ' + esc(a.unit) + (c.eff != null ? ' · ' + pct(c.eff) : '')).join(' · ') + '</td></tr>' : '')).join('') +
     '</tbody></table></div><p class="hint">' + esc(t('target_explain')) + '</p>' : '<p class="mute">' + esc(t('no_data')) + '</p>') + '</div>';
   h += '<div class="card" id="dTargets"></div><div class="card" id="dPlant" hidden></div><div class="card" id="dSplit"></div><div class="card" id="dCost" hidden></div>';   // build 4.0: full width, so a short card never sits beside a tall one
-  if((r.plans || []).length || can('set_norms') || isAdmin()) h += '<div class="card" id="dPlans"><h2>🎯 ' + esc(t('plan_progress')) + helpBtn('h_plans') + '</h2>' + plansHtml(r.plans || [], filt) +
-    (can('set_norms') || isAdmin() ? '<button class="btn s noprint" id="dPlanEdit" style="margin-top:8px">✎ ' + esc(t('plan_targets')) + '</button>' : '') + '</div>';
+  if(canSeePlans()) h += '<div class="card" id="dPlans"><h2>🎯 ' + esc(t('plan_progress')) + helpBtn('h_plans') + '</h2>' + plansHtml(r.plans || [], filt) +
+    '<button class="btn s noprint" id="dPlanEdit" style="margin-top:8px">📐 ' + esc(t('plan_open')) + '</button></div>';
   h += '<div class="grid2"><div class="card" id="dIdle"><h2>⏸️ ' + esc(t('lost_by_cause')) + helpBtn('h_lost') + '</h2>' +
       barsHtml((r.idle || []).map((x) => Object.assign({}, x, { label: pic('idle', x.key) + ' ' + x.label })), 'hours', 'label', true, (x) => num(x.hours, 1) + ' ' + t('h_short') + ' · ' + num(x.workers),
         (x) => reg({ extra: { idle: true, idle_reason_id: x.id || null }, extraLabel: x.label })) +
@@ -814,61 +814,11 @@ function bindDashActions(r, filt, mode){
   const on = (id, fn) => { const b = $('#' + id); if(b) b.addEventListener('click', fn); };
   on('dDl', (e) => downloadMenu(e.currentTarget, (k) => exportData(mode, filt, k), can('export') ? { whatsapp: () => copyText(whatsappText(r, filt)), print: () => window.print() } : { noFiles: true, print: () => window.print() }));
   on('dDaily', () => openDailySummary(filt.to === filt.from ? filt.from : addDays(todayStr(), -1)));
-  on('dPlanEdit', () => openPlans(() => renderDashboard(mode)));
+  on('dPlanEdit', () => { planState.tab = 'see'; go('plan'); });
   on('dAll', () => openPortfolio());
   showMissingBanner(r); loadDashExtras(r, filt, mode);
 }
 
-/* ------------------------------------------------- planned quantities (build 3) */
-function plansHtml(plans, filt){
-  if(!plans.length) return '<p class="mute">' + esc(t('no_plans')) + '</p>';
-  const today = todayStr();
-  return '<div class="plans">' + plans.map((p) => {
-    const late = p.finish_date && p.forecast && p.forecast > p.finish_date, done = p.complete;
-    const cls = done ? 'b-good' : late ? 'b-bad' : !p.forecast ? 'b-warn' : 'b-good';
-    const w = Math.min(100, 100 * (+p.pct || 0));
-    const act = (state.data.activities || []).find((a) => a.id === p.activity_id);
-    return '<div class="plan tap"' + tapAttr({ reg: { from: addDays(today, -60), to: today, location: p.location_id || '', extra: { activity_id: p.activity_id }, extraLabel: p.activity } }, p.activity) + '>' +
-      '<div class="plan-h">' + picSpan('activity', act && act.key) + '<b>' + esc(p.activity) + '</b><span class="mute">' + esc(p.location || t('whole_site')) + '</span><span class="badge ' + cls + '"><span class="num">' + pct(p.pct) + '</span></span></div>' +
-      '<div class="trk big"><i class="c-' + cls + '" style="width:' + w.toFixed(1) + '%"></i></div>' +
-      '<div class="plan-f mute"><span><b class="num">' + num(p.done, 1) + '</b> / <span class="num">' + num(p.planned, 1) + '</span> ' + esc(p.unit) + ' ' + esc(t('checked_word')) + (+p.pending ? ' · <span class="num">' + num(p.pending, 1) + '</span> ' + esc(t('pending_check')) : '') + '</span>' +
-        '<span>' + esc(t('per_day', { n: num(p.per_day, 1), u: p.unit })) + '</span>' +
-        '<span>' + (done ? '✓ ' + esc(t('plan_done')) : p.forecast ? esc(t('forecast')) + ' <b class="num">' + esc(fmtDate(p.forecast)) + '</b>' : esc(t('no_pace'))) +
-        (p.finish_date ? ' · ' + esc(t('planned_finish')) + ' <span class="num">' + esc(fmtDate(p.finish_date)) + '</span>' + (late ? ' <b class="err-t">' + esc(t('behind', { n: dayDiff(p.finish_date, p.forecast) })) + '</b>' : '') : '') + '</span></div></div>';
-  }).join('') + '</div>';
-}
-async function openPlans(after){
-  let list = [];
-  try{ list = await rpc('plans', { p_site: state.siteId }); }catch(e){ toast(errText(e)); return; }
-  const d = state.data;
-  const form = (p) => '<div class="card" style="margin:0 0 10px"><div class="row">' +
-      '<div style="flex:2 1 200px"><label class="f" for="pAct">' + esc(t('activity')) + '</label><select id="pAct">' + d.activities.map((a) => '<option value="' + a.id + '"' + (p && p.activity_id === a.id ? ' selected' : '') + '>' + pic('activity', a.key) + ' ' + esc(L(a.labels, a.key)) + ' (' + esc(a.unit) + ')</option>').join('') + '</select></div>' +
-      '<div style="flex:1 1 150px"><label class="f" for="pLoc">' + esc(t('location')) + '</label><select id="pLoc">' + (isAdmin() || can('all_locations') ? '<option value="">' + esc(t('whole_site')) + '</option>' : '') + d.locations.filter((l) => l.mine).map((l) => '<option value="' + l.id + '"' + (p && p.location_id === l.id ? ' selected' : '') + '>' + esc(l.name) + '</option>').join('') + '</select></div>' +
-      '<div style="flex:1 1 120px"><label class="f" for="pQty">' + esc(t('planned_qty')) + '</label><div class="qty"><input id="pQty" inputmode="decimal" value="' + esc(p ? p.planned : '') + '"><button type="button" class="btn s calc" id="pCalc" aria-label="' + esc(t('calculator')) + '">🧮</button></div></div>' +
-      '<div style="flex:1 1 140px"><label class="f" for="pStart">' + esc(t('count_from')) + '</label><input type="date" id="pStart" value="' + esc(p && p.start_date || '') + '"></div>' +
-      '<div style="flex:1 1 140px"><label class="f" for="pEnd">' + esc(t('planned_finish')) + '</label><input type="date" id="pEnd" value="' + esc(p && p.finish_date || '') + '"></div></div>' +
-      '<p class="err" id="pErr" role="alert"></p><div class="row"><button class="btn p grow" id="pSave" data-id="' + (p ? p.id : '') + '">' + esc(t('save')) + '</button>' +
-      (p ? '<button class="btn d" id="pDel" data-id="' + p.id + '">' + esc(t('remove')) + '</button>' : '') + '</div></div>';
-  const body = () => '<div id="pForm">' + form(null) + '</div>' + (list.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th>' + esc(t('location')) + '</th><th class="n">' + esc(t('planned_qty')) + '</th><th class="n">%</th><th></th></tr></thead><tbody>' +
-      list.map((p) => '<tr><td>' + esc(p.activity) + '</td><td>' + esc(p.location || t('whole_site')) + '</td><td class="n num">' + num(p.planned, 1) + ' ' + esc(p.unit) + '</td><td class="n num">' + pct(p.pct) + '</td><td><button class="btn s" data-edit="' + p.id + '">' + esc(t('edit')) + '</button></td></tr>').join('') +
-      '</tbody></table></div>' : '');
-  openModal('<div class="mhead"><h2>🎯 ' + esc(t('plan_targets')) + '</h2><button class="close" data-close aria-label="' + esc(t('close')) + '">×</button></div>' + planTabs('plans', after) + '<p class="hint">' + esc(t('h_plans')) + '</p><div id="pBody">' + body() + '</div>',
-    (box, close) => {
-      box.addEventListener('click', async (e) => {
-        if(e.target.closest('#pCalc')){ const a = d.activities.find((x) => x.id === $('#pAct', box).value); openCalc(a && a.unit, $('#pQty', box).value, (v) => { $('#pQty', box).value = v; }); return; }
-        const ed = e.target.closest('[data-edit]');
-        if(ed){ $('#pForm', box).innerHTML = form(list.find((p) => p.id === ed.dataset.edit)); $('#pForm', box).scrollIntoView({ block: 'start' }); return; }
-        const sv = e.target.closest('#pSave'), dl = e.target.closest('#pDel');
-        if(!sv && !dl) return;
-        try{
-          if(dl){ if(!await confirmBox(t('remove_plan_q'), t('remove'))) return; await rpc('admin_delete_plan', { p_site: state.siteId, p_id: dl.dataset.id }); }
-          else await rpc('admin_save_plan', { p_site: state.siteId, p: { id: sv.dataset.id || null, activity_id: $('#pAct', box).value, location_id: $('#pLoc', box).value || null,
-            planned_qty: evalSum($('#pQty', box).value), start_date: $('#pStart', box).value || null, finish_date: $('#pEnd', box).value || null } });
-          toast(t('saved')); list = await rpc('plans', { p_site: state.siteId }); $('#pBody', box).innerHTML = body(); if(after) after();
-        }catch(x){ const er = $('#pErr', box); if(er) er.textContent = errText(x); }
-      });
-    });
-}
 // Checkers see, each morning, which of their locations sent nothing yesterday.
 // build 3.5: only when the dashboard does not already list missing places, so there is one list on the screen.
 async function showMissingBanner(r){
@@ -2232,7 +2182,7 @@ async function renderNorms(){
     '<p class="mute" style="margin-top:0">' + esc(t('norms_help39')) + '</p>' +
     '<input type="search" id="nFind" placeholder="' + esc(t('find_activity')) + '" style="margin-bottom:10px"><div id="nBody"><p class="empty">' + esc(t('loading')) + '</p></div>';
   $('#nBack').addEventListener('click', () => go('more'));
-  $('#nAdd').addEventListener('click', addActivityForm);
+  $('#nAdd').addEventListener('click', () => addActivityForm());
   $('#nFind').addEventListener('input', (e) => { const q = e.target.value.trim().toLowerCase(); $$('#nBody [data-a]').forEach((c) => { c.hidden = q && !c.dataset.name.includes(q); }); });
   let sugg = [], np = { items: [], approver: false };
   try{ await loadSite(); [sugg, np] = await Promise.all([rpc('suggested_norms', { p_site: state.siteId, p_days: 28 }), rpc('norm_proposals', { p_site: state.siteId })]); }catch(e){ toast(errText(e)); }
@@ -2298,16 +2248,17 @@ function siteUnits(){ const u = siteSettings().units; return Array.isArray(u) &&
 function unitOptions(cur){ const list = siteUnits().slice(); if(cur && !list.includes(cur)) list.push(cur);
   return (cur ? '' : '<option value="">' + esc(t('choose')) + '</option>') + list.map((u) => '<option' + (u === cur ? ' selected' : '') + '>' + esc(u) + '</option>').join(''); }
 // A new activity for this site, with its first norm, in one step (engineers and managers, not only admins).
-function addActivityForm(){
-  openModal('<div class="mhead"><h2>+ ' + esc(t('add_activity_norm')) + '</h2><button class="close" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
+// build 5.0: from the planning screen (done = what to do with the new activity) the norm is left for later.
+function addActivityForm(done){
+  openModal('<div class="mhead"><h2>+ ' + esc(t(done ? 'plan_add_activity' : 'add_activity_norm')) + '</h2><button class="close" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
     '<label class="f" for="aaEn">' + esc(t('activity_name')) + ' (English) *</label><input id="aaEn" maxlength="60" placeholder="' + esc(t('activity_name_eg')) + '">' +
     '<p class="hint" style="margin:4px 0 0">' + esc(t('auto_translate_hint')) + '</p>' +
     LANGS.filter(([k]) => k !== 'en').map(([k, n]) => '<label class="f" for="aa_' + k + '" style="margin-top:6px">' + esc(n) + '</label><input id="aa_' + k + '" dir="' + (k === 'hi' ? 'ltr' : 'rtl') + '">').join('') +
     '<div class="row" style="margin-top:8px"><div class="grow"><label class="f" for="aaUnit">' + esc(t('unit')) + ' *' + helpBtn('h_units') + '</label><select id="aaUnit">' + unitOptions('') + '</select></div>' +
       '<div class="grow"><label class="f" for="aaTrade">' + esc(t('main_trade')) + '</label><select id="aaTrade"><option value="">–</option>' + state.data.trades.map((tr) => '<option value="' + esc(tr.key) + '">' + pic('trade', tr.key) + ' ' + esc(L(tr.labels, tr.key)) + '</option>').join('') + '</select></div></div>' +
-    '<div class="row" style="margin-top:8px"><div class="grow"><label class="f" for="aaRate">' + esc(t('norm_input', { u: t('unit').toLowerCase() })) + '</label><input id="aaRate" type="number" inputmode="decimal" min="0" step="any" placeholder="' + esc(t('can_add_later')) + '"><p class="hint" id="aaEx" style="margin:4px 0 0"></p></div>' +
+    '<div class="row" style="margin-top:8px"' + (done ? ' hidden' : '') + '><div class="grow"><label class="f" for="aaRate">' + esc(t('norm_input', { u: t('unit').toLowerCase() })) + '</label><input id="aaRate" type="number" inputmode="decimal" min="0" step="any" placeholder="' + esc(t('can_add_later')) + '"><p class="hint" id="aaEx" style="margin:4px 0 0"></p></div>' +
       '<div class="grow"><label class="f" for="aaFrom">' + esc(t('applies_from')) + '</label><input id="aaFrom" type="date" value="' + todayStr() + '"></div></div>' +
-    '<p class="hint">' + esc(t('add_activity_help')) + '</p><p class="err" id="aaErr" role="alert"></p><button class="btn p block" id="aaSave">' + esc(t('save')) + '</button>',
+    '<p class="hint">' + esc(t(done ? 'plan_add_help' : 'add_activity_help')) + '</p><p class="err" id="aaErr" role="alert"></p><button class="btn p block" id="aaSave">' + esc(t('save')) + '</button>',
     (box, close) => {
       glossBind($('#aaEn', box), { hi: $('#aa_hi', box), ur: $('#aa_ur', box), ar: $('#aa_ar', box) });
       const ex = () => { $('#aaEx', box).textContent = normExample(+$('#aaRate', box).value, $('#aaUnit', box).value || t('unit').toLowerCase()); };
@@ -2318,8 +2269,8 @@ function addActivityForm(){
         const labels = { en: $('#aaEn', box).value.trim() }; LANGS.forEach(([k]) => { const i = $('#aa_' + k, box); if(i && i.value.trim()) labels[k] = i.value.trim(); });
         try{
           if(labels.en.length < 2) throw new Error('NAME_NEEDED');
-          await rpc('add_activity', { p_site: state.siteId, p: { labels, unit, main_trade_key: $('#aaTrade', box).value, rate: $('#aaRate', box).value, from: $('#aaFrom', box).value } });
-          close(); toast(t('saved')); renderNorms();
+          const id = await rpc('add_activity', { p_site: state.siteId, p: { labels, unit, main_trade_key: $('#aaTrade', box).value, rate: $('#aaRate', box).value, from: $('#aaFrom', box).value } });
+          close(); toast(t('saved')); if(done) done(id); else renderNorms();
         }catch(x){ $('#aaErr', box).textContent = errText(x); }
       });
     });
@@ -2406,7 +2357,8 @@ function moreHtml(){
       (state.sites.length > 1 ? '<button class="btn grow" id="mSite">' + esc(t('choose_site')) + '</button>' : '') + '</div></div>' +
     '<div class="card"><div class="row">' + '<button class="btn grow" data-go="help">❔ ' + esc(t('help_page')) + '</button>' +
       (s && (can('manage_team') || isAdmin()) ? '<button class="btn grow" data-go="team">👥 ' + esc(t('my_people')) + '</button>' : '') +
-      (s && (can('set_targets') || can('set_norms') || isAdmin()) ? '<button class="btn grow" id="mTargets">🎯 ' + esc(t('plan_targets')) + '</button>' : '') +
+      (s && canSeePlans() ? '<button class="btn grow" id="mPlan">📐 ' + esc(t('planned_quantities')) + '</button>' : '') +
+      (s && (can('set_targets') || isAdmin()) ? '<button class="btn grow" id="mTargets">🎯 ' + esc(t('plan_targets')) + '</button>' : '') +
       (s && (can('loc_dashboard') || can('exec_dashboard')) ? '<button class="btn grow" id="mPeriod">📋 ' + esc(t('summary')) + '</button>' : '') +
       (s && canQs() ? '<button class="btn grow" data-go="qs">📐 ' + esc(t('qs_screen')) + '</button>' : '') +
       (s ? '<button class="btn grow" data-go="stops">⛔ ' + esc(t('stopped_days')) + '</button>' : '') +
@@ -2422,7 +2374,8 @@ function moreHtml(){
 }
 function bindMore(root){
   const ms = $('#mSite', root); if(ms) ms.addEventListener('click', () => $('#siteBtn').click());
-  const mt = $('#mTargets', root); if(mt) mt.addEventListener('click', () => (can('set_targets') || isAdmin()) ? openTargets() : openPlans());
+  const mt = $('#mTargets', root); if(mt) mt.addEventListener('click', () => openTargets());
+  const mq = $('#mPlan', root); if(mq) mq.addEventListener('click', () => { planState.tab = 'set'; go('plan'); });
   const mp = $('#mPeriod', root); if(mp) mp.addEventListener('click', () => openDailySummary(todayStr()));
   const ma = $('#mAll', root); if(ma) ma.addEventListener('click', () => openPortfolio());
   $('#mLang', root).addEventListener('change', (e) => setLang(e.target.value));
@@ -2913,7 +2866,7 @@ if('serviceWorker' in navigator && location.protocol === 'https:'){
   }).catch(() => {});
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if(!hadController || reloading) return;
-    const busy = state.view === 'new' || document.querySelector('#modals .modal');
+    const busy = state.view === 'new' || Object.keys(planState.draft).length || document.querySelector('#modals .modal');
     if(!busy){ reloading = true; location.reload(); return; }
     if($('#updBar')) return;
     const bar = document.createElement('div'); bar.id = 'updBar'; bar.className = 'updbar';

@@ -1,6 +1,6 @@
 # AHCD Productivity Tracker
 
-Build 4.7. A phone app for daily labour and productivity reports on construction sites. It runs on
+Build 5.0. A phone app for daily labour and productivity reports on construction sites. It runs on
 **Netlify** (the app) and **Supabase** (the database, sign-in and photos), the same way as the Site
 Observation Tracker, and installs on a phone from the browser. It has no build step and no other server.
 
@@ -80,6 +80,20 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
     and Consultant each on its own line. The daily summary prints on one A4 page.
   - Netlify's "Powered by Netlify" badge: turn it off under Project configuration › General › Powered by Netlify
     badge (if the plan allows); it is kept out of prints.
+- **Build 5.0 (planned quantities by the project manager):**
+  - **More › Planned quantities:** every activity with a box for its quantity and planned finish, for the whole site or
+    one tower at a time. Paste a column from Excel, search, or show only what is not planned yet. Work that is reported
+    but not planned is marked. **+ Add activity** puts a new activity on the list and in the report form at once.
+  - **No double counting:** tower quantities are shares of the site total; the screen shows what is not shared yet and
+    warns when the towers add up to more. With no site total typed, the planned towers are added up.
+  - **Two new ticks:** "See the planned quantities" (construction manager, project manager, executive to start with) and
+    "Set planned quantities and add activities" (project manager). Before, whoever could propose norms set the plan.
+    People see the plan of their own places only, also when reading the database directly.
+  - **On track or behind:** approved quantity / planned quantity is the %; waiting quantities are shown apart. The finish
+    date at the recent pace (approved work of the last 14 days per working day, from the day the work started) is
+    compared with the planned finish, beside the quantity needed per working day.
+  - Fixed: someone who sees only some towers got a whole-site % that was too low. The whole-site row now shows only to
+    people who see every place.
 - **Build 4.7 (the QS screen is hidden):**
   - The QS screen, its statements to approve, its entries in Reports and its three ticks are hidden for everyone. Nothing is deleted.
     A site admin brings it back with **Show the QS screen** (Settings, Report rules).
@@ -280,7 +294,7 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
     managers (ticks, deadlines, away), comments and questions on reports.
   - **Targets:** daily or weekly targets per activity and location, with carry-over; target against actual on
     Home, the report form, the dashboard and the summaries. Foremen see the target, not the norm.
-  - **Plan and targets** on one screen. People set them only for their own locations; the whole site is for admins
+  - **Plan and targets** on one screen (two screens since build 5.0). People set them only for their own locations; the whole site is for admins
     and people with the all-locations tick.
   - **Contractors** (was Agency), each Direct or Sub, with a split view; **labour rates** and labour cost per unit.
   - **Summary** with Day, Week and Month; one **Share** button (Excel, PDF, CSV, WhatsApp, print).
@@ -316,7 +330,7 @@ using the norm in force on the report date. It is never an average of percentage
 
 | Path | What it is |
 | --- | --- |
-| `index.html`, `app.js`, `tools.js`, `glossary.js`, `flow.js`, `lang.js`, `config.js`, `supabase.js`, `sw.js`, `manifest.json`, icons, `vendor/` | The app. Upload these to Netlify. |
+| `index.html`, `app.js`, `tools.js`, `glossary.js`, `flow.js`, `plan.js`, `lang.js`, `config.js`, `supabase.js`, `sw.js`, `manifest.json`, icons, `vendor/` | The app. Upload these to Netlify. |
 | `vendor/qrcode.js` | QR code maker (MIT licence, Kazuhiko Arase). |
 | `config.js` | Your Supabase project URL and publishable key. The only file you edit. |
 | `lang.js` | Screen words in four languages (Hindi, Urdu, Arabic machine-translated: please have them checked). |
@@ -380,7 +394,7 @@ an ID that was switched off is brought back.
 
 ## Status
 
-Build 4.7 is ready to field-test. Run `sql/001_setup.sql` again to upgrade an older database (it is safe to
+Build 5.0 is ready to field-test. Run `sql/001_setup.sql` again to upgrade an older database (it is safe to
 re-run). It has been checked on a local copy of the database and in phone-sized and computer-sized browsers,
 not yet on a live Supabase project or on real phones. The productivity norms start empty and are agreed per activity, and Hindi, Urdu and
 Arabic need checking by site staff.

@@ -381,8 +381,9 @@ do $$ begin
   perform public.add_attachment(t.id('r7'), t.id('wf') || '/' || t.id('r7') || '/' || gen_random_uuid() || '.jpg', 'x.jpg', 'image/jpeg', 1000, 'drop table');
   perform t.ok('a photo can belong to a work line, odd tags are dropped', (select array_agg(tag order by tag) from public.report_photos where report_id = t.id('r7')) = array['', 'w:' || t.id('act_shut')]);
 end $$;
-select t.fails('a foreman cannot set planned quantities', $q$ select public.admin_save_plan(t.id('wf'), jsonb_build_object('activity_id', t.id('act_shut'), 'planned_qty', 1000)) $q$, 'NOT_ALLOWED_NORMS');
+select t.fails('a foreman cannot set planned quantities', $q$ select public.admin_save_plan(t.id('wf'), jsonb_build_object('activity_id', t.id('act_shut'), 'planned_qty', 1000)) $q$, 'NOT_ALLOWED_PLANS');
 select t.logout();
+update public.role_permissions set allowed = true where site_id = t.id('wf') and role = 'engineer' and perm = 'set_plans';
 
 select t.login(t.id('eng'));
 do $$ declare p jsonb; begin
@@ -752,12 +753,12 @@ select t.fails('only admins set whole-site targets', $q$ select public.save_targ
 do $$ begin perform public.save_target(t.id('wf'), jsonb_build_object('activity_id', t.id('act_shut'), 'location_id', t.id('loc_ta'), 'quantity', 5));
   perform t.ok('an engineer sets a target for his own tower', true); end $$;
 select t.logout();
-update public.role_permissions set allowed = true where site_id = t.id('wf') and role = 'engineer' and perm = 'set_norms';
+update public.role_permissions set allowed = true where site_id = t.id('wf') and role = 'engineer' and perm = 'set_plans';
 select t.login(t.id('eng'));
 select t.fails('planned quantities only for one''s own towers', $q$ select public.admin_save_plan(t.id('wf'), jsonb_build_object('activity_id', t.id('act_shut'), 'location_id', t.id('loc_tc'), 'planned_qty', 50)) $q$, 'LOCATION_NOT_YOURS');
 select t.fails('whole-site planned quantities are for admins', $q$ select public.admin_save_plan(t.id('wf'), jsonb_build_object('activity_id', t.id('act_shut'), 'planned_qty', 50)) $q$, 'LOCATION_NEEDED');
 select t.logout();
-update public.role_permissions set allowed = false where site_id = t.id('wf') and role = 'engineer' and perm = 'set_norms';
+update public.role_permissions set allowed = false where site_id = t.id('wf') and role = 'engineer' and perm = 'set_plans';
 -- ---- the bell keeps only the newest 5
 do $$ begin insert into public.notifications (user_id, site_id, kind, report_code, location, actor_name)
   select t.id('f2'), t.id('wf'), 'returned', 'X' || g, 'Tower A', 'Test' from generate_series(1, 8) g; end $$;
@@ -1633,3 +1634,82 @@ select t.login(t.id('qs'));
 select t.fails('4.7: with the screen off, nothing can be signed', $q$ select public.qs_sign(t.id('wf'), jsonb_build_object('kind', 'delays', 'from', current_date - 3, 'to', current_date, 'signature', t.sig())) $q$, 'NOT_ALLOWED');
 select t.logout();
 select t.ok('4.7: nothing was deleted', (select count(*) from public.qs_signoffs) = (select s + 1 from t.qs_before) and (select count(*) from public.activity_boq) = (select b from t.qs_before));
+
+-- ================================================================ planned quantities by the project manager
+select t.logout();
+insert into auth.users (email) values ('pmplan@wf.local'), ('cmplan@wf.local');
+insert into t.ids select 'pmp', id from auth.users where email = 'pmplan@wf.local';
+insert into t.ids select 'cmp', id from auth.users where email = 'cmplan@wf.local';
+insert into public.profiles (id, full_name, login_id, role) values (t.id('pmp'), 'PM Plan', 'pmplan@wf.local', 'project_manager'), (t.id('cmp'), 'CM Plan', 'cmplan@wf.local', 'manager');
+insert into public.site_members (site_id, user_id) values (t.id('wf'), t.id('pmp')), (t.id('wf'), t.id('cmp'));
+insert into public.user_locations values (t.id('cmp'), t.id('loc_ta'));
+delete from public.activity_plans where site_id = t.id('wf');
+select t.ok('plans: starting ticks', (select array_agg(role || ':' || perm order by role, perm) from public.role_permissions where site_id = t.id('s2') and perm in ('see_plans', 'set_plans') and allowed)
+  = array['executive:see_plans', 'manager:see_plans', 'project_manager:see_plans', 'project_manager:set_plans']);
+select t.login(t.id('pmp'));
+do $$ declare v uuid; b jsonb; begin
+  v := public.add_activity(t.id('wf'), '{"labels":{"en":"Facade glazing"},"unit":"m²"}');
+  insert into t.ids values ('act_new', v);
+  perform t.ok('plans: the PM adds a new activity', v is not null);
+  perform t.ok('plans: several boxes saved in one go', public.save_plans(t.id('wf'), jsonb_build_object('rows', jsonb_build_array(
+    jsonb_build_object('activity_id', v, 'location_id', null, 'planned_qty', 1000, 'finish_date', (now() at time zone 'Asia/Dubai')::date + 40),
+    jsonb_build_object('activity_id', v, 'location_id', t.id('loc_ta'), 'planned_qty', 300),
+    jsonb_build_object('activity_id', t.id('act_shut'), 'location_id', null, 'planned_qty', 5000)))) = 3);
+  b := public.plan_board(t.id('wf'));
+  perform t.ok('plans: the PM sees the site total and the tower share', jsonb_array_length(b -> 'plans') = 3 and (b ->> 'can_set')::boolean and (b ->> 'whole_site')::boolean);
+  perform t.ok('plans: a tower with no finish date uses the site''s', (select (x ->> 'finish_date')::date from jsonb_array_elements(b -> 'plans') x where x ->> 'location_id' = t.id('loc_ta')::text) = (now() at time zone 'Asia/Dubai')::date + 40);
+end $$;
+select t.fails('plans: one bad row saves nothing', $q$ select public.save_plans(t.id('wf'), jsonb_build_object('rows', jsonb_build_array(
+    jsonb_build_object('activity_id', t.id('act_new'), 'location_id', t.id('loc_tb'), 'planned_qty', 50), jsonb_build_object('activity_id', t.id('act_new'), 'location_id', t.id('loc_tc'), 'planned_qty', -5)))) $q$, 'BAD_QTY');
+select t.ok('plans: nothing from the refused save is left', jsonb_array_length(public.plans(t.id('wf'))) = 3);
+select t.logout();
+-- work on the new activity: 20 a day approved in Tower A on the last 3 days, 100 approved in Tower B, 7 waiting
+do $$ declare v_day date := (now() at time zone 'Asia/Dubai')::date; r uuid; i integer; src public.reports; begin
+  update public.sites set days_off = '{}' where id = t.id('wf');
+  delete from public.site_stops where site_id = t.id('wf');
+  select * into src from public.reports where site_id = t.id('wf') limit 1;
+  for i in 1..5 loop
+    r := gen_random_uuid(); src.id := r; src.client_id := gen_random_uuid(); src.report_code := 'PLN-' || i; src.report_no := 9000 + i; src.status := case when i = 5 then 'submitted' else 'approved' end;
+    src.report_date := v_day - least(i, 3); src.location_id := case when i = 4 then t.id('loc_tb') else t.id('loc_ta') end; src.floor := 'PLN' || i;
+    insert into public.reports select src.*;
+    insert into public.report_work (report_id, activity_id, quantity, workers, line_no) values (r, t.id('act_new'), case i when 4 then 100 when 5 then 7 else 20 end, 2, 1);
+  end loop;
+end $$;
+select t.login(t.id('pmp'));
+do $$ declare p jsonb; begin
+  select x into p from jsonb_array_elements(public.plans(t.id('wf'))) x where x ->> 'activity_id' = t.id('act_new')::text and x ->> 'location_id' = t.id('loc_ta')::text;
+  perform t.ok('plans: approved work counts, waiting work is apart', (p ->> 'done')::numeric = 60 and (p ->> 'pending')::numeric = 7 and (p ->> 'pct')::numeric = 0.2);
+  perform t.ok('plans: pace is per working day since the work started (20 a day, not 60 over 13 days)', (p ->> 'per_day')::numeric = 20);
+  perform t.ok('plans: 240 left at 20 a day is 12 working days, so on track', (p ->> 'forecast')::date = (now() at time zone 'Asia/Dubai')::date + 11 and p ->> 'status' = 'on_track');
+  perform t.ok('plans: needed per working day (240 left over 41 days)', (p ->> 'need_per_day')::numeric = 5.85);
+  select x into p from jsonb_array_elements(public.plans(t.id('wf'))) x where x ->> 'activity_id' = t.id('act_new')::text and x ->> 'location_id' is null;
+  perform t.ok('plans: the site total counts every tower once', (p ->> 'done')::numeric = 160 and (p ->> 'planned')::numeric = 1000);
+  perform public.save_plans(t.id('wf'), jsonb_build_object('rows', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_new'), 'location_id', t.id('loc_ta'), 'planned_qty', 300, 'finish_date', (now() at time zone 'Asia/Dubai')::date + 5))));
+  select x into p from jsonb_array_elements(public.plans(t.id('wf'))) x where x ->> 'location_id' = t.id('loc_ta')::text;
+  perform t.ok('plans: a finish date the pace cannot reach shows as behind', p ->> 'status' = 'behind');
+end $$;
+select t.logout();
+select t.login(t.id('cmp'));
+do $$ declare b jsonb := public.plan_board(t.id('wf')); begin
+  perform t.ok('plans: a construction manager sees only his own tower, read-only', jsonb_array_length(b -> 'plans') = 1 and b -> 'plans' -> 0 ->> 'location_id' = t.id('loc_ta')::text and not (b ->> 'can_set')::boolean);
+  perform t.ok('plans: work of other towers stays hidden from him', not exists (select 1 from jsonb_array_elements(b -> 'done') x where x ->> 'location_id' <> t.id('loc_ta')::text));
+  perform t.ok('plans: he is told what is planned for the site but not shared to his tower', b -> 'unshared' @> jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'))));
+  perform t.ok('plans: his dashboard has no misleading whole-site row', not exists (select 1 from jsonb_array_elements(public.dashboard(t.id('wf'), 'loc', jsonb_build_object('from', current_date - 1, 'to', current_date)) -> 'plans') x where x ->> 'location_id' is null));
+  perform t.ok('plans: reading the table directly gives the same limit', (select count(*) from public.activity_plans) = 1);
+end $$;
+select t.fails('plans: a construction manager cannot change the plan', $q$ select public.save_plans(t.id('wf'), jsonb_build_object('rows', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_new'), 'location_id', t.id('loc_ta'), 'planned_qty', 1)))) $q$, 'NOT_ALLOWED_PLANS');
+select t.logout();
+select t.login(t.id('eng'));
+select t.fails('plans: an engineer cannot open the plan until switched on', $q$ select public.plan_board(t.id('wf')) $q$, 'NOT_ALLOWED_PLANS');
+select t.ok('plans: and gets nothing from the table or the dashboard', (select count(*) from public.activity_plans) = 0 and jsonb_array_length(public.dashboard(t.id('wf'), 'loc', jsonb_build_object('from', current_date - 1, 'to', current_date)) -> 'plans') = 0);
+select t.logout();
+insert into public.user_permissions (site_id, user_id, perm, allowed) values (t.id('wf'), t.id('eng'), 'see_plans', true);
+select t.login(t.id('eng'));
+select t.ok('plans: one person can be switched on', jsonb_array_length(public.plan_board(t.id('wf')) -> 'plans') = 1);
+select t.logout();
+select t.login(t.id('pmp'));
+do $$ begin
+  perform public.save_plans(t.id('wf'), jsonb_build_object('rows', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_new'), 'location_id', t.id('loc_ta'), 'planned_qty', null))));
+  perform t.ok('plans: an emptied box removes that plan', jsonb_array_length(public.plans(t.id('wf'))) = 2);
+end $$;
+select t.logout();

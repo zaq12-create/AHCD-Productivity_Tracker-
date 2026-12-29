@@ -365,6 +365,11 @@ a.ph{display:block;position:relative}
 .trk i.c-b-good{background:var(--green)} .trk i.c-b-warn{background:#c98a2e} .trk i.c-b-bad{background:var(--rose)}
 .plan-f{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:6px;font-size:13.5px}
 .err-t{color:var(--rose)}
+/* build 5.0: typing the plan */
+.plan-list{padding:0 14px}.plan-row{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:flex-end;padding:12px 0;border-bottom:1px solid var(--line)}.plan-row:last-child{border-bottom:0}
+.plan-n{flex:1 1 280px;align-self:center}.plan-n .mute{font-size:14px;margin-top:2px}.plan-n .badge{white-space:normal}.plan-q{flex:1 1 130px;max-width:200px}.plan-d{flex:1 1 140px;max-width:190px}.plan-q input{font-weight:600}
+.plan-row input:disabled{background:var(--soft);color:var(--muted)}.plan-more{min-width:44px;min-height:var(--tap)}.plan-over{margin-top:6px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.plan-save{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:10px}
 .alerts{display:grid;gap:8px;margin-bottom:12px}
 .alert-card{display:flex;align-items:center;gap:10px;text-align:start;border:0;border-radius:12px;padding:12px;font-weight:600;font-size:15px}
 .alert-card .pic{font-size:24px}
@@ -623,6 +628,7 @@ h3.rk{font-size:14px;margin:12px 0 4px;color:var(--muted)}
 <script src="tools.js"></script>
 <script src="glossary.js"></script>
 <script src="flow.js"></script>
+<script src="plan.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
