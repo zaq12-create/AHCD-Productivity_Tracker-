@@ -1,6 +1,6 @@
 # AHCD Productivity Tracker
 
-Build 5.1. A phone app for daily labour and productivity reports on construction sites. It runs on
+Build 5.3. A phone app for daily labour and productivity reports on construction sites. It runs on
 **Netlify** (the app) and **Supabase** (the database, sign-in and photos), the same way as the Site
 Observation Tracker, and installs on a phone from the browser. It has no build step and no other server.
 
@@ -80,6 +80,18 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
     and Consultant each on its own line. The daily summary prints on one A4 page.
   - Netlify's "Powered by Netlify" badge: turn it off under Project configuration › General › Powered by Netlify
     badge (if the plan allows); it is kept out of prints.
+- **Build 5.3 (figures that keep themselves up to date):**
+  - **Every worker accounted for** and every figure on the report form follow each change at once. Clearing a crew box to type
+    a new number no longer loses the idle ticks and numbers typed further down; people on no work line take the idle time
+    first (10 in the crew, 8 working, 2 idle all day = nobody missing); a line that has the whole crew keeps following it,
+    also when a sent report is corrected; a number above the crew is corrected when the box is left; removing a trade
+    removes its idle and extra time.
+  - Today's targets on the form follow the place and the date. The plant crew's hours follow the machine's until typed.
+  - **Open screens refresh themselves** (`live.js`): Home, dashboards, reports, plan progress, stopped days, plant and QS ask
+    again every minute, and straight after a save, on return to the app and when the signal is back. A screen is drawn again
+    only when a figure changed, in place, and never while someone is typing, choosing or has a window open. Lists, norms
+    and settings are asked for every five minutes, also for an open report form. A new screen joins by adding its view to
+    `LIVE_VIEWS` and its read functions to `LIVE_READS`.
 - **Build 5.1 (rework, marked by the engineer):**
   - The foreman's form gains nothing: he logs the work his crew did. "Rework" is no longer offered as an idle cause, so the
     same hours are not logged twice (older reports keep theirs).
@@ -368,7 +380,7 @@ using the norm in force on the report date. It is never an average of percentage
 
 | Path | What it is |
 | --- | --- |
-| `index.html`, `app.js`, `tools.js`, `glossary.js`, `flow.js`, `plan.js`, `lang.js`, `config.js`, `supabase.js`, `sw.js`, `manifest.json`, icons, `vendor/` | The app. Upload these to Netlify. |
+| `index.html`, `app.js`, `tools.js`, `glossary.js`, `flow.js`, `plan.js`, `live.js`, `lang.js`, `config.js`, `supabase.js`, `sw.js`, `manifest.json`, icons, `vendor/` | The app. Upload these to Netlify. |
 | `vendor/qrcode.js` | QR code maker (MIT licence, Kazuhiko Arase). |
 | `config.js` | Your Supabase project URL and publishable key. The only file you edit. |
 | `lang.js` | Screen words in four languages (Hindi, Urdu, Arabic machine-translated: please have them checked). |
