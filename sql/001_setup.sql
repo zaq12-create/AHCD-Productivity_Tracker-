@@ -507,6 +507,10 @@ create table if not exists public.rollups (
   updated_at timestamptz not null default now()
 );
 alter table public.rollups add column if not exists signed_totals jsonb;   -- build 4.0: the totals at the moment it was signed
+-- build 4.9: an approved engineer's report goes straight to the project manager. "cover": sent by the construction manager
+-- in the engineer's place (or his own crew reports), approved by the same signature. "approved_late": approved after the approve-by time.
+alter table public.rollups add column if not exists cover boolean not null default false;
+alter table public.rollups add column if not exists approved_late boolean not null default false;
 create index if not exists rollups_site_date on public.rollups (site_id, report_date desc);
 
 create table if not exists public.rollup_events (
@@ -666,7 +670,7 @@ create index if not exists site_stops_site on public.site_stops (site_id, from_d
 alter table public.notifications add column if not exists rollup_id uuid references public.rollups (id) on delete cascade;
 alter table public.notifications drop constraint if exists notifications_kind_check;
 alter table public.notifications add constraint notifications_kind_check check (kind in ('submitted','resubmitted','verified','returned','approved','reopened',
-  'rollup_sent','rollup_verified','rollup_approved','rollup_returned','sent_back','flag','question','comment','answer'));
+  'rollup_sent','rollup_verified','rollup_approved','rollup_ready','rollup_returned','sent_back','flag','question','comment','answer'));
 alter table public.rollup_events drop constraint if exists rollup_events_action_check;
 alter table public.rollup_events add constraint rollup_events_action_check check (action in ('send', 'resend', 'verify', 'approve', 'verify_approve', 'return', 'send_back', 'accept'));
 alter table public.report_events drop constraint if exists report_events_action_check;
@@ -692,8 +696,8 @@ insert into public.permission_keys (key, label, sort_order) values
   ('set_norms',      'Propose a productivity norm, or flag one for review with a reason', 9),
   ('all_locations',  'See all locations of the site without being assigned', 10),
   ('area_report',    'Send a combined area report from approved crew reports (signed)', 11),
-  ('review_area',    'Verify and approve the area reports of engineers (signed)', 12),
-  ('manager_report', 'Send the manager report (signed)', 13),
+  ('review_area',    'Verify and approve the area reports of engineers, or send one in an engineer''s place (signed)', 12),
+  ('manager_report', 'Own crew reports count as approved when sent; finish manager reports from before build 4.9', 13),
   ('send_back',      'Send a combined report back for review with a comment', 14),
   ('flag',           'Flag a report with a question', 15),
   ('see_costs',      'See rates and cost (labour and plant)', 16),
@@ -3029,7 +3033,10 @@ begin
   return jsonb_build_object(
     'norms', case when private.norm_approver(p_site) then (select count(*) from public.norm_proposals n where n.site_id = p_site and n.status = 'open' and n.by_id <> v_me) else 0 end,
     'qs', case when private.qs_on(p_site) and private.can(p_site, 'qs_approve') then (select count(*) from public.qs_signoffs q where q.site_id = p_site and q.status = 'signed' and q.user_id <> v_me) else 0 end,
-    'rollups', case when private.can(p_site, 'send_back') then (select count(*) from public.rollups x where x.site_id = p_site and x.level = 'manager' and x.status = 'sent' and x.author_id <> v_me) else 0 end);
+    'rollups', case when private.can(p_site, 'send_back') then (select count(*) from public.rollups x where x.site_id = p_site and x.level = 'manager' and x.status = 'sent' and x.author_id <> v_me) else 0 end,
+    -- build 4.9: engineers' reports approved today, for Home
+    'ready', case when private.can(p_site, 'send_back') then (select count(distinct x.id) from public.rollups x join public.rollup_events e on e.rollup_id = x.id and e.action in ('approve', 'verify_approve')
+      where x.site_id = p_site and x.level = 'area' and x.status = 'approved' and (e.at at time zone 'Asia/Dubai')::date = (now() at time zone 'Asia/Dubai')::date) else 0 end);
 end $$;
 
 -- build 4.0: Backup. Every table of one site as rows, for analysts (Excel or CSV). Site admins only.
@@ -3219,9 +3226,96 @@ returns jsonb language sql stable security definer set search_path = '' as $$
     'by_contractor', private.contractor_table(p_ids, p_lang))
 $$;
 
+-- ===================================================== build 4.9: who approves an engineer's report
+-- Everyone above a person on a site, at any depth.
+create or replace function private.bosses_of(p_site uuid, p_user uuid)
+returns setof uuid language sql stable security definer set search_path = '' as $$
+  with recursive t(u, depth) as (
+    select m.reports_to, 1 from public.site_members m where m.site_id = p_site and m.user_id = p_user and m.reports_to is not null
+    union
+    select m.reports_to, t.depth + 1 from public.site_members m join t on m.user_id = t.u where m.site_id = p_site and m.reports_to is not null and t.depth < 10)
+  select distinct u from t where u <> p_user
+$$;
+-- On the site, switched on and not away.
+create or replace function private.present(p_site uuid, p_user uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.site_members m join public.profiles p on p.id = m.user_id and p.active
+    where m.site_id = p_site and m.user_id = p_user and not m.away)
+$$;
+create or replace function private.site_pms(p_site uuid)
+returns uuid[] language sql stable security definer set search_path = '' as $$
+  select coalesce(array_agg(m.user_id), '{}') from public.site_members m join public.profiles p on p.id = m.user_id
+  where m.site_id = p_site and p.role = 'project_manager' and private.present(p_site, m.user_id)
+$$;
+-- May this person approve or return this engineer's report?
+--   the construction manager the engineer reports to (or one further up, with the tick); with nobody set, anyone with the tick;
+--   while that person is away, the one above them, or else the project manager.
+create or replace function private.reviews_rollup(p_rollup uuid, p_user uuid)
+returns boolean language plpgsql stable security definer set search_path = '' as $$
+declare x public.rollups; v_boss uuid; v_up uuid; v_away boolean; v_tick boolean;
+begin
+  select * into x from public.rollups where id = p_rollup;
+  if x.id is null or x.level <> 'area' or x.cover or x.author_id = p_user then return false; end if;
+  v_tick := private.user_can(p_user, x.site_id, 'review_area');
+  select m.reports_to into v_boss from public.site_members m where m.site_id = x.site_id and m.user_id = x.author_id;
+  select b.away, b.reports_to into v_away, v_up from public.site_members b join public.profiles p on p.id = b.user_id and p.active
+    where b.site_id = x.site_id and b.user_id = v_boss;
+  if not found then return v_tick; end if;   -- nobody set, or that person was removed or switched off
+  if p_user = v_boss then return v_tick or private.user_can(p_user, x.site_id, 'send_back'); end if;
+  if v_tick and p_user in (select private.bosses_of(x.site_id, x.author_id)) then return true; end if;
+  if not v_away then return false; end if;
+  if v_up is not null and private.present(x.site_id, v_up)
+     and (private.user_can(v_up, x.site_id, 'review_area') or private.user_can(v_up, x.site_id, 'send_back')) then return p_user = v_up; end if;
+  if cardinality(private.site_pms(x.site_id)) > 0 then return p_user = any (private.site_pms(x.site_id)); end if;
+  return v_tick;
+end $$;
+-- Who is told that an engineer's report waits: the engineer's own manager when present, else everyone who may approve it.
+create or replace function private.rollup_reviewers(p_rollup uuid)
+returns uuid[] language sql stable security definer set search_path = '' as $$
+  with x as (select * from public.rollups where id = p_rollup),
+  boss as (select m.reports_to u from x join public.site_members m on m.site_id = x.site_id and m.user_id = x.author_id
+           where private.present(x.site_id, m.reports_to) and private.reviews_rollup(x.id, m.reports_to))
+  select coalesce(array_agg(u), '{}') from (
+    select u from boss
+    union
+    select m.user_id from x join public.site_members m on m.site_id = x.site_id join public.profiles p on p.id = m.user_id and p.active
+    where not exists (select 1 from boss) and private.present(x.site_id, m.user_id) and private.reviews_rollup(x.id, m.user_id)) z
+$$;
+-- Who gets an approved report: the person above the one who approved it, else the project managers. A project manager passes it to nobody.
+create or replace function private.rollup_upward(p_site uuid, p_actor uuid)
+returns uuid[] language sql stable security definer set search_path = '' as $$
+  select case
+    when (select role from public.profiles where id = p_actor) = 'project_manager' then '{}'::uuid[]
+    when private.present(p_site, (select reports_to from public.site_members where site_id = p_site and user_id = p_actor))
+      then array[(select reports_to from public.site_members where site_id = p_site and user_id = p_actor)]
+    when cardinality(private.site_pms(p_site)) > 0 then private.site_pms(p_site)
+    else private.members_with(p_site, 'send_back') end
+$$;
+-- Approved crew reports I may send up in an engineer's place: my own, and those of my places that are in no engineer's report
+-- and do not belong to another construction manager who is present.
+create or replace function private.cover_reports(p_site uuid, p_date date)
+returns setof uuid language sql stable security definer set search_path = '' as $$
+  select r.id from public.reports r
+  where r.site_id = p_site and r.report_date = p_date and r.status = 'approved'
+    and ((r.author_id = (select auth.uid()) and r.self_approved)
+      or (r.location_id in (select private.my_locations(p_site))
+          and (not exists (select 1 from private.bosses_of(p_site, r.author_id) b where private.user_can(b, p_site, 'review_area') and private.present(p_site, b))
+               or (select auth.uid()) in (select private.bosses_of(p_site, r.author_id)))))
+$$;
+-- Is the engineer who should send this crew report up at work? (then it is his to send)
+create or replace function private.engineer_here(p_report uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.reports r where r.id = p_report and r.author_id <> (select auth.uid()) and exists (
+    select 1 from (select r.author_id u union select private.bosses_of(r.site_id, r.author_id)) z
+    where z.u <> (select auth.uid()) and private.user_can(z.u, r.site_id, 'area_report') and private.present(r.site_id, z.u)))
+$$;
+revoke execute on function private.bosses_of(uuid, uuid), private.present(uuid, uuid), private.site_pms(uuid), private.reviews_rollup(uuid, uuid),
+  private.rollup_reviewers(uuid), private.rollup_upward(uuid, uuid), private.cover_reports(uuid, date), private.engineer_here(uuid) from public, anon, authenticated;
+
 -- What I can put in a combined report for a day.
 --   area:    approved crew reports of that day in my locations (and those still waiting, as a warning)
---   manager: approved area reports of that day from the engineers under me (or all, with the review tick)
+--   cover:   build 4.9, for the construction manager: approved crew reports with no engineer to send them up
+--   manager: only to fix a manager report from before build 4.9
 create or replace function public.rollup_candidates(p_site uuid, p_level text, p_date date)
 returns jsonb language plpgsql stable security definer set search_path = '' as $$
 declare v_me uuid := (select auth.uid());
@@ -3240,6 +3334,15 @@ begin
                         and private.can_see_report(r.id))
         ) order by l.sort_order, l.code), '[]')
         from public.locations l where l.site_id = p_site and l.active and l.id in (select private.my_locations(p_site))),
+      'mine', (select coalesce(jsonb_agg(jsonb_build_object('id', x.id, 'title', x.title, 'status', x.status, 'code', x.code)), '[]')
+               from public.rollups x where x.site_id = p_site and x.level = 'area' and x.report_date = p_date and x.author_id = v_me));
+  elsif p_level = 'cover' then
+    if not private.can(p_site, 'review_area') then raise exception 'NOT_ALLOWED'; end if;
+    return jsonb_build_object(
+      'own', (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'code', r.report_code, 'location', l.name, 'floor', r.floor, 'workers', r.workers, 'status', r.status,
+                    'author', r.author_name, 'mine', r.author_id = v_me, 'engineer', private.location_engineers(l.id), 'engineer_here', private.engineer_here(r.id),
+                    'used_in', (select x.code from public.rollups x where r.id = any (x.report_ids) and x.status <> 'returned' order by x.level limit 1)) order by l.sort_order, r.report_code), '[]')
+              from public.reports r join public.locations l on l.id = r.location_id where r.id in (select private.cover_reports(p_site, p_date))),
       'mine', (select coalesce(jsonb_agg(jsonb_build_object('id', x.id, 'title', x.title, 'status', x.status, 'code', x.code)), '[]')
                from public.rollups x where x.site_id = p_site and x.level = 'area' and x.report_date = p_date and x.author_id = v_me));
   elsif p_level = 'manager' then
@@ -3272,23 +3375,32 @@ create or replace function public.send_rollup(p_site uuid, p jsonb)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare v_me public.profiles; v_id uuid := nullif(p ->> 'id', '')::uuid; v_old public.rollups; v_level text := p ->> 'level';
   v_date date := (p ->> 'report_date')::date; v_ids uuid[]; v_kids uuid[]; v_locs uuid[]; v_title text := left(trim(coalesce(p ->> 'title', '')), 120);
-  v_s public.sites; v_due time; v_n integer; v_code text; v_to uuid[]; v_own uuid[] := '{}';
+  v_s public.sites; v_due time; v_n integer; v_code text; v_to uuid[]; v_own uuid[] := '{}'; v_cover boolean := false;
 begin
   select * into v_me from public.profiles where id = (select auth.uid()) and active;
   if v_me.id is null then raise exception 'INACTIVE'; end if;
   if not private.is_member(p_site) then raise exception 'NOT_ON_SITE'; end if;
+  if v_id is not null then
+    select * into v_old from public.rollups where id = v_id and site_id = p_site for update;
+    if v_old.id is null then raise exception 'NOT_FOUND'; end if;
+    if v_old.author_id <> v_me.id then raise exception 'NOT_YOURS'; end if;
+    v_level := v_old.level;
+  end if;
   if v_level not in ('area', 'manager') then raise exception 'BAD_LEVEL'; end if;
-  if not private.can(p_site, case when v_level = 'area' then 'area_report' else 'manager_report' end) then raise exception 'NOT_ALLOWED'; end if;
+  -- build 4.9: approved engineers' reports go straight to the project manager; only an older manager report can be sent again
+  if v_level = 'manager' and v_id is null then raise exception 'MANAGER_REPORT_OFF' using hint = 'Approved engineers'' reports now go straight to the project manager.'; end if;
+  v_cover := v_level = 'area' and case when v_id is null then coalesce((p ->> 'cover')::boolean, false) else v_old.cover end;
+  if not private.can(p_site, case when v_cover then 'review_area' when v_level = 'area' then 'area_report' else 'manager_report' end) then raise exception 'NOT_ALLOWED'; end if;
   if v_date is null then raise exception 'BAD_DATE'; end if;
   perform private.check_signature(p ->> 'signature');
   select * into v_s from public.sites where id = p_site;
   if v_level = 'area' then
     select coalesce(array_agg(r.id), '{}'), coalesce(array_agg(distinct r.location_id), '{}') into v_ids, v_locs from public.reports r
     where r.site_id = p_site and r.report_date = v_date and r.id in (select (jsonb_array_elements_text(coalesce(p -> 'report_ids', '[]')))::uuid)
-      and private.can_see_report(r.id);
+      and (private.can_see_report(r.id) or v_cover) and (not v_cover or r.id in (select private.cover_reports(p_site, v_date)));
     if cardinality(v_ids) = 0 then raise exception 'NOTHING_TO_SEND' using hint = 'Pick at least one crew report.'; end if;
     -- build 3.6: a crew report goes up in one engineer's daily report only; self-approved reports go in the manager's own
-    if exists (select 1 from public.reports where id = any (v_ids) and self_approved and author_id <> v_me.id) then raise exception 'NOT_ALLOWED'; end if;
+    if exists (select 1 from public.reports where id = any (v_ids) and self_approved and author_id <> v_me.id and not v_cover) then raise exception 'NOT_ALLOWED'; end if;
     if exists (select 1 from public.rollups x where x.level = 'area' and x.status <> 'returned' and x.id is distinct from v_id and x.report_ids && v_ids)
        -- build 4.6: or the manager already put it in his report while the engineer was away
        or exists (select 1 from public.rollups m cross join unnest(m.report_ids) u where m.level = 'manager' and m.status <> 'returned' and u = any (v_ids)
@@ -3323,18 +3435,16 @@ begin
   end if;
   v_title := left(coalesce(nullif(v_title, ''), 'Report'), 120);
   if v_id is not null then
-    select * into v_old from public.rollups where id = v_id and site_id = p_site for update;
-    if v_old.id is null then raise exception 'NOT_FOUND'; end if;
-    if v_old.author_id <> v_me.id then raise exception 'NOT_YOURS'; end if;
     update public.rollups set report_date = v_date, title = v_title, location_ids = v_locs, report_ids = v_ids, child_ids = coalesce(v_kids, '{}'),
-      notes = left(coalesce(p ->> 'notes', ''), 2000), status = 'sent', sent_at = now(), updated_at = now(),
+      notes = left(coalesce(p ->> 'notes', ''), 2000), status = case when v_cover then 'approved' else 'sent' end, sent_at = now(), updated_at = now(), approved_late = false,
       signed_totals = private.crew_figures(v_ids, 'en') -> 'totals'
     where id = v_id;
   else
     select count(*) + 1 into v_n from public.rollups where site_id = p_site and level = v_level;
     v_code := coalesce(nullif(v_s.report_prefix, ''), v_s.code) || case when v_level = 'area' then '-AR-' else '-MR-' end || lpad(v_n::text, 4, '0');
-    insert into public.rollups (site_id, level, report_date, title, location_ids, report_ids, child_ids, author_id, author_name, author_role, notes, code, late)
+    insert into public.rollups (site_id, level, report_date, title, location_ids, report_ids, child_ids, author_id, author_name, author_role, notes, code, cover, status, late)
     values (p_site, v_level, v_date, v_title, v_locs, v_ids, coalesce(v_kids, '{}'), v_me.id, v_me.full_name, v_me.role, left(coalesce(p ->> 'notes', ''), 2000), v_code,
+            v_cover, case when v_cover then 'approved' else 'sent' end,
             v_due is not null and (now() at time zone 'Asia/Dubai') > (v_date + v_due + case when v_level = 'manager' and v_due < '12:00' then interval '1 day' else interval '0' end)
               and not private.stopped(p_site, null, v_date))
     returning id into v_id;
@@ -3342,10 +3452,16 @@ begin
   end if;
   insert into public.rollup_events (rollup_id, action, actor_id, actor_name, actor_role, signature, comment)
   values (v_id, case when v_old.id is null then 'send' else 'resend' end, v_me.id, v_me.full_name, v_me.role, p ->> 'signature', left(coalesce(p ->> 'notes', ''), 1000));
-  -- area report: to my manager (or everyone who may review area reports); manager report: to the project manager and executives
+  -- build 4.9: sent in the engineer's place: the same signature approves it, and it goes on to the project manager
+  if v_cover then
+    insert into public.rollup_events (rollup_id, action, actor_id, actor_name, actor_role, signature, comment)
+    values (v_id, 'approve', v_me.id, v_me.full_name, v_me.role, p ->> 'signature', '');
+    perform private.notify_rollup(v_id, 'rollup_ready', private.rollup_upward(p_site, v_me.id));
+    return jsonb_build_object('id', v_id, 'code', (select code from public.rollups where id = v_id), 'status', 'approved');
+  end if;
+  -- area report: to my manager (while away, whoever stands in); older manager report: to the project manager
   if v_level = 'area' then
-    select array_remove(array[(select reports_to from public.site_members where site_id = p_site and user_id = v_me.id)], null) into v_to;
-    if coalesce(cardinality(v_to), 0) = 0 then v_to := private.members_with(p_site, 'review_area'); end if;
+    v_to := private.rollup_reviewers(v_id);
   else
     -- build 3.4: the manager report goes to the person the manager reports to (else everyone who may send it back),
     -- not to the QS and everyone with the flag tick
@@ -3366,31 +3482,37 @@ begin
       'author', x.author_name, 'status', x.status, 'late', x.late, 'sent_at', x.sent_at,
       'totals', private.crew_figures(x.report_ids, 'en') -> 'totals',
       'open_questions', (select count(*) from public.comments c where c.rollup_id = x.id and c.kind in ('question', 'flag', 'send_back') and c.resolved_at is null),
-      'waiting_on_me', (x.level = 'area' and x.status in ('sent', 'verified') and private.can(p_site, 'review_area')
-                         and (x.author_id in (select private.team_of(p_site, v_me)) or not exists (select 1 from public.site_members m where m.site_id = p_site and m.user_id = x.author_id and m.reports_to is not null)))
+      -- build 4.9: whose engineer it is (to filter by), who approved it, and an older manager report it already went up in
+      'manager', case when x.level = 'manager' or x.cover then x.author_name else coalesce(
+          (select b.full_name from public.site_members m join public.profiles b on b.id = m.reports_to where m.site_id = p_site and m.user_id = x.author_id), ap.actor_name) end,
+      'approved_by', ap.actor_name, 'approved_at', ap.at, 'approved_late', x.approved_late, 'cover', x.cover,
+      'in_manager', case when x.level = 'area' then (select m.code from public.rollups m where m.site_id = p_site and m.level = 'manager' and m.status <> 'returned' and x.id = any (m.child_ids) limit 1) end,
+      'waiting_on_me', (x.status in ('sent', 'verified') and private.reviews_rollup(x.id, v_me))
                        or (x.status = 'returned' and x.author_id = v_me))
       order by x.report_date desc, x.sent_at desc), '[]')
     from (select * from public.rollups x where x.site_id = p_site
             and (f ->> 'from' is null or x.report_date >= (f ->> 'from')::date) and (f ->> 'to' is null or x.report_date <= (f ->> 'to')::date)
             and (coalesce(f ->> 'level', '') = '' or x.level = f ->> 'level')
-            and (x.author_id = v_me or (x.level = 'area' and x.author_id in (select private.team_of(p_site, v_me))) or private.can(p_site, 'review_area')
+            and (x.author_id = v_me or (x.level = 'area' and x.author_id in (select private.team_of(p_site, v_me))) or private.can(p_site, 'review_area') or private.reviews_rollup(x.id, v_me)
                  or private.can(p_site, 'exec_dashboard') or private.can(p_site, 'send_back') or private.can(p_site, 'flag') or private.is_site_admin(p_site)
                  or (x.level = 'area' and private.can(p_site, 'manager_report')))
-            order by x.report_date desc, x.sent_at desc limit least(coalesce((f ->> 'limit')::integer, 100), 300)) x);
+            order by x.report_date desc, x.sent_at desc limit least(coalesce((f ->> 'limit')::integer, 100), 300)) x
+    left join lateral (select e.actor_name, e.at from public.rollup_events e where e.rollup_id = x.id and x.status = 'approved'
+                         and e.action in ('approve', 'verify_approve', 'accept') order by e.at desc limit 1) ap on true);
 end $$;
 
 -- One combined report in full, with what I may do with it.
 create or replace function public.get_rollup(p_id uuid)
 returns jsonb language plpgsql stable security definer set search_path = '' as $$
-declare x public.rollups; v_me uuid := (select auth.uid()); v_lang text; v_mine_team boolean;
+declare x public.rollups; v_me uuid := (select auth.uid()); v_lang text; v_review boolean;
 begin
   select * into x from public.rollups where id = p_id;
   if x.id is null or not private.is_member(x.site_id) then raise exception 'NOT_FOUND'; end if;
   select language into v_lang from public.profiles where id = v_me;
-  v_mine_team := x.author_id in (select private.team_of(x.site_id, v_me))
-    or not exists (select 1 from public.site_members m where m.site_id = x.site_id and m.user_id = x.author_id and m.reports_to is not null);
+  v_review := private.reviews_rollup(x.id, v_me);   -- build 4.9: also while the engineer's manager is away
   return jsonb_build_object(
     'rollup', to_jsonb(x),
+    'engineers', case when x.cover then (select coalesce(string_agg(distinct n, ', '), '') from unnest(x.location_ids) l, lateral (select private.location_engineers(l) n) q where n <> '') end,
     'figures', private.crew_figures(x.report_ids, v_lang),
     'children', (select coalesce(jsonb_agg(jsonb_build_object('id', c.id, 'code', c.code, 'title', c.title, 'author', c.author_name, 'status', c.status,
                    'figures', private.crew_figures(c.report_ids, v_lang)) order by c.title), '[]') from public.rollups c where c.id = any (x.child_ids)),
@@ -3407,25 +3529,29 @@ begin
     'comments', (select coalesce(jsonb_agg(jsonb_build_object('id', c.id, 'kind', c.kind, 'by', c.author_name, 'role', c.author_role, 'body', c.body,
                  'at', c.created_at, 'resolved', c.resolved_at is not null) order by c.created_at), '[]') from public.comments c where c.rollup_id = x.id),
     'can', jsonb_build_object(
-      'verify', x.level = 'area' and x.status = 'sent' and x.author_id <> v_me and private.can(x.site_id, 'review_area') and v_mine_team,
-      'verify_approve', x.level = 'area' and x.status = 'sent' and x.author_id <> v_me and private.can(x.site_id, 'review_area') and v_mine_team,
-      'approve', x.level = 'area' and x.status = 'verified' and x.author_id <> v_me and private.can(x.site_id, 'review_area') and v_mine_team,
-      'return', x.level = 'area' and x.status in ('sent', 'verified', 'approved') and x.author_id <> v_me and private.can(x.site_id, 'review_area') and v_mine_team,
-      'send_back', x.level = 'manager' and x.status = 'sent' and x.author_id <> v_me and private.can(x.site_id, 'send_back'),
+      'verify', x.level = 'area' and x.status = 'sent' and v_review,
+      'verify_approve', x.level = 'area' and x.status = 'sent' and v_review,
+      'approve', x.level = 'area' and x.status = 'verified' and v_review,
+      'return', x.level = 'area' and x.status in ('sent', 'verified', 'approved') and v_review,
+      -- build 4.9: the project manager can also send back an approved engineer's report (not one inside an older manager report)
+      'send_back', x.author_id <> v_me and private.can(x.site_id, 'send_back') and (
+        (x.level = 'manager' and x.status = 'sent')
+        or (x.level = 'area' and x.status = 'approved' and not v_review
+            and not exists (select 1 from public.rollups m where m.level = 'manager' and m.status <> 'returned' and x.id = any (m.child_ids)))),
       -- build 3.4: the project manager accepts the manager report, so it does not stay "sent" for ever
       -- build 3.5: only the person the manager reports to (or, with no one set, anyone who may send it back)
       'accept', x.level = 'manager' and x.status = 'sent' and x.author_id <> v_me and private.can(x.site_id, 'send_back')
                 and coalesce((select m.reports_to from public.site_members m join public.profiles p on p.id = m.reports_to and p.active
                               where m.site_id = x.site_id and m.user_id = x.author_id), v_me) = v_me,
       'flag', x.author_id <> v_me and private.can(x.site_id, 'flag'),
-      'resend', x.author_id = v_me and x.status in ('returned', 'sent'),
+      'resend', x.author_id = v_me and (x.status in ('returned', 'sent') or (x.cover and x.status = 'approved')),
       'comment', true));
 end $$;
 
 -- Check a combined report: verify (no signature), approve (signed), return or send back (with a comment).
 create or replace function public.review_rollup(p_id uuid, p_action text, p_signature text, p_comment text default '')
 returns jsonb language plpgsql security definer set search_path = '' as $$
-declare x public.rollups; v_can jsonb; v_me public.profiles; v_new text;
+declare x public.rollups; v_can jsonb; v_me public.profiles; v_new text; v_due time; v_by timestamp;
 begin
   select * into v_me from public.profiles where id = (select auth.uid()) and active;
   if v_me.id is null then raise exception 'INACTIVE'; end if;
@@ -3446,11 +3572,26 @@ begin
   else
     raise exception 'NOT_ALLOWED';
   end if;
-  update public.rollups set status = v_new, updated_at = now() where id = x.id;
+  -- build 4.9: approved after the site's approve-by time, though it was sent before it
+  if v_new = 'approved' and x.level = 'area' then
+    select manager_due_time into v_due from public.sites where id = x.site_id;
+    v_by := x.report_date + v_due + case when v_due < '12:00' then interval '1 day' else interval '0' end;
+  end if;
+  update public.rollups set status = v_new, updated_at = now(),
+    approved_late = v_by is not null and (now() at time zone 'Asia/Dubai') > v_by and (x.sent_at at time zone 'Asia/Dubai') <= v_by
+      and not private.stopped(x.site_id, null, x.report_date)
+  where id = x.id;
   insert into public.rollup_events (rollup_id, action, actor_id, actor_name, actor_role, signature, comment)
   values (x.id, p_action, v_me.id, v_me.full_name, v_me.role, case when p_action in ('approve', 'verify_approve') then p_signature end, p_comment);
   perform private.notify_rollup(x.id, case p_action when 'verify' then 'rollup_verified' when 'approve' then 'rollup_approved' when 'verify_approve' then 'rollup_approved' when 'accept' then 'rollup_approved'
-    when 'return' then 'rollup_returned' else 'sent_back' end, array[x.author_id], p_comment);
+    when 'return' then 'rollup_returned' else 'sent_back' end,
+    -- build 4.9: a report the project manager sends back goes to the engineer, and the one who approved it is told
+    array[x.author_id] || case when p_action = 'send_back' then coalesce((select array_agg(distinct e.actor_id) from public.rollup_events e
+      where e.rollup_id = x.id and e.action in ('approve', 'verify_approve') and e.actor_id <> x.author_id), '{}') else '{}'::uuid[] end, p_comment);
+  -- build 4.9: an approved engineer's report goes straight up; there is no second report to build
+  if v_new = 'approved' and x.level = 'area' then
+    perform private.notify_rollup(x.id, 'rollup_ready', private.rollup_upward(x.site_id, v_me.id));
+  end if;
   return jsonb_build_object('id', x.id, 'status', v_new);
 end $$;
 
@@ -3484,6 +3625,7 @@ begin
   select coalesce(array_agg(distinct u), '{}') into v_to from (
     select author_id u from public.reports where id = v_rep
     union select author_id from public.rollups where id = v_rol
+    union select actor_id from public.rollup_events where rollup_id = v_rol and action in ('approve', 'verify_approve')
     union select author_id from public.comments where report_id is not distinct from v_rep and rollup_id is not distinct from v_rol
     union select unnest(case when v_kind = 'flag' then private.members_with(v_site, 'send_back') else '{}'::uuid[] end)) z;
   if v_rol is not null then perform private.notify_rollup(v_rol, case when v_kind in ('flag', 'question', 'answer') then v_kind else 'comment' end, v_to, v_body);
@@ -3557,7 +3699,7 @@ begin
       'locations', (select count(*) from public.locations l where l.site_id = s.id and l.active and private.report_expected(l.id, v_to)),
       'missing_today', (select count(*) from public.locations l where l.site_id = s.id and l.active and private.report_expected(l.id, v_to)
                           and not exists (select 1 from public.reports r where r.location_id = l.id and r.report_date = v_to)),
-      'manager_reports', (select count(*) from public.rollups x where x.site_id = s.id and x.level = 'manager' and x.report_date between v_from and v_to),
+      'area_reports', (select count(*) from public.rollups x where x.site_id = s.id and x.level = 'area' and x.status = 'approved' and x.report_date between v_from and v_to),
       'open_flags', (select count(*) from public.comments c where c.site_id = s.id and c.kind in ('flag', 'question', 'send_back') and c.resolved_at is null)) z
     from public.sites s
     where s.active and s.deleted_at is null and private.is_member(s.id) and (private.can(s.id, 'all_sites') or private.can(s.id, 'exec_dashboard'))) q);

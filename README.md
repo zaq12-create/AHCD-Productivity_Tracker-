@@ -1,6 +1,6 @@
 # AHCD Productivity Tracker
 
-Build 4.7. A phone app for daily labour and productivity reports on construction sites. It runs on
+Build 4.9. A phone app for daily labour and productivity reports on construction sites. It runs on
 **Netlify** (the app) and **Supabase** (the database, sign-in and photos), the same way as the Site
 Observation Tracker, and installs on a phone from the browser. It has no build step and no other server.
 
@@ -80,6 +80,18 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
     and Consultant each on its own line. The daily summary prints on one A4 page.
   - Netlify's "Powered by Netlify" badge: turn it off under Project configuration › General › Powered by Netlify
     badge (if the plan allows); it is kept out of prints.
+- **Build 4.9 (no second combined report for construction managers):**
+  - Foreman, engineer, that engineer's construction manager, project manager. Once the construction manager signs an engineer's
+    report it is with the project manager straight away. Nobody builds a manager's report any more.
+  - Each engineer's **Reports to** (Admin, People) says which construction manager approves. With nobody set, any construction manager can.
+  - Construction manager marked away: the person above, else the project manager, approves. Another construction manager does not.
+  - Engineer away: the construction manager approves the crew reports and uses **Send for an engineer**; one signature sends and
+    approves it. A construction manager's own crew report goes up the same way.
+  - **Approve several** signs a batch of waiting engineers' reports once; each is approved on its own.
+  - The project manager's Reports list the approved engineers' reports with a construction manager filter. They can comment, or
+    send one back: it goes to the engineer and through the construction manager again.
+  - The manager's deadline is now "Construction manager approves by"; an approval after it is marked late. The plant manager's report keeps using the same time.
+  - Manager reports from before stay, open as before, and any still waiting can be accepted, sent back or fixed.
 - **Build 4.7 (the QS screen is hidden):**
   - The QS screen, its statements to approve, its entries in Reports and its three ticks are hidden for everyone. Nothing is deleted.
     A site admin brings it back with **Show the QS screen** (Settings, Report rules).
@@ -380,7 +392,7 @@ an ID that was switched off is brought back.
 
 ## Status
 
-Build 4.7 is ready to field-test. Run `sql/001_setup.sql` again to upgrade an older database (it is safe to
+Build 4.9 is ready to field-test. Run `sql/001_setup.sql` again to upgrade an older database (it is safe to
 re-run). It has been checked on a local copy of the database and in phone-sized and computer-sized browsers,
 not yet on a live Supabase project or on real phones. The productivity norms start empty and are agreed per activity, and Hindi, Urdu and
 Arabic need checking by site staff.

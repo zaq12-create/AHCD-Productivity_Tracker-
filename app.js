@@ -3,7 +3,7 @@
    Every read and write goes through a database function (see sql/001_setup.sql),
    so the rules live in one place and each screen needs one request. */
 'use strict';
-const APP_BUILD = '4.7';
+const APP_BUILD = '4.9';
 const CFG = window.WF_CONFIG || {};
 const sb = window.supabase.createClient(CFG.url, CFG.anonKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'wf-auth' }
@@ -1029,10 +1029,12 @@ async function renderHome(){
 function apprTiles(a){
   if(!a) return '';
   const out = [];
-  if(+a.rollups || can('send_back')) out.push('<div class="htile tap ' + (+a.rollups ? 'b-warn' : 'b-good') + '"' + tapAttr({ go: 'rollups' }, t('appr_rollups')) + '><span class="pic" aria-hidden="true">🗂</span><b class="num">' + num(+a.rollups || 0) + '</b><span>' + esc(t('appr_rollups')) + '</span></div>');
+  // build 4.9: engineers' reports approved today; manager reports to accept only while older ones wait
+  if(can('send_back')) out.push('<div class="htile tap ' + (+a.ready ? 'b-good' : 'b-none') + '"' + tapAttr({ go: inboxMode() ? 'inbox' : 'rollups' }, t('area_ok_today')) + '><span class="pic" aria-hidden="true">🧩</span><b class="num">' + num(+a.ready || 0) + '</b><span>' + esc(t('area_ok_today')) + '</span></div>');
+  if(+a.rollups) out.push('<div class="htile tap ' + (+a.rollups ? 'b-warn' : 'b-good') + '"' + tapAttr({ go: 'rollups' }, t('appr_rollups')) + '><span class="pic" aria-hidden="true">🗂</span><b class="num">' + num(+a.rollups || 0) + '</b><span>' + esc(t('appr_rollups')) + '</span></div>');
   if(qsOn() && (+a.qs || can('qs_approve'))) out.push('<div class="htile tap ' + (+a.qs ? 'b-warn' : 'b-good') + '"' + tapAttr({ go: 'qs' }, t('appr_qs')) + '><span class="pic" aria-hidden="true">📐</span><b class="num">' + num(+a.qs || 0) + '</b><span>' + esc(t('appr_qs')) + '</span></div>');
   if(+a.norms) out.push('<div class="htile tap b-warn"' + tapAttr({ go: 'norms' }, t('appr_norms')) + '><span class="pic" aria-hidden="true">📏</span><b class="num">' + num(+a.norms) + '</b><span>' + esc(t('appr_norms')) + '</span></div>');
-  return out.slice(0, 2).join('');
+  return out.slice(0, 3).join('');
 }
 // build 4.0: today's site figures on Home for people who do not write reports
 async function homeSite(){

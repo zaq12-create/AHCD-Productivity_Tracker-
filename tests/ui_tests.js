@@ -532,23 +532,40 @@ async function newPage(){
     await submitEntry(page);
     await page.waitForTimeout(700);
     ok('the manager\'s own crew report is approved when sent', (await A("select count(*)::int n from public.reports r join public.profiles p on p.id = r.author_id where p.role = 'manager' and r.status = 'approved' and r.self_approved"))[0].n === 1);
-    await page.click('nav:visible [data-v=more]'); await page.click('[data-go=rollups]'); await page.waitForSelector('#ruNewM');
+    await page.click('nav:visible [data-v=more]'); await page.click('[data-go=rollups]'); await page.waitForSelector('#ruCover');
     ok('the menu says Daily reports up the line', (await text(page, '#view')).includes('Daily reports up the line'));
-    await page.click('#ruCatch'); await page.waitForSelector('#cuList table');
+    ok('4.9: a construction manager has no second report to build', !/New manager/.test(await text(page, '#view')) && !(await page.$('#ruNewM')));
+    await page.click('#ruCover'); await page.waitForSelector('#ruDays'); await page.click('#ruDays'); await page.waitForSelector('#cuList table');
     ok('4.6: catch up missed days lists the last 7 days, one daily report per day', (await page.$$('#cuList tbody tr')).length === 7 && (await page.$eval('#cuSend', (b) => b.disabled)));
     await shot(page, '37c-catch-up');
     await closeModal(page);
-    await page.click('#ruNewM'); await page.waitForSelector('#ruPick input[data-own]');
-    ok('4.6: his own crew report sits with reports no engineer sent up, filed under the engineer, ticked', (await page.$eval('#ruPick input[data-own]', (i) => i.checked)) && (await text(page, '#ruPick')).includes('no engineer has sent up') && (await text(page, '#ruPick')).includes('Filed under engineer'));
+    await page.click('#ruCover'); await page.waitForSelector('#ruPick input[data-own]');
+    ok('4.6: his own crew report sits with reports no engineer sent up, filed under the engineer, ticked', (await page.$eval('#ruPick input[data-own]', (i) => i.checked)) && (await text(page, '#ruPick')).includes('not sent up yet') && (await text(page, '#ruPick')).includes('Filed under engineer'));
     await shot(page, '37-manager-own-reports');
     await sign(page, '#ruPad'); await page.click('#ruSend'); await page.waitForSelector('.modal .signoffs');
     ok('4.5: the manager report shows activities with a Contractor column, and the contractor table', !!(await page.$('.modal .acttbl')) && (await page.$$eval('.modal .acttbl th', (a) => a.map((x) => x.textContent))).some((x) => x.startsWith('Contractor')) && (await text(page, '.modal')).includes('Contractors'));
+    await page.$eval('.modal .acttbl th .help', (b) => b.scrollIntoView({ block: 'center' })); await page.waitForTimeout(200);   // scrolling closes a tip, so scroll first
     await page.click('.modal .acttbl th .help'); await page.waitForSelector('.ftip');
     ok('4.5: tapping ? on a number column explains it', (await text(page, '.ftip')).length > 30, await text(page, '.ftip'));
     await shot(page, '37b-manager-report-tip');
     await page.click('.modal h2'); await page.waitForFunction(() => !document.querySelector('.ftip'));
-    ok('the manager sends it with his own report in it', (await A("select count(*)::int n from public.rollups where level = 'manager' and cardinality(report_ids) >= 1"))[0].n >= 1);
+    ok('the manager sends it with his own report in it', (await A("select count(*)::int n from public.rollups where level = 'area' and cover and status = 'approved' and cardinality(report_ids) >= 1"))[0].n === 1);
+    ok('4.9: the report says the construction manager sent it, and is approved', /Sent (in the place of|by the construction manager)/.test(await text(page, '.modal')) && (await text(page, '.modal')).includes('Approved'));
     await page.evaluate(() => document.querySelectorAll('#modals .modal').forEach((m) => m.remove()));
+    // build 4.9: two engineers' reports waiting, approved with one signature, then with the project manager
+    await A(`insert into public.rollups (site_id, level, report_date, title, report_ids, location_ids, author_id, author_name, author_role, code)
+      select r.site_id, 'area', r.report_date, 'Tower ' || n, array[r.id], array[r.location_id], p.id, p.full_name, 'engineer', 'WF-AR-90' || n
+      from public.reports r, generate_series(1, 2) n, public.profiles p where p.login_id = 'e200' and r.id = (select id from public.reports where status = 'approved' and not self_approved limit 1)`);
+    await A("insert into public.rollup_events (rollup_id, action, actor_id, actor_name, actor_role) select id, 'send', author_id, author_name, author_role from public.rollups where code like 'WF-AR-90%'");
+    await A("update public.site_members set reports_to = (select id from public.profiles where login_id = 'm300') where user_id = (select id from public.profiles where login_id = 'e200')");
+    await page.click('nav:visible [data-v=inbox]'); await page.waitForSelector('#ibMany:not([hidden])');
+    ok('4.9: Approve several says how many wait', (await text(page, '#ibMany')).includes('(2)'));
+    await shot(page, '49-cm-reports'); await fits(page, 'construction manager reports');
+    await page.click('#ibMany'); await page.waitForSelector('#amList input');
+    ok('4.9: nothing is approved without a signature', await page.$eval('#amOk', (b) => b.disabled));
+    await sign(page, '#amPad'); await shot(page, '49-approve-several'); await page.click('#amOk');
+    await page.waitForFunction(() => !document.querySelector('#amOk'));
+    ok('4.9: one signature approves both, each on its own', (await A("select count(*)::int n from public.rollups x join public.rollup_events e on e.rollup_id = x.id and e.action = 'verify_approve' and e.signature is not null where x.code like 'WF-AR-90%' and x.status = 'approved'"))[0].n === 2);
     // rates with a start date, on their own screen
     await page.click('nav:visible [data-v=more]'); await page.waitForSelector('#view [data-go]');
     ok('4.0: a construction manager does not set rates by default (the QS does)', !(await page.$('[data-go=rates]')));
@@ -638,6 +655,17 @@ async function newPage(){
     ok('4.7: the PM has no QS button or QS tile', !(await page.$('nav [data-v=qs]')) && !(await text(page, '#view')).includes('QS'));
     await page.click('nav:visible [data-v=inbox]'); await page.waitForSelector('#ibWho');
     ok('4.7: the PM\'s Reports tab has no QS statements', !(await text(page, '#view')).includes('QS'), await text(page, '#view')); await shot(page, '47-pm-reports');
+    await page.waitForSelector('#ibList table');
+    ok('4.9: the PM sees the approved engineers\' reports and whose engineer it is', (await text(page, '#ibList')).includes('WF-AR-901') && (await text(page, '#ibList')).includes('Mgr Sara') && !(await page.$('#ibWho option[value=manager]')), await text(page, '#ibList'));
+    await page.selectOption('#ibCm', 'Mgr Sara'); await page.waitForFunction(() => document.querySelectorAll('#ibCm option').length > 1 && document.querySelector('#ibList table'));
+    ok('4.9: the PM filters by construction manager', (await page.$eval('#ibCm', (x) => x.value)) === 'Mgr Sara' && (await text(page, '#ibList')).includes('WF-AR-902'));
+    await shot(page, '49-pm-reports'); await fits(page, 'PM reports');
+    await page.click('#ibList tr.tap:has-text("WF-AR-901")'); await page.waitForSelector('.modal [data-act=send_back]');
+    ok('4.9: the PM can send it back, with nothing to approve', !(await page.$('.modal [data-act=verify_approve]')) && !(await page.$('.modal [data-act=accept]')));
+    await shot(page, '49-pm-report'); await page.click('.modal [data-act=send_back]'); await page.fill('#rvCom', 'Please check the workers'); await page.click('#rvOk');
+    await page.waitForFunction(() => !document.querySelector('#rvOk') && document.querySelector('.modal') && document.querySelector('.modal').textContent.includes('Please check the workers'));
+    ok('4.9: sending back returns it to the engineer', (await A("select status from public.rollups where code = 'WF-AR-901'"))[0].status === 'returned');
+    await page.evaluate(() => document.querySelectorAll('#modals .modal').forEach((m) => m.remove()));
     await signOutUI(page);
     await signIn(page, 'abdul@example.com'); await page.waitForSelector('nav:visible [data-v=more]'); await page.click('nav:visible [data-v=more]'); await page.click('[data-go=admin]');
     await page.waitForSelector('#ssSave'); await page.evaluate(() => { document.querySelector('#ssQs').closest('details').open = true; });
