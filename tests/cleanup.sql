@@ -25,6 +25,8 @@ do $$ declare v uuid; begin
     select 'aaaaaaaa-0000-4000-8000-000000000001', t.id('wf'), location_id, 'BIN-1', '2020-01-15', 'x', 'x', '{}' from public.reports where id = v;
   insert into storage.objects (bucket_id, name) values ('report-photos', t.id('wf') || '/aaaaaaaa-0000-4000-8000-000000000001/bin.jpg');
   insert into public.announcements (site_id, title) values (t.id('wf'), 'Test news');
+  insert into public.over_plan_alerts (site_id, activity_id) values (t.id('wf'), t.id('act_shut')) on conflict do nothing;
+  insert into public.notifications (user_id, site_id, kind, report_code, location, actor_name) values (t.id('mgr'), t.id('wf'), 'over_plan', '', '', '');
   if not exists (select 1 from public.qs_signoffs where site_id = t.id('wf')) then raise exception 'the test needs a QS statement on WF'; end if;
   if not exists (select 1 from public.plant_logs where site_id = t.id('wf')) or not exists (select 1 from public.plant_reports where site_id = t.id('wf')) then raise exception 'the test needs plant data on WF'; end if;
 end $$;
@@ -49,6 +51,7 @@ end $$;
 select t.logout();
 do $$ begin
   perform t.ok('5.3: unticked, the plant reports and machine logs stay', exists (select 1 from public.plant_logs where site_id = t.id('wf')) and exists (select 1 from public.plant_reports where site_id = t.id('wf')));
+  perform t.ok('5.3: the over-plan warnings go with the reports', not exists (select 1 from public.over_plan_alerts where site_id = t.id('wf')) and not exists (select 1 from public.notifications where site_id = t.id('wf') and kind = 'over_plan'));
   perform t.ok('5.3: between two dates keeps the announcements', exists (select 1 from public.announcements where site_id = t.id('wf')));
 end $$;
 select t.login(t.id('admin'));

@@ -1,6 +1,6 @@
 # AHCD Productivity Tracker
 
-Build 5.0. A phone app for daily labour and productivity reports on construction sites. It runs on
+Build 5.3. A phone app for daily labour and productivity reports on construction sites. It runs on
 **Netlify** (the app) and **Supabase** (the database, sign-in and photos), the same way as the Site
 Observation Tracker, and installs on a phone from the browser. It has no build step and no other server.
 
@@ -87,6 +87,31 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
   - Files are removed through the storage API. Two new storage rules let only the main admin do it, and only for files
     whose report is neither on the register nor in the bin.
   - `tests/cleanup.sql` fails when a later build adds a table that the clean-up neither empties nor names as setup.
+- **Build 5.2 (the dashboard for project managers and executives):**
+  - **Dashboard** opens on yesterday. Buttons for today, yesterday, week, month, whole project or chosen dates; filters for
+    location, trade, activity, contractor, shift and approved only. One page: the main figures, what needs attention, each
+    location, the work, why hours were lost, rework, and what the foremen wrote with their photos (`site_board`).
+  - **How the project is going**, always up to today and from approved reports: planned against done, the man-hours it should
+    have taken, and where the extra ones went: rework, waiting, slower than expected (`hours_split`). It works without plans.
+    Idle time names no activity, so it goes to the activity of the idle trade in the same report, or is shared by man-hours;
+    the screen says when it is an estimate. Construction managers get the same for their own towers.
+  - **Warning before work goes over:** spent so far, plus the work left at the hours it has taken until now. Shown above 10%
+    over the planned man-hours once 5% of the plan is done. The percentage is a site setting; empty turns it off. The alert in
+    the bell comes once, and again only if the work recovers and goes over a second time. It shows hours, never cost.
+  - **Two ticks** in Admin choose who sees the split and who gets the alert. Money shows only with "See rates and cost".
+  - A subcontractor added in Admin appears in the contractor filter by itself.
+- **Build 5.1 (rework, marked by the engineer):**
+  - The foreman's form gains nothing: he logs the work his crew did. "Rework" is no longer offered as an idle cause, so the
+    same hours are not logged twice (older reports keep theirs).
+  - Whoever checks a report has **This was rework** under each line of work. He picks the earlier work at that place (or
+    "Older work, not in the app"), says how much of the line it was, and may give a reason. The app gives a hint when the
+    planned quantity was already approved before the report. It can be changed until the report is approved.
+  - Redone work stays in efficiency, workers and man-hours. It is left out of progress against the plan, targets and the QS
+    quantities (`private.plan_quantity`).
+  - `rework_summary(site, filters)` gives, for each activity, also per place and per contractor, from approved reports: the
+    man-hours the plan and the good work should have taken by the norm, the man-hours spent, and the rework inside them.
+    Labour cost only for people with "See rates and cost"; hours without a rate are counted apart. The
+    project manager and executive dashboards show it (Build 5.2).
 - **Build 5.0 (planned quantities by the project manager):**
   - **More › Planned quantities:** every activity with a box for its quantity and planned finish, for the whole site or
     one tower at a time. Paste a column from Excel, search, or show only what is not planned yet. Work that is reported
@@ -363,7 +388,7 @@ using the norm in force on the report date. It is never an average of percentage
 
 | Path | What it is |
 | --- | --- |
-| `index.html`, `app.js`, `tools.js`, `glossary.js`, `flow.js`, `plan.js`, `lang.js`, `config.js`, `supabase.js`, `sw.js`, `manifest.json`, icons, `vendor/` | The app. Upload these to Netlify. |
+| `index.html`, `app.js`, `tools.js`, `glossary.js`, `flow.js`, `plan.js`, `board.js`, `lang.js`, `config.js`, `supabase.js`, `sw.js`, `manifest.json`, icons, `vendor/` | The app. Upload these to Netlify. |
 | `vendor/qrcode.js` | QR code maker (MIT licence, Kazuhiko Arase). |
 | `config.js` | Your Supabase project URL and publishable key. The only file you edit. |
 | `lang.js` | Screen words in four languages (Hindi, Urdu, Arabic machine-translated: please have them checked). |
@@ -427,7 +452,7 @@ an ID that was switched off is brought back.
 
 ## Status
 
-Build 5.0 is ready to field-test. Run `sql/001_setup.sql` again to upgrade an older database (it is safe to
+Build 5.3 is ready to field-test. Run `sql/001_setup.sql` again to upgrade an older database (it is safe to
 re-run). It has been checked on a local copy of the database and in phone-sized and computer-sized browsers,
 not yet on a live Supabase project or on real phones. The productivity norms start empty and are agreed per activity, and Hindi, Urdu and
 Arabic need checking by site staff.

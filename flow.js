@@ -552,6 +552,8 @@ function paintEntryTargets(){
 /* ------------------------------------------------------ dashboard extras */
 async function loadDashExtras(r, filt, mode){
   dashPlant(filt);
+  if($('#dGoing') && can('see_split')) boardHours(filt, mode).then((h) => { const g = $('#dGoing'); if(!g || !h || !h.split || !h.activities.length) return;
+    g.innerHTML = progressHtml(r.plans || [], h, null, { loc: (filt.locations || [])[0], act: filt.activity_id, trade: filt.trade_id, agency: filt.agency_id }); if($('#dPlans')) $('#dPlans').hidden = true; });
   const tg = $('#dTargets');
   if(tg){
     let rows = [];
@@ -560,7 +562,7 @@ async function loadDashExtras(r, filt, mode){
     const setter = can('set_targets') || isAdmin();
     if(rows.length || setter) tg.innerHTML = '<h2>🎯 ' + esc(t('target_vs_actual')) + helpBtn('h_target_vs_actual') + '</h2>' + targetRowsHtml(rows) + (setter ? '<button class="btn s noprint" id="dTgEdit" style="margin-top:8px">✎ ' + esc(t('set_targets')) + '</button>' : '');
     else tg.hidden = true;
-    const b = $('#dTgEdit'); if(b) b.addEventListener('click', () => openTargets(() => renderDashboard(mode)));
+    const b = $('#dTgEdit'); if(b) b.addEventListener('click', () => openTargets(() => renderDashboard()));
   }
   const sp = $('#dSplit'), ag = r.by_agency || [];
   if(sp){
@@ -1533,8 +1535,8 @@ async function dashPlant(filt){
   el.innerHTML = '<h2>🏗️ ' + esc(t('plant_screen')) + helpBtn('h_pl_dash') + '</h2>' + (s.plant_site_only ? '<p class="hint" style="margin-top:0">ℹ️ ' + esc(t('pl_site_only')) + '</p>' : '') + plantKpis(k) +
     ((s.missing || []).length ? '<p class="err" style="margin:4px 0">⚠️ ' + esc(t('pl_missing_n', { n: s.missing.length })) + ': ' + s.missing.map((m) => esc(m.code)).join(', ') + '</p>' : '') +
     ((s.by_cause || []).length ? '<h3 style="margin:10px 0 6px;font-size:15px">' + esc(t('pl_idle_by_cause')) + '</h3><p>' + s.by_cause.map((x) => esc(x.cause.startsWith('stop:') ? '⛔ ' + t('stop_' + x.cause.slice(5)) : (x.label || t('idle_no_reason'))) + ' <b class="num">' + num(x.idle_h, 1) + ' h</b>' + (x.idle_loss != null ? ' <span class="mute num">(' + num(x.idle_loss) + ' ' + esc(t('currency')) + ')</span>' : '')).join(' · ') + '</p>' : '') +
-    '<h3 style="margin:10px 0 6px;font-size:15px">' + esc(t('site_total')) + helpBtn('h_site_total') + '</h3><table class="sumtbl"><tbody>' +
+    '<h3 style="margin:10px 0 6px;font-size:15px">' + esc(t('site_total')) + helpBtn('h_site_total') + '</h3><div class="scroll"><table class="sumtbl"><tbody>' +
       '<tr><td>' + esc(t('workers')) + '</td><td class="n num">' + num(st.construction_workers) + ' <span class="mute">' + esc(t('pl_construction')) + '</span> + ' + num(st.plant_workers) + ' <span class="mute">' + esc(t('pl_plant')) + '</span> = <b>' + num(st.workers) + '</b></td></tr>' +
       (st.total_cost != null ? '<tr><td>' + esc(t('cost_total')) + '</td><td class="n num">' + num(st.labour_cost) + ' <span class="mute">' + esc(t('labour_cost')) + '</span> + ' + num(st.plant_cost) + ' <span class="mute">' + esc(t('plant_cost')) + '</span> = <b>' + num(st.total_cost) + '</b> ' + esc(t('currency')) + '</td></tr>' : '') +
-    '</tbody></table><p class="hint">' + esc(t('pl_eff_note')) + '</p>';
+    '</tbody></table></div><p class="hint">' + esc(t('pl_eff_note')) + '</p>';
 }

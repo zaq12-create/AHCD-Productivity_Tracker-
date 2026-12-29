@@ -3,7 +3,7 @@
    Every read and write goes through a database function (see sql/001_setup.sql),
    so the rules live in one place and each screen needs one request. */
 'use strict';
-const APP_BUILD = '5.0';
+const APP_BUILD = '5.3';
 const CFG = window.WF_CONFIG || {};
 const sb = window.supabase.createClient(CFG.url, CFG.anonKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'wf-auth' }
@@ -365,6 +365,7 @@ function startBell(){
 }
 document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible') refreshBell(); });
 function noteText(n){
+  if(n.kind === 'over_plan') return '⚠️ ' + t('al_over_plan', { a: n.data.activity + (n.location ? ', ' + n.location : ''), n: num(n.data.hours), m: num(n.data.planned) });
   const who = n.actor_name || '', code = n.report_code || '', loc = n.location || '';
   return t('n_' + n.kind, { who, code, loc });
 }
@@ -377,7 +378,7 @@ $('#bellBtn').addEventListener('click', async () => {
     (alerts.length ? '<div class="alerts">' + alerts.map((a, i) => '<button type="button" class="alert-card ' + AL[a.kind][1] + '" data-al="' + i + '"><span class="pic" aria-hidden="true">' + AL[a.kind][0] + '</span><span>' +
         esc(t('al_' + a.kind, { n: a.n, names: (a.names || []).slice(0, 4).join(', ') + ((a.names || []).length > 4 ? '…' : '') })) +
         (state.sites.length > 1 ? '<small>' + esc(a.site_name) + '</small>' : '') + '</span></button>').join('') + '</div>' : '') +
-    (items.length ? '<ul class="notes">' + items.map((n) => '<li><button type="button" data-n="' + n.id + '" data-r="' + (n.report_id || '') + '" data-ru="' + (n.rollup_id || '') + '" data-s="' + n.site_id + '"' + (n.read_at ? '' : ' class="unread"') + '>' +
+    (items.length ? '<ul class="notes">' + items.map((n) => '<li><button type="button" data-n="' + n.id + '" data-r="' + (n.report_id || '') + '" data-ru="' + (n.rollup_id || '') + '" data-k="' + esc(n.kind) + '" data-s="' + n.site_id + '"' + (n.read_at ? '' : ' class="unread"') + '>' +
         esc(noteText(n)) + (n.comment ? ': “' + esc(n.comment) + '”' : '') + '<small>' + esc(fmtTime(n.created_at)) + (state.sites.length > 1 ? ' · ' + esc(n.site_name) : '') + '</small></button></li>').join('') + '</ul><p class="hint">' + esc(t('bell_latest5')) + '</p>'
       : (alerts.length ? '' : '<p class="empty">' + esc(t('no_notifications')) + '</p>')),
     (box, close) => {
@@ -401,6 +402,7 @@ $('#bellBtn').addEventListener('click', async () => {
           state.siteId = b.dataset.s; store.set('wf-site', state.siteId); await loadSite().catch(() => {}); state.view = 'reg'; render();
         }
         if(b.dataset.ru) openRollup(b.dataset.ru); else if(b.dataset.r) openReport(b.dataset.r);
+        else if(b.dataset.k === 'over_plan' && (can('exec_dashboard') || can('loc_dashboard'))) go(can('exec_dashboard') ? 'exec' : 'dash');
       });
     }, { anchor: $('#bellBtn') });
 });
@@ -484,7 +486,7 @@ function renderNav(){
   const html = items.map(([k, label]) => '<button type="button" data-v="' + k + '" title="' + esc(label) + '"' + (cur(k) ? ' aria-current="page"' : '') + '>' + ICONS[k] + '<span class="lbl">' + esc(label) + '</span></button>').join('');
   $('#navInner').innerHTML = html; $('#navTop').innerHTML = html;
 }
-['#navInner', '#navTop'].forEach((id) => $(id).addEventListener('click', (e) => { const b = e.target.closest('[data-v]'); if(!b) return; go(b.dataset.v); }));
+['#navInner', '#navTop'].forEach((id) => $(id).addEventListener('click', (e) => { const b = e.target.closest('[data-v]'); if(!b) return; go(b.dataset.v === 'dash' && can('exec_dashboard') ? 'exec' : b.dataset.v); }));
 // The logo and the app name take you Home.
 $('#brandHome').addEventListener('click', (e) => { if(e.target.closest('#siteBtn') || !state.me) return; go('home'); });
 $('#brandHome').addEventListener('keydown', (e) => { if((e.key === 'Enter' || e.key === ' ') && !e.target.closest('#siteBtn') && state.me){ e.preventDefault(); go('home'); } });
@@ -543,7 +545,7 @@ function render(){
   const view = $('#view');
   if(!s || !state.data){ view.innerHTML = '<div class="card empty">' + esc(t('no_site_long')) + '</div>' + moreHtml(); bindMore(view); return; }
   if(state.view === 'dash' && !can('loc_dashboard') && can('exec_dashboard')) state.view = 'exec';
-  ({ home: renderHome, dash: () => renderDashboard('loc'), exec: () => renderDashboard('exec'), new: () => renderEntry(), reg: renderRegister, inbox: renderInbox,
+  ({ home: renderHome, dash: () => renderDashboard(), exec: () => renderBoard(), new: () => renderEntry(), reg: renderRegister, inbox: renderInbox,
      more: renderMore, norms: renderNorms, admin: renderAdmin, rollups: renderRollups, team: renderTeam, help: renderHelp, qs: renderQs, stops: renderStops, rates: renderRates, plant: renderPlant, plan: renderPlan }[state.view] || renderHome)();
 }
 
@@ -640,8 +642,10 @@ function scopeLocations(mode){
   const locs = state.data.locations || [];
   return mode === 'exec' ? locs : locs.filter((l) => l.mine);
 }
-async function renderDashboard(mode){
-  if(!can(mode === 'exec' ? 'exec_dashboard' : 'loc_dashboard')){ go('reg'); return; }
+// My own locations. The whole site is renderBoard() in board.js (build 5.2).
+async function renderDashboard(){
+  const mode = 'loc';
+  if(!can('loc_dashboard')){ go('reg'); return; }
   const key = state.siteId + ':' + mode;
   if(!dashState[mode] || dashState[mode].key !== key) dashState[mode] = { key, range: 'today', locations: [], approved_only: false };
   const f = dashState[mode];
@@ -649,8 +653,8 @@ async function renderDashboard(mode){
   const d = state.data;
   const opt = (arr, sel, lab) => '<option value="">' + esc(t('all')) + '</option>' + arr.map((x) => '<option value="' + x.id + '"' + (x.id === sel ? ' selected' : '') + '>' + esc(lab(x)) + '</option>').join('');
   $('#view').innerHTML =
-    '<div class="row" style="justify-content:space-between;align-items:center;margin:2px 0 10px"><h1 style="font-size:20px">' + esc(mode === 'exec' ? t('exec_dashboard') : t('loc_dashboard')) + '</h1>' +
-      (can('loc_dashboard') && can('exec_dashboard') ? '<div class="seg" id="fMode" role="group" style="min-width:240px"><button type="button" data-m="dash" aria-pressed="' + (mode !== 'exec') + '">' + esc(t('my_locations')) + '</button><button type="button" data-m="exec" aria-pressed="' + (mode === 'exec') + '">' + esc(t('whole_site')) + '</button></div>' : '') + '</div>' +
+    '<div class="row" style="justify-content:space-between;align-items:center;margin:2px 0 10px"><h1 style="font-size:20px">' + esc(t('loc_dashboard')) + '</h1>' +
+      (can('loc_dashboard') && can('exec_dashboard') ? '<div class="seg" id="fMode" role="group" style="min-width:240px"><button type="button" data-m="dash" aria-pressed="true">' + esc(t('my_locations')) + '</button><button type="button" data-m="exec" aria-pressed="false">' + esc(t('whole_site')) + '</button></div>' : '') + '</div>' +
     '<div class="filters" id="dFilters">' +
       '<button type="button" class="fslim" id="fSlim" aria-label="' + esc(t('show_filters')) + '"></button>' +
       '<div class="row">' +
@@ -671,9 +675,9 @@ async function renderDashboard(mode){
       '</div></details>' +
     '</div><div id="dashBody">' + skeleton() + '</div>';
 
-  const reload = () => renderDashboard(mode);
+  const reload = () => renderDashboard();
   slimFilters(f, locs);
-  const fm = $('#fMode'); if(fm) fm.addEventListener('click', (e) => { const b = e.target.closest('[data-m]'); if(b && b.dataset.m !== (mode === 'exec' ? 'exec' : 'dash')) go(b.dataset.m); });
+  const fm = $('#fMode'); if(fm) fm.addEventListener('click', (e) => { const b = e.target.closest('[data-m]'); if(b && b.dataset.m !== 'dash') go(b.dataset.m); });
   $('#fRange').addEventListener('change', (e) => { f.range = e.target.value; if(f.range === 'custom' && !f.from){ f.from = addDays(todayStr(), -6); f.to = todayStr(); } reload(); });
   const fc = $('#fCustom');
   fc.addEventListener('change', () => { f.from = $('#fFrom').value; f.to = $('#fTo').value; if(f.from && f.to && f.from <= f.to) reload(); });
@@ -686,8 +690,8 @@ async function renderDashboard(mode){
   const filt = { from, to, locations: f.locations, trade_id: f.trade_id, activity_id: f.activity_id, agency_id: f.agency_id, shift: f.shift, approved_only: f.approved_only };
   let r;
   try{ r = await rpc('dashboard', { p_site: state.siteId, p_mode: mode, f: filt }); }
-  catch(e){ if(state.view === (mode === 'exec' ? 'exec' : 'dash')) $('#dashBody').innerHTML = '<div class="card empty">' + esc(errText(e)) + '</div>'; return; }
-  if(state.view !== (mode === 'exec' ? 'exec' : 'dash')) return;
+  catch(e){ if(state.view === 'dash') $('#dashBody').innerHTML = '<div class="card empty">' + esc(errText(e)) + '</div>'; return; }
+  if(state.view !== 'dash') return;
   if(r.first_report && f.firstReport !== r.first_report){ f.firstReport = r.first_report; if(f.range === 'ptd'){ reload(); return; } }
   dashState[mode].last = { r, filt };
   $('#dashBody').innerHTML = dashboardHtml(r, filt, mode);
@@ -721,7 +725,7 @@ function dashboardHtml(r, filt, mode){
   const oneDay = filt.from === filt.to;
   const lostPct = k.manhours ? (+k.lost_hours || 0) / k.manhours : null;
   const rangeTxt = oneDay ? fmtDate(filt.from) : fmtDate(filt.from) + ' – ' + fmtDate(filt.to);
-  let h = printHead(mode === 'exec' ? t('exec_dashboard') : t('loc_dashboard'), esc(rangeTxt)) +
+  let h = printHead(t('loc_dashboard'), esc(rangeTxt)) +
     '<div id="dMissing"></div><p class="mute" style="margin:0 0 8px">' + esc(rangeTxt) + (filt.approved_only ? ' · ' + esc(t('approved_only')) : '') + '</p>';
   const loc1 = (filt.locations || [])[0] || '';
   const reg = (extra) => ({ reg: Object.assign({ from: filt.from, to: filt.to, location: loc1 }, extra || {}) });
@@ -739,14 +743,9 @@ function dashboardHtml(r, filt, mode){
   h += stopsCardHtml(r.stops);
   h += missingPeopleHtml(r.missing_people) + returnedHtml(r.returned);
   h += unaccountedHtml(r.unaccounted, k.manhours);
-  if(mode === 'exec'){
-    h += '<div class="card"><h2>' + esc(t('location_comparison')) + '</h2><div class="scroll"><table><thead><tr><th>' + esc(t('location')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th class="n">' + esc(t('reports')) + '</th><th class="n">' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
-      (r.by_location || []).map((l) => '<tr class="tap"' + tapAttr(reg({ location: l.id }), l.name) + '><td>' + esc(l.name) + '</td><td class="n num">' + num(l.workers) + '</td><td class="n num">' + num(l.manhours) + '</td><td class="n num">' + num(l.reports) + '</td><td class="n">' + effBadge(l.eff) + '</td></tr>').join('') + '</tbody></table></div></div>';
-    h += '<div class="card"><h2>' + esc(t('agency_league')) + '</h2>' + ((r.by_agency || []).length ? '<div class="scroll"><table><thead><tr><th>#</th><th>' + esc(t('agency')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
-      r.by_agency.map((a, i) => '<tr><td class="num">' + (i + 1) + '</td><td>' + esc(a.name) + (a.kind ? ' <span class="mute">(' + esc(t('kind_' + a.kind)) + ')</span>' : '') + '</td><td class="n num">' + num(a.workers) + '</td><td class="n">' + effBadge(a.eff) + '</td></tr>').join('') + '</tbody></table></div>' : '<p class="mute">' + esc(t('no_data')) + '</p>') + '</div>';
-  }
+  h += '<div id="dGoing"></div>';   // build 5.2: the man-hours and the warning, for whoever is ticked for it
   h += '<div class="grid2">' +
-    '<div class="card"><h2>' + esc(t('labour_by_location')) + '</h2>' + barsHtml((r.by_location || []).filter((x) => x.workers > 0 || mode !== 'exec'), 'workers', 'name', false, (x) => num(x.workers), (x) => reg({ location: x.id })) + '</div>' +
+    '<div class="card"><h2>' + esc(t('labour_by_location')) + '</h2>' + barsHtml((r.by_location || []), 'workers', 'name', false, (x) => num(x.workers), (x) => reg({ location: x.id })) + '</div>' +
     '<div class="card"><h2>' + esc(t('labour_by_trade')) + '</h2>' + barsHtml(r.by_trade || [], 'workers', 'label', true, null, (x) => x.id ? reg({ extra: { trade_id: x.id }, extraLabel: x.label }) : null) + '</div></div>';
   h += '<div class="card" id="dActs"><h2>' + esc(t('prod_by_activity')) + ' <small>' + esc(t('worst_first')) + '</small></h2>' + ((r.by_activity || []).length ?
     '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('target')) + '</th><th class="n">' + esc(t('actual')) + '</th><th class="n">' + esc(t('eff_short')) + '</th></tr></thead><tbody>' +
@@ -927,7 +926,7 @@ function handleTap(el){
   if(o.plant) return openPlantReport(o.plant);
   if(o.qs){ qsState.tab = { quantities: 'qty', manhours: 'mh', delays: 'delays' }[o.qs] || 'qty'; if(o.month) qsState.month = o.month; return go('qs'); }
   if(o.reg) return goRegister(o.reg);
-  if(o.dash){ const m = state.view === 'exec' ? 'exec' : 'dash'; const f = dashState[m === 'exec' ? 'exec' : 'loc']; if(f){ Object.assign(f, o.dash); renderDashboard(m === 'exec' ? 'exec' : 'loc'); window.scrollTo(0, 0); } return; }
+  if(o.dash){ const f = dashState.loc; if(f){ Object.assign(f, o.dash); renderDashboard(); window.scrollTo(0, 0); } return; }
   if(o.go) return go(o.go);
   if(o.scroll){ const t2 = document.getElementById(o.scroll); if(t2) t2.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
 }
@@ -1712,8 +1711,8 @@ function bindEntry(){
     if(cb){ const i = +cb.closest('[data-i]').dataset.i, w = e.work[i], a = actById(w.activity_id);
       openCalc(a && a.unit, w.quantity, (v) => { w.quantity = v; saveDraft(); drawWork(); updateSum(); }); return; }
     const b = ev.target.closest('[data-del]'); if(!b) return; e.work.splice(+b.closest('[data-i]').dataset.i, 1); saveDraft(); drawWork(); updateSum(); });
-  // idle lines and machines
-  $('#eAddIdle').addEventListener('click', () => pickTiles(t('pick_idle'), state.data.idle_reasons, 'idle', (id) => {
+  // idle lines and machines. build 5.1: rework is not idle time: the engineer marks it when he checks the report
+  $('#eAddIdle').addEventListener('click', () => pickTiles(t('pick_idle'), state.data.idle_reasons.filter((x) => x.key !== 'rework'), 'idle', (id) => {
     e.idle.push({ reason_id: id, workers: '', hours: '', note: '', trades: {}, mt: {} }); saveDraft(); drawIdle(); updateSum();
     const ins = $$('#eIdleLines [data-k=hours]'); if(ins.length) ins[ins.length - 1].focus(); }));
   $('#eAddEquip').addEventListener('click', () => pickTiles(t('pick_equipment'), state.data.equipment || [], 'equipment', (id) => {
@@ -2072,7 +2071,7 @@ function editQueued(clientId){
   saveDraft(); go('new');
 }
 /* --------------------------------------------------------- report detail */
-async function openReport(id){
+async function openReport(id, toWork){
   let d;
   const m = openModal('<p class="empty">' + esc(t('loading')) + '</p>', null, { noFocus: true });
   try{ d = await rpc('get_report', { p_report: id }); }catch(e){ m.box.innerHTML = '<div class="mhead"><h2></h2><button class="close" data-close>×</button></div><p class="err">' + esc(errText(e)) + '</p>'; return; }
@@ -2103,9 +2102,9 @@ async function openReport(id){
       '<div class="kpi"><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(r.paid_mh != null ? +r.paid_mh : r.workers * hrs, 1) + '</b>' +
         ((d.late || []).length ? '<small>' + esc(num(r.workers) + ' × ' + num(hrs, 1) + ' ' + t('late_plus_extra', { n: (() => { const m = d.late.reduce((a, x) => a + x.workers * x.hours, 0); return (m < 0 ? '−' : '+') + num(Math.abs(m), 1); })() })) + '</small>' : '') + '</div></div>' +
     '<div class="card"><h2>' + esc(t('step_labour')) + '</h2><table><tbody>' + d.labour.map((l) => '<tr><td>' + picSpan('trade', l.key) + esc(L(l.labels, l.key)) + '</td><td class="n num">' + num(l.workers) + '</td></tr>').join('') + '</tbody></table></div>' +
-    '<div class="card"><h2>' + esc(t('step_work')) + '</h2>' + (d.work.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('quantity')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('hours')) + '</th>' + (seesNorms() ? '<th class="n">' + esc(t('target')) + '</th>' : '') + '<th>' + esc(t('eff_short')) + '</th></tr></thead><tbody>' +
+    '<div class="card" id="dWork"><h2>' + esc(t('step_work')) + '</h2>' + (d.work.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('quantity')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('hours')) + '</th>' + (seesNorms() ? '<th class="n">' + esc(t('target')) + '</th>' : '') + '<th>' + esc(t('eff_short')) + '</th></tr></thead><tbody>' +
       d.work.map((w) => '<tr><td>' + picSpan('activity', w.key) + esc(L(w.labels, w.key)) + ((w.trades || []).length ? '<br><small class="mute">' + w.trades.map((y) => esc(num(y.workers) + ' ' + L(y.labels, y.key))).join(' · ') + '</small>' : '') + '</td><td class="n num">' + (w.quantity == null ? '<span class="badge b-warn">?</span>' : num(w.quantity, 2)) + ' ' + esc(w.unit) + '</td><td class="n num">' + num(w.workers) + '</td><td class="n num">' + num(w.hours, 1) + '</td>' + (seesNorms() ? '<td class="n num">' + (w.target == null ? '–' : num(w.target, 1)) + '</td>' : '') + '<td>' + effBadge(w.eff, w.rate == null) + '</td></tr>').join('') +
-      '</tbody></table></div>' : '<p class="mute">' + esc(t('no_work_yet')) + '</p>') + '</div>' +
+      '</tbody></table></div>' + d.work.map((w) => reworkRow(w, can_.rework)).join('') : '<p class="mute">' + esc(t('no_work_yet')) + '</p>') + '</div>' +
     '<div class="card"><h2>⏸️ ' + esc(t('step_idle_b3')) + '</h2>' + ((d.idle || []).length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('idle_cause')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('hours')) + '</th><th class="n">' + esc(t('lost_mh_short')) + '</th></tr></thead><tbody>' +
         d.idle.map((x) => '<tr><td>' + picSpan('idle', x.key) + esc(x.key ? L(x.labels, x.key) : t('idle_no_reason')) + (x.trade_key ? '<br><b>' + esc(L(x.trade_labels, x.trade_key)) + '</b>' : '') + (x.note ? '<br><span class="mute">' + esc(x.note) + '</span>' : '') + '</td><td class="n num">' + num(x.workers) + '</td><td class="n num">' + num(x.hours, 1) + '</td><td class="n num"><b>' + num(x.lost, 1) + '</b></td></tr>').join('') +
         '</tbody></table></div>' : '<p class="mute" style="margin:0">' + esc(t('no_idle')) + '</p>') + '</div>' +
@@ -2129,6 +2128,7 @@ async function openReport(id){
       '<button class="btn grow" data-act="print">🖨 ' + esc(t('print_pdf')) + '</button>' +
       (isAdmin() ? '<button class="btn d grow" data-act="delete">🗑 ' + esc(t('delete')) + '</button>' : '') + '</div>';
   drawComments($('#dCom', m.box), { report_id: r.id });
+  if(toWork) $('#dWork', m.box).scrollIntoView({ block: 'center' });   // build 5.1: back where the rework was marked
   // photos: private, so each gets a short-lived link
   // files: listed straight away, each opens through its own short-lived link
   const files = d.photos.filter((p) => !/^image\//.test(p.mime || 'image/jpeg'));
@@ -2141,6 +2141,8 @@ async function openReport(id){
     const fb = e.target.closest('[data-open]');
     if(fb){ const w = window.open('', '_blank'); const { data } = await sb.storage.from('report-photos').createSignedUrl(fb.dataset.open, 600).catch(() => ({}));
       if(data && data.signedUrl){ if(w) w.location = data.signedUrl; else location.href = data.signedUrl; } else { if(w) w.close(); toast(t('e_OFFLINE')); } return; }
+    const rw = e.target.closest('[data-rework]');
+    if(rw){ reworkForm(r, d.work.find((w) => w.work_id === rw.dataset.rework), () => { m.close(); openReport(r.id, true); }); return; }
     const b = e.target.closest('[data-act]'); if(!b) return;
     const a = b.dataset.act;
     if(a === 'print'){ document.body.classList.add('printing-modal'); window.print(); setTimeout(() => document.body.classList.remove('printing-modal'), 500); return; }
@@ -2179,6 +2181,69 @@ async function openReport(id){
     }
     signOff(r, a, () => { m.close(); openReport(r.id); if(state.view === 'reg') renderRegister(); });
   });
+}
+
+/* ------------------------------------------------------ build 5.1: rework */
+// The foreman only logs the work. Whoever checks the report says how much of a line was rework, and of which earlier work.
+const RW_REASONS = ['poor', 'damaged', 'drawing', 'other'];
+const rwFirst = (f) => [fmtDate(f.date), f.floor, f.author].filter(Boolean).join(' · ');
+function reworkRow(w, mayMark){
+  const k = w.rework, u = ' ' + w.unit, name = picSpan('activity', w.key) + esc(L(w.labels, w.key));
+  if(k && seesNorms()) return '<div class="rwbox"><b>' + name + '<br>🔁 ' + esc(t('rw_line', { n: num(k.qty, 2) + u, m: num(w.quantity, 2) + u })) + '</b>' + (k.reason ? ' · ' + esc(t('rw_r_' + k.reason)) : '') +
+    '<p>' + esc(!k.of ? t('rw_old') : k.first ? t('rw_first', { x: rwFirst(k.first) }) : t('rw_first_gone')) + ' <span class="mute">· ' + esc(t('rw_by', { n: k.by || '' })) + '</span></p>' +
+    (mayMark ? '<button type="button" class="btn s noprint" data-rework="' + w.work_id + '">✎ ' + esc(t('rw_change')) + '</button>' : '') + '</div>';
+  if(k || !mayMark || !(+w.quantity > 0)) return '';
+  return '<div class="rwask noprint' + (w.rework_hint ? ' rwhint' : '') + '"><span>' + name + ' · ' + esc(num(w.quantity, 2) + u) + (w.rework_hint ? '<br><b>' + esc(t('rw_hint')) + '</b>' : '') + '</span>' +
+    '<button type="button" class="btn s" data-rework="' + w.work_id + '">🔁 ' + esc(t('rw_mark')) + '</button></div>';
+}
+async function reworkForm(r, w, done){
+  if(!w) return;
+  const k = w.rework, v = { qty: String(k ? +k.qty : +w.quantity), of: k ? k.of : undefined, first: k ? k.first : null, reason: k ? k.reason : null };
+  let list = null, step = k ? 'form' : 'pick', busy = false;
+  const m = openModal('', null, { noFocus: true });
+  const head = (s) => '<div class="mhead"><h2>' + esc(s) + '</h2><button class="close" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
+    '<p class="mute" style="margin:-4px 0 10px">' + picSpan('activity', w.key) + esc(L(w.labels, w.key)) + ' · ' + esc(num(w.quantity, 2) + ' ' + w.unit) + '</p>';
+  function pick(){
+    step = 'pick';
+    m.box.innerHTML = head(t('rw_which')) + (list ? '<div class="rwlist">' + list.map((x) => '<button type="button" class="rwpick" data-of="' + x.id + '"><span><b>' + esc(fmtDate(x.date)) + (x.floor ? ' · ' + esc(x.floor) : '') + '</b><b class="num">' + num(x.quantity, 2) + ' ' + esc(w.unit) + '</b></span>' +
+        '<small>' + esc(x.author) + (+x.redone ? ' · ' + esc(t('rw_already', { n: num(x.redone, 2) + ' ' + w.unit })) : '') + '</small></button>').join('') +
+        (list.length ? '' : '<p class="mute">' + esc(t('rw_none')) + '</p>') + '<button type="button" class="btn ghost" data-of="">' + esc(t('rw_old')) + '</button></div>' : '<p class="empty">' + esc(t('loading')) + '</p>');
+  }
+  function note(){
+    const q = parseFloat(v.qty), el = $('#rwNote', m.box), mh = w.workers * w.hours, u = ' ' + w.unit;
+    const bad = !(q > 0) || q > +w.quantity, over = !bad && v.first && q > +v.first.quantity;
+    el.className = bad || over ? 'err' : 'hint';
+    el.textContent = !(q > 0) ? t('rw_need_qty') : bad ? t('rw_too_much', { n: num(w.quantity, 2) + u }) : over ? t('rw_over_first', { n: num(v.first.quantity, 2) + u }) :
+      t('rw_hours', { n: num(mh * q / w.quantity, 1), m: num(mh, 1) }) + (q < +w.quantity ? ' ' + t('rw_rest', { n: num(w.quantity - q, 2) + u }) : '');
+    $('#rwSave', m.box).disabled = bad || busy;
+  }
+  function form(){
+    step = 'form';
+    m.box.innerHTML = head(t('rw_title')) +
+      '<div class="rwbox"><b>' + esc(v.of ? v.first ? t('rw_first', { x: rwFirst(v.first) }) : t('rw_first_gone') : t('rw_old')) + '</b><br><button type="button" class="btn s" id="rwBack">' + esc(t('rw_other')) + '</button></div>' +
+      '<label class="f" for="rwQty" style="margin-top:12px">' + esc(t('rw_how_much', { n: num(w.quantity, 2) + ' ' + w.unit })) + '</label><input type="number" inputmode="decimal" min="0" step="any" id="rwQty" value="' + esc(v.qty) + '"><p id="rwNote" role="status"></p>' +
+      '<label class="f" style="margin-top:12px">' + esc(t('rw_why')) + ' <span class="mute">(' + esc(t('optional')) + ')</span></label><div class="rwwhy">' +
+        RW_REASONS.map((x) => '<button type="button" class="chip" data-why="' + x + '" aria-pressed="' + (v.reason === x) + '">' + esc(t('rw_r_' + x)) + '</button>').join('') + '</div>' +
+      '<p class="err" id="rwErr" role="alert"></p><div class="row"><button type="button" class="btn p grow" id="rwSave">' + esc(t('save')) + '</button>' + (k ? '<button type="button" class="btn d grow" id="rwClear">' + esc(t('rw_not')) + '</button>' : '') + '</div>';
+    $('#rwQty', m.box).addEventListener('input', (e) => { v.qty = e.target.value; note(); });
+    note();
+  }
+  async function save(qty){
+    if(busy) return; busy = true;
+    try{ await rpc('mark_rework', { p_work: w.work_id, p: { qty, of: v.of || null, reason: v.reason || null } }); m.close(); toast(t('saved')); done(); }
+    catch(e){ busy = false; const el = $('#rwErr', m.box); if(el) el.textContent = errText(e); note(); }
+  }
+  m.box.addEventListener('click', (e) => {
+    const o = e.target.closest('[data-of]'), y = e.target.closest('[data-why]');
+    if(o){ v.of = o.dataset.of || null; v.first = list && list.find((x) => x.id === v.of) || null; form(); return; }
+    if(y){ v.reason = v.reason === y.dataset.why ? null : y.dataset.why; $$('[data-why]', m.box).forEach((x) => x.setAttribute('aria-pressed', x.dataset.why === v.reason)); return; }
+    if(e.target.closest('#rwBack')) pick();
+    else if(e.target.closest('#rwSave')) save(parseFloat(v.qty));
+    else if(e.target.closest('#rwClear')) save(0);
+  });
+  if(step === 'form') form(); else pick();
+  try{ list = await rpc('rework_choices', { p_work: w.work_id }); if(step === 'pick') pick(); }
+  catch(e){ m.box.innerHTML = head(t('rw_which')) + '<p class="err">' + esc(errText(e)) + '</p>'; }
 }
 
 /* ------------------------------------------------------ signed sign-off */
@@ -2565,6 +2630,7 @@ function adminSettings(el){
     group(t('sg_rules'), t('sg_rules_sub'),
       '<label class="chk"><input type="checkbox" id="ssPhotos"' + (S.photos_required ? ' checked' : '') + '> ' + esc(t('rule_photos')) + helpBtn('h_s_photos') + '</label>' +
       '<div style="max-width:320px"><label class="f" for="ssIdle">' + esc(t('rule_idle')) + helpBtn('h_s_idle') + '</label><input id="ssIdle" type="number" inputmode="numeric" min="1" max="100" placeholder="' + esc(t('off')) + '" value="' + esc(S.idle_remark_pct ?? '') + '"></div>' +
+      '<div style="max-width:320px"><label class="f" for="ssOver">' + esc(t('rule_over')) + '</label><input id="ssOver" type="number" inputmode="numeric" min="1" max="100" placeholder="' + esc(t('off')) + '" value="' + esc(S.over_plan_pct ?? '') + '"></div>' +
       '<p class="hint">' + esc(t('rules_help')) + '</p>' +
       '<label class="chk"><input type="checkbox" id="ssQs"' + (S.qs_screen ? ' checked' : '') + '> ' + esc(t('rule_qs_screen')) + '</label><p class="hint" style="margin:0">' + esc(t('rule_qs_screen_help')) + '</p>' +
         '<label class="chk"><input type="checkbox" id="ssAllLab"' + (S.report_all_labour ? ' checked' : '') + '> ' + esc(t('rule_all_labour')) + '</label><p class="hint" style="margin:0">' + esc(t('rule_all_labour_help')) + '</p>') +
@@ -2588,6 +2654,7 @@ function adminSettings(el){
   $('#ssSave', el).addEventListener('click', async () => {
     const err = $('#ssErr', el); err.textContent = '';
     const p = { logo, photos_required: $('#ssPhotos', el).checked, idle_remark_pct: $('#ssIdle', el).value.trim(), default_language: $('#ssLang', el).value, midday_break: $('#ssBreak', el).checked, plant_team: $('#ssPlant', el).checked };
+    p.over_plan_pct = $('#ssOver', el).value.trim();
     p.qs_screen = $('#ssQs', el).checked; p.report_all_labour = $('#ssAllLab', el).checked;
     if($('#ssLevel', el)) p.reports_by_level = $('#ssLevel', el).checked;
     if($('#ssUnits', el)){ const u = [...new Set($('#ssUnits', el).value.split(',').map((x) => x.trim()).filter(Boolean))];
