@@ -198,7 +198,7 @@ async function newPage(){
     await shot(page, '04-people'); await fits(page, 'people');
     await page.click('#aTabs [data-tab=ticks]'); await page.waitForSelector('.perm-grid');
     const nperm = (await A('select count(*)::int n from public.permission_keys'))[0].n;
-    ok('the ticks grid shows every permission for 9 roles', (await page.$$('.perm-grid input[type=checkbox]')).length === nperm * 9);
+    ok('4.7: the ticks grid shows every permission for 9 roles, without the 3 QS ticks while that screen is off', (await page.$$('.perm-grid input[type=checkbox]')).length === (nperm - 3) * 9);
     ok('foremen and charge hands have no dashboard by default', (await A("select count(*)::int n from public.role_permissions rp join public.sites s on s.id = rp.site_id where s.code = 'WF' and rp.perm = 'loc_dashboard' and rp.role in ('chargehand','super_foreman') and rp.allowed"))[0].n === 0);
     await page.click('#aTabs [data-tab=lists]'); await page.waitForSelector('[data-fold=list-agencies]');
     ok('4.0: admin lists start folded', !(await page.$eval('[data-fold=list-agencies]', (d) => d.open)));
@@ -590,7 +590,7 @@ async function newPage(){
     // ------------------------------------------------------------- executive
     await signIn(page, 'x400'); await page.waitForSelector('nav:visible [data-v=more]');
     const xnav = await page.$$eval('nav:visible button > span.lbl', (els) => els.map((e) => e.textContent));
-    ok('executive nav: Home, Reports, Dashboard, QS, More', xnav.join('|') === 'Home|Reports|Dashboard|QS|More', xnav.join('|'));
+    ok('4.7: executive nav: Home, Reports, Dashboard, More (no QS)', xnav.join('|') === 'Home|Reports|Dashboard|More', xnav.join('|'));
     await page.click('nav:visible [data-v=dash]'); await page.waitForSelector('#fMode [data-m=exec]');
     await page.click('#fMode [data-m=exec]'); await page.waitForFunction(() => document.querySelector('#dashBody') && document.querySelector('#dashBody').textContent.includes('Tower B'));
     ok('on a phone the comparison tables show too (target vs actual on every screen)', !!(await page.$('#dashBody table')));
@@ -617,6 +617,36 @@ async function newPage(){
     await ctx.close();
 
     // ------------------------------------------------------- quantity surveyor
+    ({ page, ctx } = await newPage());
+    await page.setViewportSize({ width: 360, height: 740 });
+    // build 4.7: the QS screen is off by default, everywhere
+    await signIn(page, 'q600'); await page.waitForSelector('nav:visible [data-v=more]'); await page.waitForTimeout(700);
+    ok('4.7: with the QS screen off, the QS has no QS button', !(await page.$('nav [data-v=qs]')));
+    await page.click('nav:visible [data-v=more]'); await page.waitForSelector('[data-go=help]');
+    ok('4.7: More has Labour rates but no QS screen', !(await page.$('#view [data-go=qs]')) && !!(await page.$('#view [data-go=rates]')));
+    await page.click('[data-go=rates]'); await page.waitForSelector('#rates .card'); await shot(page, '47-rates');
+    ok('4.7: the labour rates open and do not mention the QS', !/QS/.test(await text(page, '#view')), (await text(page, '#view')).match(/.{30}QS.{30}/)?.[0]);
+    await page.click('nav:visible [data-v=more]'); await page.click('[data-go=help]'); await page.waitForSelector('#hpRole');
+    ok('4.7: the QS help page leaves the hidden screen out', /Labour rates/.test(await text(page, '.help-cols')) && !/QS ›|Sign statement|BOQ/.test(await text(page, '#view')));
+    await shot(page, '47-qs-help');
+    await page.evaluate(() => go('qs')); await page.waitForTimeout(500);
+    ok('4.7: the hidden screen cannot be opened another way', !(await page.$('#qsTabs')));
+    await signOutUI(page); await ctx.close();
+    ({ page, ctx } = await newPage());
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await signIn(page, 'p900'); await page.waitForSelector('#hTiles .htile'); await page.waitForTimeout(700);
+    ok('4.7: the PM has no QS button or QS tile', !(await page.$('nav [data-v=qs]')) && !(await text(page, '#view')).includes('QS'));
+    await page.click('nav:visible [data-v=inbox]'); await page.waitForSelector('#ibWho');
+    ok('4.7: the PM\'s Reports tab has no QS statements', !(await text(page, '#view')).includes('QS'), await text(page, '#view')); await shot(page, '47-pm-reports');
+    await signOutUI(page);
+    await signIn(page, 'abdul@example.com'); await page.waitForSelector('nav:visible [data-v=more]'); await page.click('nav:visible [data-v=more]'); await page.click('[data-go=admin]');
+    await page.waitForSelector('#ssSave'); await page.evaluate(() => { document.querySelector('#ssQs').closest('details').open = true; });
+    ok('4.7: the setting starts unticked', !(await page.$eval('#ssQs', (c) => c.checked)));
+    await page.$eval('#ssQs', (c) => c.scrollIntoView({ block: 'center' })); await page.waitForTimeout(200); if(shots) await page.screenshot({ path: path.join(shots, '47-setting.png') });
+    await page.check('#ssQs'); await page.click('#ssSave');
+    await page.waitForFunction(() => document.querySelector('#toast').textContent === 'Saved');
+    ok('4.7: an admin turns the QS screen on', (await A("select qs_screen from public.sites where code = 'WF'"))[0].qs_screen === true);
+    await ctx.close();
     ({ page, ctx } = await newPage());
     await page.setViewportSize({ width: 360, height: 740 });
     await signIn(page, 'q600'); await page.waitForSelector('nav:visible [data-v=qs]');

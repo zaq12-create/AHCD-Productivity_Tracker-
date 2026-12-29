@@ -3,7 +3,7 @@
    Every read and write goes through a database function (see sql/001_setup.sql),
    so the rules live in one place and each screen needs one request. */
 'use strict';
-const APP_BUILD = '4.6';
+const APP_BUILD = '4.7';
 const CFG = window.WF_CONFIG || {};
 const sb = window.supabase.createClient(CFG.url, CFG.anonKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'wf-auth' }
@@ -54,7 +54,12 @@ const store = {
 /* -------------------------------------------------------------- languages */
 const LANGS = [['en', 'English'], ['hi', 'हिन्दी'], ['ur', 'اردو'], ['ar', 'العربية']];
 let lang = store.get('wf-lang', 'en');
+// build 4.7: the QS screen is a site setting, off unless an admin turns it on
+const qsOn = () => !!(state.data && state.data.settings && state.data.settings.qs_screen);
+const QS_PERMS = ['qs_view', 'qs_edit', 'qs_approve'];
+const shownPerms = (list) => (list || []).filter((k) => qsOn() || !QS_PERMS.includes(k.key));
 function t(key, vars){
+  if(window.WF_LANG.en[key + '_noqs'] && !qsOn()) key += '_noqs';   // wording that leaves the QS screen out
   let s = (window.WF_LANG[lang] && window.WF_LANG[lang][key]) || window.WF_LANG.en[key] || key;
   if(vars) for(const k in vars) s = s.split('{' + k + '}').join(vars[k]);
   return s;
@@ -1025,7 +1030,7 @@ function apprTiles(a){
   if(!a) return '';
   const out = [];
   if(+a.rollups || can('send_back')) out.push('<div class="htile tap ' + (+a.rollups ? 'b-warn' : 'b-good') + '"' + tapAttr({ go: 'rollups' }, t('appr_rollups')) + '><span class="pic" aria-hidden="true">🗂</span><b class="num">' + num(+a.rollups || 0) + '</b><span>' + esc(t('appr_rollups')) + '</span></div>');
-  if(+a.qs || can('qs_approve')) out.push('<div class="htile tap ' + (+a.qs ? 'b-warn' : 'b-good') + '"' + tapAttr({ go: 'qs' }, t('appr_qs')) + '><span class="pic" aria-hidden="true">📐</span><b class="num">' + num(+a.qs || 0) + '</b><span>' + esc(t('appr_qs')) + '</span></div>');
+  if(qsOn() && (+a.qs || can('qs_approve'))) out.push('<div class="htile tap ' + (+a.qs ? 'b-warn' : 'b-good') + '"' + tapAttr({ go: 'qs' }, t('appr_qs')) + '><span class="pic" aria-hidden="true">📐</span><b class="num">' + num(+a.qs || 0) + '</b><span>' + esc(t('appr_qs')) + '</span></div>');
   if(+a.norms) out.push('<div class="htile tap b-warn"' + tapAttr({ go: 'norms' }, t('appr_norms')) + '><span class="pic" aria-hidden="true">📏</span><b class="num">' + num(+a.norms) + '</b><span>' + esc(t('appr_norms')) + '</span></div>');
   return out.slice(0, 2).join('');
 }
@@ -2549,7 +2554,8 @@ function adminSettings(el){
     group(t('sg_rules'), t('sg_rules_sub'),
       '<label class="chk"><input type="checkbox" id="ssPhotos"' + (S.photos_required ? ' checked' : '') + '> ' + esc(t('rule_photos')) + helpBtn('h_s_photos') + '</label>' +
       '<div style="max-width:320px"><label class="f" for="ssIdle">' + esc(t('rule_idle')) + helpBtn('h_s_idle') + '</label><input id="ssIdle" type="number" inputmode="numeric" min="1" max="100" placeholder="' + esc(t('off')) + '" value="' + esc(S.idle_remark_pct ?? '') + '"></div>' +
-      '<p class="hint">' + esc(t('rules_help')) + '</p>') +
+      '<p class="hint">' + esc(t('rules_help')) + '</p>' +
+      '<label class="chk"><input type="checkbox" id="ssQs"' + (S.qs_screen ? ' checked' : '') + '> ' + esc(t('rule_qs_screen')) + '</label><p class="hint" style="margin:0">' + esc(t('rule_qs_screen_help')) + '</p>') +
     group('🌡️ ' + t('sg_weather'), t('sg_weather_sub'),
       '<div class="row">' + inp('ssLat', 'latitude', t('latitude'), '25.69', 12, 'h_s_position') + inp('ssLon', 'longitude', t('longitude'), '55.78', 12, 'h_s_position') + '</div>' +
       '<p class="hint">' + esc(t('position_help')) + '</p>' +
@@ -2570,6 +2576,7 @@ function adminSettings(el){
   $('#ssSave', el).addEventListener('click', async () => {
     const err = $('#ssErr', el); err.textContent = '';
     const p = { logo, photos_required: $('#ssPhotos', el).checked, idle_remark_pct: $('#ssIdle', el).value.trim(), default_language: $('#ssLang', el).value, midday_break: $('#ssBreak', el).checked, plant_team: $('#ssPlant', el).checked };
+    p.qs_screen = $('#ssQs', el).checked;
     if($('#ssLevel', el)) p.reports_by_level = $('#ssLevel', el).checked;
     if($('#ssUnits', el)){ const u = [...new Set($('#ssUnits', el).value.split(',').map((x) => x.trim()).filter(Boolean))];
       if(!u.length || u.length > 40 || u.some((x) => x.length > 12)){ err.textContent = t('units_bad'); return; } p.units = u; }
@@ -2621,7 +2628,7 @@ function personForm(p){
     '<label class="row" style="align-items:center;gap:8px;margin-top:10px;min-height:44px"><input type="checkbox" id="pfAdmin"' + (p && p.is_admin ? ' checked' : '') + '> ' + esc(t('site_admin_tick')) + '</label>' +
     (isNew ? '' :
       '<details class="more"><summary>' + esc(t('own_ticks')) + '</summary><p class="hint">' + esc(t('own_ticks_help')) + '</p><table><tbody>' +
-        A.permission_keys.map((k) => { const o = p.overrides[k.key]; const roleVal = A.role_permissions[p.role + ':' + k.key];
+        shownPerms(A.permission_keys).map((k) => { const o = p.overrides[k.key]; const roleVal = A.role_permissions[p.role + ':' + k.key];
           return '<tr><td>' + esc(t('perm_' + k.key)) + '</td><td><select data-perm="' + k.key + '" style="min-width:150px"><option value=""' + (o === undefined ? ' selected' : '') + '>' + esc(t('as_role', { v: roleVal ? t('yes') : t('no') })) + '</option><option value="1"' + (o === true ? ' selected' : '') + '>' + esc(t('yes')) + '</option><option value="0"' + (o === false ? ' selected' : '') + '>' + esc(t('no')) + '</option></select></td></tr>'; }).join('') +
         '</tbody></table></details>' +
       '<button class="btn block" id="pfQr" style="margin-top:10px">📱 ' + esc(t('qr_button')) + '</button>' +
@@ -2666,7 +2673,7 @@ function personForm(p){
 function adminTicks(el){
   const A = adminData;
   el.innerHTML = '<p class="mute" style="margin-top:0">' + esc(t('ticks_help')) + '</p><p class="phone-only hint">💻 ' + esc(t('ticks_on_computer')) + '</p><div class="sheet"><table class="perm-grid" style="min-width:860px"><thead><tr><th>' + esc(t('permission')) + '</th>' + ROLES.map((r) => '<th>' + esc(roleName(r)) + '</th>').join('') + '</tr></thead><tbody>' +
-    A.permission_keys.map((k) => '<tr><td>' + esc(t('perm_' + k.key)) + '</td>' + ROLES.map((r) => '<td><input type="checkbox" aria-label="' + esc(roleName(r) + ': ' + t('perm_' + k.key)) + '" data-role="' + r + '" data-perm="' + k.key + '"' + (A.role_permissions[r + ':' + k.key] ? ' checked' : '') + '></td>').join('') + '</tr>').join('') +
+    shownPerms(A.permission_keys).map((k) => '<tr><td>' + esc(t('perm_' + k.key)) + '</td>' + ROLES.map((r) => '<td><input type="checkbox" aria-label="' + esc(roleName(r) + ': ' + t('perm_' + k.key)) + '" data-role="' + r + '" data-perm="' + k.key + '"' + (A.role_permissions[r + ':' + k.key] ? ' checked' : '') + '></td>').join('') + '</tr>').join('') +
     '</tbody></table></div>';
   el.addEventListener('change', async (e) => {
     const c = e.target.closest('input[data-role]'); if(!c) return;

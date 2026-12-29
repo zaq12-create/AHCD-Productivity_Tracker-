@@ -777,6 +777,15 @@ select t.ok('the QS role has a row for every tick on every site',
 select t.ok('QS screen is on for QS, project manager and executive only', (select array_agg(role order by role) from public.role_permissions
   where site_id = t.id('wf') and perm = 'qs_view' and allowed) = array['executive','project_manager','quantity_surveyor']);
 insert into t.ids values ('c_qs', gen_random_uuid());
+-- build 4.7: the QS screen is off until an admin turns it on
+select t.ok('4.7: the QS screen is off by default', not exists (select 1 from public.sites where qs_screen));
+select t.login(t.id('qs'));
+select t.fails('4.7: while it is off, the QS cannot open it', $q$ select public.qs_boq(t.id('wf')) $q$, 'NOT_ALLOWED');
+select t.logout();
+select t.login(t.id('admin'));
+select t.fails('4.7: nor can an admin', $q$ select public.qs_quantities(t.id('wf'), current_date - 3, current_date) $q$, 'NOT_ALLOWED');
+select t.ok('4.7: an admin turns it on in Site settings', (public.admin_save_site_settings(t.id('wf'), '{"qs_screen":true}') ->> 'qs_screen')::boolean);
+select t.logout();
 select t.login(t.id('qs'));
 select t.fails('a QS does not send crew reports', $q$ select public.save_report(t.report(t.id('c_qs'), t.id('loc_ta')) || '{"attachments":1}') $q$, 'NOT_ALLOWED_SUBMIT');
 do $$ declare b jsonb; q jsonb; m jsonb; d date := (now() at time zone 'Asia/Dubai')::date; begin
@@ -1599,3 +1608,28 @@ do $$ declare c jsonb; d date := (now() at time zone 'Asia/Dubai')::date; begin
     exists (select 1 from jsonb_array_elements(c -> 'own') x where (x ->> 'id')::uuid = t.id('eown') and not (x ->> 'mine')::boolean and x ? 'engineer'));
 end $$;
 select t.logout();
+
+-- ================================================================ build 4.7: turning the QS screen off again
+select t.login(t.id('admin'));
+select t.ok('4.7: saving other settings leaves the QS screen as it was', (public.admin_save_site_settings(t.id('wf'), '{"client":"Al Hamra"}') ->> 'qs_screen')::boolean);
+select t.fails('4.7: with the screen on, signed man-hours lock the rates', $q$ select public.admin_save_rate(t.id('wf'), jsonb_build_object('trade_id', t.id('trade_carp'), 'rate', 9, 'from', current_date)) $q$, 'RATE_SIGNED');
+select t.logout();
+create table t.qs_before as select (select count(*) from public.qs_signoffs) s, (select count(*) from public.activity_boq) b;
+insert into public.qs_signoffs (site_id, kind, from_date, to_date, signature, user_id, name) values (t.id('wf'), 'quantities', current_date - 90, current_date - 80, t.sig(), t.id('qs'), 'Quantity Q');
+insert into t.ids select 'qs47', id from public.qs_signoffs where from_date = current_date - 90;
+select t.login(t.id('pm'));
+select t.ok('4.7: with the screen on, the PM sees a statement waiting', (public.my_approvals(t.id('wf')) ->> 'qs')::int >= 1);
+select t.logout();
+select t.login(t.id('admin'));
+do $$ begin perform public.admin_save_site_settings(t.id('wf'), '{"qs_screen":false}'); end $$;
+do $$ begin perform public.admin_save_rate(t.id('wf'), jsonb_build_object('trade_id', t.id('trade_carp'), 'rate', 9, 'from', current_date));
+  perform t.ok('4.7: with the screen off, signed statements do not lock the rates', exists (select 1 from public.labour_rates where site_id = t.id('wf') and trade_id = t.id('trade_carp') and rate = 9)); end $$;
+select t.logout();
+select t.login(t.id('pm'));
+select t.ok('4.7: with the screen off, no statement waits for the PM', (public.my_approvals(t.id('wf')) ->> 'qs')::int = 0);
+select t.fails('4.7: nor can one be approved', $q$ select public.qs_review(t.id('qs47'), 'approve', t.sig(), '') $q$, 'NOT_ALLOWED');
+select t.logout();
+select t.login(t.id('qs'));
+select t.fails('4.7: with the screen off, nothing can be signed', $q$ select public.qs_sign(t.id('wf'), jsonb_build_object('kind', 'delays', 'from', current_date - 3, 'to', current_date, 'signature', t.sig())) $q$, 'NOT_ALLOWED');
+select t.logout();
+select t.ok('4.7: nothing was deleted', (select count(*) from public.qs_signoffs) = (select s + 1 from t.qs_before) and (select count(*) from public.activity_boq) = (select b from t.qs_before));

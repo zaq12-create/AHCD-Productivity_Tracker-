@@ -473,6 +473,8 @@ alter table public.sites add column if not exists plant_team boolean not null de
 -- build 4.5: each Reports tab shows what comes up to that person (engineer: crew reports; construction manager:
 -- engineers' area reports; PM and executives: the manager report, plant and QS reports). Off: everyone sees crew reports.
 alter table public.sites add column if not exists reports_by_level boolean not null default true;
+-- build 4.7: the QS screen (BOQ quantities, man-hours statements, delay record) is off unless a site turns it on
+alter table public.sites add column if not exists qs_screen boolean not null default false;
 -- build 4.6: the units an activity can be measured in, picked from a list that admin keeps
 alter table public.sites add column if not exists units text[] not null default array['m²','m³','m','kg','t','no','set','bag'];
 alter table public.sites add column if not exists plant_due_time time;
@@ -2043,7 +2045,7 @@ begin
     update public.sites n set logo = v_src.logo, client = v_src.client, main_contractor = v_src.main_contractor, consultant = v_src.consultant,
       default_language = v_src.default_language, default_hours = v_src.default_hours, cutoff_time = v_src.cutoff_time,
       photos_required = v_src.photos_required, idle_remark_pct = v_src.idle_remark_pct, latitude = v_src.latitude, longitude = v_src.longitude,
-      midday_break = v_src.midday_break, plant_team = v_src.plant_team, plant_due_time = v_src.plant_due_time, settings_updated_at = now(), settings_updated_by = (select full_name from public.profiles where id = (select auth.uid()))
+      midday_break = v_src.midday_break, plant_team = v_src.plant_team, qs_screen = v_src.qs_screen, plant_due_time = v_src.plant_due_time, settings_updated_at = now(), settings_updated_by = (select full_name from public.profiles where id = (select auth.uid()))
     where n.id = v_id;
   end if;
   if coalesce((c ->> 'locations')::boolean, false) then
@@ -2326,7 +2328,7 @@ returns jsonb language sql stable set search_path = '' as $$
     'default_hours', s.default_hours, 'cutoff_time', to_char(s.cutoff_time, 'HH24:MI'), 'photos_required', s.photos_required,
     'idle_remark_pct', s.idle_remark_pct, 'latitude', s.latitude, 'longitude', s.longitude, 'midday_break', s.midday_break,
     'area_due_time', to_char(s.area_due_time, 'HH24:MI'), 'manager_due_time', to_char(s.manager_due_time, 'HH24:MI'),
-    'days_off', to_jsonb(s.days_off), 'ot_factor', s.ot_factor, 'offday_factor', s.offday_factor, 'plant_team', s.plant_team, 'reports_by_level', s.reports_by_level, 'units', to_jsonb(s.units), 'plant_due_time', to_char(s.plant_due_time, 'HH24:MI'),
+    'days_off', to_jsonb(s.days_off), 'ot_factor', s.ot_factor, 'offday_factor', s.offday_factor, 'plant_team', s.plant_team, 'qs_screen', s.qs_screen, 'reports_by_level', s.reports_by_level, 'units', to_jsonb(s.units), 'plant_due_time', to_char(s.plant_due_time, 'HH24:MI'),
     'updated_at', s.settings_updated_at, 'updated_by', s.settings_updated_by)
 $$;
 
@@ -2392,6 +2394,7 @@ begin
     ot_factor = case when p ? 'ot_factor' then (p ->> 'ot_factor')::numeric else ot_factor end,
     offday_factor = case when p ? 'offday_factor' then (p ->> 'offday_factor')::numeric else offday_factor end,
     plant_team = case when p ? 'plant_team' then coalesce((p ->> 'plant_team')::boolean, false) else plant_team end,
+    qs_screen = case when p ? 'qs_screen' then coalesce((p ->> 'qs_screen')::boolean, false) else qs_screen end,
     reports_by_level = case when p ? 'reports_by_level' then coalesce((p ->> 'reports_by_level')::boolean, true) else reports_by_level end,
     units = case when jsonb_typeof(p -> 'units') = 'array' and jsonb_array_length(p -> 'units') between 1 and 40
                  then (select array_agg(distinct left(trim(u), 12)) from jsonb_array_elements_text(p -> 'units') u where trim(u) <> '') else units end,
@@ -3025,7 +3028,7 @@ begin
   if not private.is_member(p_site) then raise exception 'NOT_FOUND'; end if;
   return jsonb_build_object(
     'norms', case when private.norm_approver(p_site) then (select count(*) from public.norm_proposals n where n.site_id = p_site and n.status = 'open' and n.by_id <> v_me) else 0 end,
-    'qs', case when private.can(p_site, 'qs_approve') then (select count(*) from public.qs_signoffs q where q.site_id = p_site and q.status = 'signed' and q.user_id <> v_me) else 0 end,
+    'qs', case when private.qs_on(p_site) and private.can(p_site, 'qs_approve') then (select count(*) from public.qs_signoffs q where q.site_id = p_site and q.status = 'signed' and q.user_id <> v_me) else 0 end,
     'rollups', case when private.can(p_site, 'send_back') then (select count(*) from public.rollups x where x.site_id = p_site and x.level = 'manager' and x.status = 'sent' and x.author_id <> v_me) else 0 end);
 end $$;
 
@@ -3681,9 +3684,15 @@ create or replace function private.can_set_rates(p_site uuid)
 returns boolean language sql stable security definer set search_path = '' as $$
   select private.is_site_admin(p_site) or private.can(p_site, 'set_rates')   -- build 4.0: the QS sets rates
 $$;
+-- build 4.7: does the site use the QS screen? While it is off, signed statements do not lock the rates.
+create or replace function private.qs_on(p_site uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select coalesce((select qs_screen from public.sites where id = p_site), false)
+$$;
+revoke execute on function private.qs_on(uuid) from public, anon, authenticated;
 create or replace function private.rates_signed_until(p_site uuid, p_agency uuid)
 returns date language sql stable security definer set search_path = '' as $$
-  select max(to_date) from public.qs_signoffs where site_id = p_site and kind = 'manhours' and (agency_id is null or p_agency is null or agency_id = p_agency)
+  select max(to_date) from public.qs_signoffs where private.qs_on(p_site) and site_id = p_site and kind = 'manhours' and (agency_id is null or p_agency is null or agency_id = p_agency)
 $$;
 
 -- p: {trade_id, agency_id (null = every contractor), rate (empty = remove the rate starting that day), from (start date)}
@@ -4138,7 +4147,7 @@ revoke execute on function private.team_of(uuid, uuid), private.in_my_team(uuid,
 -- The QS screen: anyone with the "QS screen" tick (QS, project manager, executive by default) and site admins.
 create or replace function private.qs_ok(p_site uuid)
 returns boolean language sql stable security definer set search_path = '' as $$
-  select private.can(p_site, 'qs_view') or private.is_site_admin(p_site)
+  select private.qs_on(p_site) and (private.can(p_site, 'qs_view') or private.is_site_admin(p_site))
 $$;
 
 -- build 4.5: the QS statements of a period, for the Reports tab of the PM and executives
@@ -4171,7 +4180,7 @@ create or replace function public.qs_save_boq(p_site uuid, p jsonb)
 returns void language plpgsql security definer set search_path = '' as $$
 declare v_act uuid := (p ->> 'activity_id')::uuid; v_code text := nullif(trim(coalesce(p ->> 'code', '')), '');
 begin
-  if not (private.can(p_site, 'qs_edit') or private.is_site_admin(p_site)) then raise exception 'NOT_ALLOWED'; end if;
+  if not private.qs_on(p_site) or not (private.can(p_site, 'qs_edit') or private.is_site_admin(p_site)) then raise exception 'NOT_ALLOWED'; end if;
   if not exists (select 1 from public.activities where id = v_act and (site_id is null or site_id = p_site)) then raise exception 'NOT_FOUND'; end if;
   if v_code is null then
     delete from public.activity_boq where site_id = p_site and activity_id = v_act;
@@ -4332,7 +4341,7 @@ returns jsonb language plpgsql security definer set search_path = '' as $$
 declare v_me public.profiles; v_ag uuid := nullif(p ->> 'agency_id', '')::uuid; v_id uuid;
   v_from date := (p ->> 'from')::date; v_to date := (p ->> 'to')::date;
 begin
-  if not (private.can(p_site, 'qs_edit') or private.is_site_admin(p_site)) then raise exception 'NOT_ALLOWED' using hint = 'Only the QS signs QS statements.'; end if;
+  if not private.qs_on(p_site) or not (private.can(p_site, 'qs_edit') or private.is_site_admin(p_site)) then raise exception 'NOT_ALLOWED' using hint = 'Only the QS signs QS statements.'; end if;
   if coalesce(p ->> 'kind', '') not in ('quantities', 'manhours', 'delays') then raise exception 'BAD_KIND'; end if;
   if v_from is null or v_to is null or v_to < v_from or v_to - v_from > 400 then raise exception 'BAD_RANGE'; end if;
   if v_ag is not null and not exists (select 1 from public.agencies where id = v_ag and site_id = p_site) then raise exception 'NOT_FOUND'; end if;
@@ -4356,7 +4365,7 @@ declare v_s public.qs_signoffs; v_me public.profiles;
 begin
   select * into v_s from public.qs_signoffs where id = p_id for update;
   if v_s.id is null or not private.is_member(v_s.site_id) then raise exception 'NOT_FOUND'; end if;
-  if not private.can(v_s.site_id, 'qs_approve') then raise exception 'NOT_ALLOWED'; end if;
+  if not private.qs_on(v_s.site_id) or not private.can(v_s.site_id, 'qs_approve') then raise exception 'NOT_ALLOWED'; end if;
   if v_s.status <> 'signed' then raise exception 'WRONG_STATUS'; end if;
   if p_action not in ('approve', 'return') then raise exception 'BAD_ACTION'; end if;
   select * into v_me from public.profiles where id = (select auth.uid());

@@ -4,7 +4,7 @@
 set client_min_messages = notice;
 
 -- ------------------------------------------------------------------ the site
-insert into public.sites (code, name, default_hours, ot_factor, plant_team) values ('TD', 'Test Day Site', 8, 1.25, true);
+insert into public.sites (code, name, default_hours, ot_factor, plant_team, qs_screen) values ('TD', 'Test Day Site', 8, 1.25, true, true);
 insert into t.ids select 'td', id from public.sites where code = 'TD';
 select private.seed_site_permissions(t.id('td'));
 insert into public.locations (site_id, code, name, sort_order) values

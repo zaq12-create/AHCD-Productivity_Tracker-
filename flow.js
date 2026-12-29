@@ -17,8 +17,9 @@ const inboxState = { range: 'week', who: '' };
 async function renderInbox(){
   if(!inboxMode()){ go('reg'); return; }
   const f = inboxState, role = state.me.role, top = role !== 'manager';
-  const kinds = top ? [['manager', t('who_manager')], ['plant', t('who_plant')], ['qs', t('who_qs')]] : [['area', t('who_engineer')]];
+  const kinds = top ? [['manager', t('who_manager')], ['plant', t('who_plant')]].concat(qsOn() ? [['qs', t('who_qs')]] : []) : [['area', t('who_engineer')]];
   if(top && can('review_area')) kinds.push(['area', t('who_engineer')]);
+  if(f.who && !kinds.some(([k]) => k === f.who)) f.who = '';
   $('#view').innerHTML =
     '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:4px"><h1 style="font-size:20px">' + esc(t('reports_for_me')) + '</h1>' +
       '<div class="row" style="gap:8px">' + (can('crew_reports') || isAdmin() ? '<button class="btn s" data-go="reg">👷 ' + esc(t('crew_reports')) + '</button>' : '') +
@@ -828,9 +829,10 @@ function binExtras(el, b){
 /* ------------------------------------------------------- quantity surveyor */
 // The QS screen: BOQ codes per activity, the monthly quantities sheet and the contractor man-hours
 // statement, each signed by the QS. Behind the "QS screen" tick (QS, project manager, executive by default).
-function canQs(){ return can('qs_view') || isAdmin(); }
+// build 4.7: only while the site has the QS screen on (Admin > Site settings)
+function canQs(){ return qsOn() && (can('qs_view') || isAdmin()); }
 // build 4.0: the QS signs statements and edits BOQ codes; the PM and executives read and approve
-function canQsEdit(){ return can('qs_edit') || isAdmin(); }
+function canQsEdit(){ return qsOn() && (can('qs_edit') || isAdmin()); }
 const qsState = { tab: 'qty', month: '' };
 const qsPct = (a, b) => +b ? Math.round(100 * a / b) + '%' : '–';
 function qsMonthRange(m){ const from = m + '-01', d = new Date(from + 'T12:00:00Z'); d.setUTCMonth(d.getUTCMonth() + 1); d.setUTCDate(0);
