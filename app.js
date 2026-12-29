@@ -3,7 +3,7 @@
    Every read and write goes through a database function (see sql/001_setup.sql),
    so the rules live in one place and each screen needs one request. */
 'use strict';
-const APP_BUILD = '5.0';
+const APP_BUILD = '5.2';
 const CFG = window.WF_CONFIG || {};
 const sb = window.supabase.createClient(CFG.url, CFG.anonKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'wf-auth' }
@@ -484,7 +484,7 @@ function renderNav(){
   const html = items.map(([k, label]) => '<button type="button" data-v="' + k + '" title="' + esc(label) + '"' + (cur(k) ? ' aria-current="page"' : '') + '>' + ICONS[k] + '<span class="lbl">' + esc(label) + '</span></button>').join('');
   $('#navInner').innerHTML = html; $('#navTop').innerHTML = html;
 }
-['#navInner', '#navTop'].forEach((id) => $(id).addEventListener('click', (e) => { const b = e.target.closest('[data-v]'); if(!b) return; go(b.dataset.v); }));
+['#navInner', '#navTop'].forEach((id) => $(id).addEventListener('click', (e) => { const b = e.target.closest('[data-v]'); if(!b) return; go(b.dataset.v === 'dash' && can('exec_dashboard') ? 'exec' : b.dataset.v); }));
 // The logo and the app name take you Home.
 $('#brandHome').addEventListener('click', (e) => { if(e.target.closest('#siteBtn') || !state.me) return; go('home'); });
 $('#brandHome').addEventListener('keydown', (e) => { if((e.key === 'Enter' || e.key === ' ') && !e.target.closest('#siteBtn') && state.me){ e.preventDefault(); go('home'); } });
@@ -543,7 +543,7 @@ function render(){
   const view = $('#view');
   if(!s || !state.data){ view.innerHTML = '<div class="card empty">' + esc(t('no_site_long')) + '</div>' + moreHtml(); bindMore(view); return; }
   if(state.view === 'dash' && !can('loc_dashboard') && can('exec_dashboard')) state.view = 'exec';
-  ({ home: renderHome, dash: () => renderDashboard('loc'), exec: () => renderDashboard('exec'), new: () => renderEntry(), reg: renderRegister, inbox: renderInbox,
+  ({ home: renderHome, dash: () => renderDashboard('loc'), exec: renderBoard, new: () => renderEntry(), reg: renderRegister, inbox: renderInbox,
      more: renderMore, norms: renderNorms, admin: renderAdmin, rollups: renderRollups, team: renderTeam, help: renderHelp, qs: renderQs, stops: renderStops, rates: renderRates, plant: renderPlant, plan: renderPlan }[state.view] || renderHome)();
 }
 

@@ -356,7 +356,7 @@ using the norm in force on the report date. It is never an average of percentage
 
 | Path | What it is |
 | --- | --- |
-| `index.html`, `app.js`, `tools.js`, `glossary.js`, `flow.js`, `plan.js`, `lang.js`, `config.js`, `supabase.js`, `sw.js`, `manifest.json`, icons, `vendor/` | The app. Upload these to Netlify. |
+| `index.html`, `app.js`, `tools.js`, `glossary.js`, `flow.js`, `plan.js`, `board.js`, `lang.js`, `config.js`, `supabase.js`, `sw.js`, `manifest.json`, icons, `vendor/` | The app. Upload these to Netlify. |
 | `vendor/qrcode.js` | QR code maker (MIT licence, Kazuhiko Arase). |
 | `config.js` | Your Supabase project URL and publishable key. The only file you edit. |
 | `lang.js` | Screen words in four languages (Hindi, Urdu, Arabic machine-translated: please have them checked). |
