@@ -1111,6 +1111,25 @@ async function newPage(){
     ok('5.0: an engineer has targets but no plan button until switched on', !(await page.$('#mPlan')));
     await page.click('#mTargets'); await page.waitForSelector('#tgAct'); ok('5.0: the targets screen still opens', !(await page.$('#ptTabs')));
     await ctx.close();
+
+    // build 5.3: the main admin cleans the site; it empties the site, so it stays last
+    ({ page, ctx } = await newPage());
+    const wf = (await A("select id from public.sites where code = 'WF'"))[0].id, setupNow = async () => JSON.stringify((await A('select (select count(*)::int from public.locations) l, (select count(*)::int from public.profiles) p, (select count(*)::int from public.activity_norms) n, (select count(*)::int from public.activity_plans) q, (select count(*)::int from public.machines) m'))[0]);
+    const setupWas = await setupNow(), someone = (await A('select id from public.reports where site_id = $1 limit 1', [wf]))[0].id;
+    await A("insert into storage.objects (bucket_id, name) values ('report-photos', $1)", [wf + '/' + someone + '/' + someone + '.jpg']);
+    await signIn(page, 'abdul@example.com'); await page.evaluate((id) => { state.siteId = id; adminTab = 'bin'; }, wf);
+    await page.click('nav:visible [data-v=more]'); await page.click('[data-go=admin]'); await page.click('#aTabs [data-tab=bin]'); await page.waitForSelector('#cuCheck');
+    await page.click('#cuMode [data-m=all]'); await page.click('#cuCheck'); await page.waitForSelector('#cuGo');
+    ok('5.3: the count names plant, QS and files, and says what stays', /plant reports/.test(await text(page, '#cuCount')) && /photo and document files/.test(await text(page, '#cuCount')) && /These stay: people, locations/.test(await text(page, '#cuCount')));
+    await page.check('#cuPlant'); ok('5.3: changing a tick asks for a new count', !(await page.$('#cuGo')));
+    await page.click('#cuCheck'); await page.waitForSelector('#cuGo'); await fits(page, 'the clean-up card'); await page.locator('#cu').scrollIntoViewIfNeeded(); await shot(page, '70-cleanup-phone');
+    await page.click('#cuGo'); await page.fill('#cpPw', 'password1'); await page.click('#cpOk');
+    await page.waitForFunction(() => !document.querySelector('#cuGo') && document.querySelector('#cuCheck') && !document.querySelector('#cpPw')); await page.waitForTimeout(500);
+    const leftNow = (await A("select (select count(*)::int from public.reports where site_id = $1) r, (select count(*)::int from public.plant_logs where site_id = $1) l, (select count(*)::int from storage.objects where name like $1::text || '/%') f", [wf]))[0];
+    ok('5.3: reports, machine logs and photo files are gone', !leftNow.r && !leftNow.l && !leftNow.f, JSON.stringify(leftNow));
+    ok('5.3: people, locations, norms, plans and machines are as before', (await setupNow()) === setupWas);
+    await page.evaluate(() => go('home')); await page.waitForTimeout(600); await shot(page, '71-home-after-cleanup');
+    await ctx.close();
   }catch(e){ fail++; console.log('FAIL the run stopped: ' + e.message.split('\n').slice(0, 3).join(' ')); try{ const ps = browser.contexts().flatMap((c) => c.pages()); if(ps.length && shots) await ps[ps.length - 1].screenshot({ path: path.join(shots, 'zz-failed.png'), fullPage: true }); }catch(x){} }
   ok('no script errors in the browser', errors.length === 0, errors.slice(0, 3).join(' | '));
   await browser.close(); await bridge.pool.end();

@@ -4494,13 +4494,35 @@ begin
   return jsonb_build_object('reports', v_r, 'sites', v_s);
 end $$;
 
--- Main admin: clean test data off a site for good. p: {mode: 'range'|'all', from, to, log (bool), dry_run (bool)}
---   range: reports (and their combined reports, comments, alerts) between from and to
---   all:   every report, combined report, comment, notification and announcement on the site; people, locations and lists stay
+-- build 5.3: photo files whose report is gone for good (not on the register, not in the bin), for this site and for sites
+-- that no longer exist. The database only names them: the app removes them through the storage API, as Supabase requires.
+create or replace function private.file_left_over(p_name text)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select p_name like '%/%/%'
+    and not exists (select 1 from public.reports where id::text = split_part(p_name, '/', 2))
+    and not exists (select 1 from public.deleted_reports where id::text = split_part(p_name, '/', 2))
+$$;
+revoke execute on function private.file_left_over(text) from public, anon;
+grant execute on function private.file_left_over(text) to authenticated;
+create or replace function public.admin_left_files(p_site uuid)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not private.is_main_admin() then raise exception 'MAIN_ADMIN_ONLY'; end if;
+  return (select coalesce(jsonb_agg(x.name), '[]') from (
+    select o.name from storage.objects o where o.bucket_id = 'report-photos' and private.file_left_over(o.name)
+      and (split_part(o.name, '/', 1) = p_site::text or not exists (select 1 from public.sites s where s.id::text = split_part(o.name, '/', 1)))
+    order by o.name limit 500) x);
+end $$;
+
+-- Main admin: clean test data off a site for good. p: {mode: 'range'|'all', from, to, plant (bool), log (bool), dry_run (bool)}
+--   range: reports (and their combined reports, comments, alerts, QS statements) between from and to
+--   all:   every report, combined report, comment, notification, QS statement and announcement on the site
+--   plant: the plant reports and machine logs of the same days too
+-- The setup stays: people, locations, lists, norms, rates, plans, targets, stopped days, machines, ticks and settings.
 create or replace function public.admin_cleanup(p_site uuid, p jsonb, p_password text)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare v_ids uuid[]; v_from date; v_to date; v_all boolean := p ->> 'mode' = 'all'; v_dry boolean := coalesce((p ->> 'dry_run')::boolean, false);
-  out jsonb;
+  v_plant boolean := coalesce((p ->> 'plant')::boolean, false); out jsonb;
 begin
   if not private.is_main_admin() then raise exception 'MAIN_ADMIN_ONLY'; end if;
   if not v_dry then perform private.check_my_password(p_password); end if;
@@ -4516,6 +4538,14 @@ begin
                    select id from public.rollups where site_id = p_site and report_date between v_from and v_to))),
     'bin', (select count(*) from public.deleted_reports where site_id = p_site and (v_all or report_date between v_from and v_to)),
     'announcements', case when v_all then (select count(*) from public.announcements where site_id = p_site) else 0 end,
+    'qs', (select count(*) from public.qs_signoffs where site_id = p_site and (v_all or (from_date <= v_to and to_date >= v_from))),
+    'plant_reports', case when v_plant then (select count(*) from public.plant_reports where site_id = p_site and (v_all or report_date between v_from and v_to)) else 0 end,
+    'plant_logs', case when v_plant then (select count(*) from public.plant_logs where site_id = p_site and (v_all or log_date between v_from and v_to)) else 0 end,
+    'files', (select count(*) from storage.objects o where o.bucket_id = 'report-photos' and (
+                (split_part(o.name, '/', 1) = p_site::text and (private.file_left_over(o.name)
+                  or split_part(o.name, '/', 2) in (select i::text from unnest(v_ids) i)
+                  or split_part(o.name, '/', 2) in (select id::text from public.deleted_reports where site_id = p_site and (v_all or report_date between v_from and v_to))))
+                or (private.file_left_over(o.name) and not exists (select 1 from public.sites s where s.id::text = split_part(o.name, '/', 1))))),
     'log', case when coalesce((p ->> 'log')::boolean, false) then (select count(*) from public.admin_log where site_id = p_site) else 0 end);
   if v_dry then return out; end if;
   delete from public.rollups where site_id = p_site and (v_all or report_date between v_from and v_to);
@@ -4524,6 +4554,10 @@ begin
   delete from public.reports where id = any (v_ids);
   delete from public.deleted_reports where site_id = p_site and (v_all or report_date between v_from and v_to);
   delete from public.qs_signoffs where site_id = p_site and (v_all or (from_date <= v_to and to_date >= v_from));
+  if v_plant then
+    delete from public.plant_reports where site_id = p_site and (v_all or report_date between v_from and v_to);
+    delete from public.plant_logs where site_id = p_site and (v_all or log_date between v_from and v_to);
+  end if;
   if v_all then
     delete from public.announcements where site_id = p_site;
   end if;
@@ -5576,7 +5610,7 @@ do $$ declare f text; begin
     'review_rollup(uuid,text,text,text)','add_comment(jsonb)','report_comments(uuid)','my_team(uuid)','team_update(uuid,uuid,jsonb)',
     'portfolio(jsonb)','targets(uuid)','save_target(uuid,jsonb)','delete_target(uuid,uuid)','target_progress(uuid,date,date,uuid)',
     'labour_rates(uuid)','admin_save_rate(uuid,jsonb)','cost_summary(uuid,jsonb)','period_summary(uuid,date,date)','labour_report(uuid,date,date,text,uuid)',
-    'admin_remove_location(uuid,uuid)','admin_empty_bin(uuid,text)','admin_cleanup(uuid,jsonb,text)',
+    'admin_remove_location(uuid,uuid)','admin_empty_bin(uuid,text)','admin_cleanup(uuid,jsonb,text)','admin_left_files(uuid)',
     'qs_boq(uuid)','qs_save_boq(uuid,jsonb)','qs_quantities(uuid,date,date)','qs_manhours(uuid,date,date)','qs_sign(uuid,jsonb)','qs_delays(uuid,date,date)','qs_review(uuid,text,text,text)','qs_statement_list(uuid,date,date)','admin_backup(uuid)','my_approvals(uuid)'] loop
     execute 'grant execute on function public.' || f || ' to authenticated';
   end loop;
@@ -5602,6 +5636,13 @@ drop policy if exists "wf_photos_add" on storage.objects;
 create policy "wf_photos_add" on storage.objects for insert to authenticated
   with check (bucket_id = 'report-photos' and exists (
     select 1 from public.reports r where r.id = private.report_from_path(name) and private.may_attach(r.id) and split_part(name, '/', 1) = r.site_id::text));
+-- build 5.3: the main admin removes the files of reports that are gone for good, and no others (storage needs both rules)
+drop policy if exists "wf_photos_left_read" on storage.objects;
+create policy "wf_photos_left_read" on storage.objects for select to authenticated
+  using (bucket_id = 'report-photos' and (select private.is_main_admin()) and private.file_left_over(name));
+drop policy if exists "wf_photos_left_delete" on storage.objects;
+create policy "wf_photos_left_delete" on storage.objects for delete to authenticated
+  using (bucket_id = 'report-photos' and (select private.is_main_admin()) and private.file_left_over(name));
 
 -- ------------------------------------------------- first admin (SQL editor only)
 -- Run once, after this file, with your own details (the password is your first password, 8+ characters):
@@ -5755,5 +5796,5 @@ select check_name, case when ok then 'ok' else 'MISSING' end as result from (val
   ('trades, activities, idle reasons', (select count(*) from public.trades) >= 12 and (select count(*) from public.activities) >= 13 and (select count(*) from public.idle_reasons) >= 8),
   ('equipment list', (select count(*) from public.equipment_types) >= 8),
   ('photo bucket is private', exists (select 1 from storage.buckets where id = 'report-photos' and not public)),
-  ('photo rules', (select count(*) from pg_policies where schemaname = 'storage' and tablename = 'objects' and policyname like 'wf_photos_%') = 2)
+  ('photo rules', (select count(*) from pg_policies where schemaname = 'storage' and tablename = 'objects' and policyname like 'wf_photos_%') = 4)
 ) c(check_name, ok);

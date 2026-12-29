@@ -933,30 +933,46 @@ async function renderRates(){
   ratesCard($('#rsBody'), { trades: state.data.trades || [], agencies: state.data.agencies || [], activities: state.data.activities || [] });
 }
 // Recently deleted: empty the bin now, and (main admin) clean test data off the site.
+// build 5.3: photo files of reports that are gone for good. The database names them, storage removes them.
+// Returns how many could not be removed; the next clean-up counts and takes those again.
+async function removeLeftFiles(){
+  for(;;){
+    const names = await rpc('admin_left_files', { p_site: state.siteId }); if(!names.length) return 0;
+    let done = 0;
+    try{ const { data, error } = await sb.storage.from('report-photos').remove(names); if(!error) done = (data || []).length; }catch(e){}
+    if(done < names.length) return names.length - done;
+  }
+}
+const leftFilesNote = async () => { const n = await removeLeftFiles().catch(() => -1); return n ? ' ' + t('files_left') : ''; };
 function binExtras(el, b){
   const box = document.createElement('div'); el.appendChild(box);
   box.innerHTML = '<div class="card"><h2>🧹 ' + esc(t('empty_bin')) + '</h2><p class="mute" style="margin-top:0">' + esc(t('empty_bin_help')) + '</p><button class="btn d" id="ebGo"' + (b.reports.length || b.sites.length ? '' : ' disabled') + '>🗑 ' + esc(t('empty_bin_now')) + '</button></div>' +
     (state.me.is_main_admin ? '<div class="card" id="cu"><h2>🧽 ' + esc(t('cleanup')) + helpBtn('h_cleanup') + '</h2><p class="mute" style="margin-top:0">' + esc(t('cleanup_help')) + '</p>' +
       '<div class="seg" id="cuMode" role="group" style="max-width:420px"><button type="button" data-m="range" aria-pressed="true">' + esc(t('cleanup_range')) + '</button><button type="button" data-m="all" aria-pressed="false">' + esc(t('cleanup_all')) + '</button></div>' +
       '<div class="row" id="cuDates" style="margin-top:8px"><div class="grow"><label class="f" for="cuFrom">' + esc(t('from')) + '</label><input type="date" id="cuFrom"></div><div class="grow"><label class="f" for="cuTo">' + esc(t('to')) + '</label><input type="date" id="cuTo"></div></div>' +
+      '<label class="chk" style="margin-top:8px"><input type="checkbox" id="cuPlant"> ' + esc(t('cleanup_plant')) + '</label>' +
       '<label class="chk" style="margin-top:8px"><input type="checkbox" id="cuLog"> ' + esc(t('cleanup_log')) + '</label>' +
       '<p class="err" id="cuErr" role="alert"></p><div id="cuCount"></div><button class="btn" id="cuCheck">🔍 ' + esc(t('cleanup_check')) + '</button></div>' : '');
   $('#ebGo', box).addEventListener('click', async () => {
     const pw = await confirmPassword(t('empty_bin'), t('empty_bin_q'), t('empty_bin_now')); if(!pw) return;
-    try{ const r = await rpc('admin_empty_bin', { p_site: state.siteId, p_password: pw }); toast(t('emptied', { n: r.reports, s: r.sites })); adminBin(el); }catch(e){ toast(errText(e)); }
+    try{ const r = await rpc('admin_empty_bin', { p_site: state.siteId, p_password: pw }); toast(t('emptied', { n: r.reports, s: r.sites }) + (state.me.is_main_admin ? await leftFilesNote() : '')); adminBin(el); }catch(e){ toast(errText(e)); }
   });
   const cu = $('#cu', box); if(!cu) return;
   let mode = 'range';
-  const p = () => ({ mode, from: $('#cuFrom', cu).value || null, to: $('#cuTo', cu).value || null, log: $('#cuLog', cu).checked });
+  const p = () => ({ mode, from: $('#cuFrom', cu).value || null, to: $('#cuTo', cu).value || null, plant: $('#cuPlant', cu).checked, log: $('#cuLog', cu).checked });
+  // what is removed is always what was counted: any change asks for a new count
+  cu.addEventListener('change', () => { $('#cuCount', cu).innerHTML = ''; });
   $('#cuMode', cu).addEventListener('click', (e) => { const b2 = e.target.closest('[data-m]'); if(!b2) return; mode = b2.dataset.m; $$('#cuMode [data-m]', cu).forEach((x) => x.setAttribute('aria-pressed', x === b2)); $('#cuDates', cu).hidden = mode === 'all'; $('#cuCount', cu).innerHTML = ''; });
   $('#cuCheck', cu).addEventListener('click', async () => {
     $('#cuErr', cu).textContent = '';
-    let n; try{ n = await rpc('admin_cleanup', { p_site: state.siteId, p: Object.assign(p(), { dry_run: true }), p_password: null }); }catch(e){ $('#cuErr', cu).textContent = errText(e); return; }
-    $('#cuCount', cu).innerHTML = '<div class="banner"><b>' + esc(t('cleanup_will')) + '</b> ' + esc(t('cleanup_counts', { r: n.reports, u: n.rollups, c: n.comments, b: n.bin, a: n.announcements, l: n.log })) + '</div>' +
+    const what = p(); $('#cuCount', cu).innerHTML = '';
+    let n; try{ n = await rpc('admin_cleanup', { p_site: state.siteId, p: Object.assign({}, what, { dry_run: true }), p_password: null }); }catch(e){ $('#cuErr', cu).textContent = errText(e); return; }
+    $('#cuCount', cu).innerHTML = '<div class="banner"><b>' + esc(t('cleanup_will')) + '</b> ' + esc(t('cleanup_counts', { r: n.reports, u: n.rollups, c: n.comments, b: n.bin, a: n.announcements, l: n.log })) + ' ' + esc(t('cleanup_counts2', { q: n.qs, p: n.plant_reports, m: n.plant_logs, f: n.files })) +
+      '<p class="mute" style="margin:6px 0 0">' + esc(t('cleanup_keeps')) + '</p></div>' +
       '<button class="btn d" id="cuGo" style="margin:8px 0">🧽 ' + esc(t('cleanup_go')) + '</button>';
     $('#cuGo', cu).addEventListener('click', async () => {
-      const pw = await confirmPassword(t('cleanup'), t('cleanup_q', { n: n.reports }), t('cleanup_go')); if(!pw) return;
-      try{ const r = await rpc('admin_cleanup', { p_site: state.siteId, p: p(), p_password: pw }); toast(t('cleaned', { n: r.reports })); adminBin(el); }catch(e){ $('#cuErr', cu).textContent = errText(e); }
+      const pw = await confirmPassword(t('cleanup'), t('cleanup_q'), t('cleanup_go')); if(!pw) return;
+      try{ const r = await rpc('admin_cleanup', { p_site: state.siteId, p: what, p_password: pw }); toast(t('cleaned', { n: r.reports }) + await leftFilesNote()); adminBin(el); }catch(e){ $('#cuErr', cu).textContent = errText(e); }
     });
   });
 }

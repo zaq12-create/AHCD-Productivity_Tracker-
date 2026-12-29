@@ -44,6 +44,10 @@ function makeBridge(database){
         await asUser(b.uid, (c) => c.query('insert into storage.objects (bucket_id, name) values ($1, $2)', [b.bucket, b.path]));
         files.set(b.path, b.data); return { data: { path: b.path }, error: null };
       }
+      if(b.kind === 'remove'){   // like Supabase: only the files both rules let this person see and delete
+        const r = await asUser(b.uid, (c) => c.query('delete from storage.objects where bucket_id = $1 and name = any($2) returning name', [b.bucket, b.paths]));
+        r.rows.forEach((x) => files.delete(x.name)); return { data: r.rows, error: null };
+      }
       if(b.kind === 'sign'){
         const r = await asUser(b.uid, (c) => c.query('select name from storage.objects where bucket_id = $1 and name = $2', [b.bucket, b.path]));
         if(!r.rows.length) return { data: null, error: { message: 'Object not found' } };

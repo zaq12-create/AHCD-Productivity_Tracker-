@@ -19,6 +19,7 @@
       functions: { invoke: (name, o) => call({ kind: 'fn', name, body: (o && o.body) || {} }) },
       storage: { from: (bucket) => ({
         upload: async (path, blob) => call({ kind: 'upload', bucket, path, data: await b64(blob) }),
+        remove: (paths) => call({ kind: 'remove', bucket, paths }),
         createSignedUrl: (path) => call({ kind: 'sign', bucket, path })
       }) },
       auth: {
