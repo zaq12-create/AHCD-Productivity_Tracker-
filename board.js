@@ -193,7 +193,12 @@ function boardBind(r, b, filt, bf, day, set){
    Also on the location dashboard, for a construction manager's own towers. The man-hours come from hours_split() and
    only for people ticked for it; without them this shows the planned quantities alone. */
 async function boardHours(filt, mode){
-  try{ return await rpc('hours_split', { p_site: state.siteId, p_mode: mode, f: filt }); }catch(e){ return null; }
+  const none = () => null, exec = mode === 'exec';
+  const [sp, re] = await Promise.all([can('see_split') ? rpc('hours_split', { p_site: state.siteId, p_mode: mode, f: filt }).catch(none) : null,
+    exec ? rpc('rework_summary', { p_site: state.siteId, f: filt }).catch(none) : null]);
+  if(!sp && !re) return null;
+  return { split: !!sp, rework: re && re.period, unlinked: sp ? +sp.waiting_unlinked : 0,
+    activities: sp ? sp.activities : re.to_date.map((x) => ({ activity_id: x.activity_id, label: x.label, unit: x.unit, done: x.good_qty, lite: true, locations: (x.locations || []).map((l) => ({ id: l.id, name: l.name, done: l.good_qty, lite: true })) })) };
 }
 const costText = (cost, noRate) => cost == null ? '' : t(+noRate > 0 ? 'bd_at_least' : 'bd_cost', { c: t('currency'), n: num(cost) });
 function progressHtml(plans, h, months, o){
@@ -207,6 +212,7 @@ function progressHtml(plans, h, months, o){
   return '<section class="bd-prog" id="bdProg"><h2>' + esc(t('bd_going')) + helpBtn('h_bd_going') + '</h2><p class="mute">' + esc(t('bd_going_note')) + '</p><div class="bd-acts">' +
     ids.map((id) => progressOne(id, by[id] || [], hrs[id], h, o)).join('') + '</div>' +
     (h && h.activities && h.activities.some((x) => +x.waiting_shared > 0) ? '<p class="hint">' + esc(t('bd_wait_note')) + '</p>' : '') +
+    (h && h.unlinked > 0.05 ? '<p class="hint">' + esc(t('bd_wait_unlinked', { n: num(h.unlinked, 1) })) + '</p>' : '') +
     ((months || []).length ? '<p class="bd-months"><b>' + esc(t('bd_by_month')) + '</b>' + months.map((m) => '<span>' + esc(boardDay(m.month, { month: 'long' })) + ' <b class="num">' + pct(m.eff) + '</b></span>').join('') + '</p>' : '') +
     (canSeePlans() ? '<button class="btn s noprint" type="button" data-go="plan">📐 ' + esc(t('plan_open')) + '</button>' : '') + '</section>';
 }
@@ -220,8 +226,9 @@ function progressOne(id, rows, x, h, o){
   const all = p && x && +x.planned_h ? +x.planned_h : 0, used = all ? +x.spent / all : 0, k = used > 1 ? 1 / used : 1, seg = (v, c) => +v > 0 ? '<i class="' + c + '" style="width:' + (100 * k * v / all).toFixed(1) + '%"></i>' : '';
   if(p) out += '<div class="bd-two-bars"><span>' + esc(t('work_done_short')) + '</span><div class="trk"><i class="i-blue" style="width:' + Math.min(100, 100 * done / p.planned).toFixed(1) + '%"></i></div><b class="num">' + Math.floor(100 * done / p.planned) + '%</b>' +
     (all ? '<span>' + esc(t('bd_hours_used')) + '</span><div class="trk">' + seg(x.worked - x.rework, 'i-grey') + seg(x.rework, 'i-red') + seg(x.waiting, 'i-wait') + '</div><b class="num">' + Math.round(100 * used) + '%</b>' : '') + '</div>';
-  if(x && x.over) out += '<p class="bd-warn">⚠️ ' + esc(t('bd_over', { a: name, n: num(x.forecast_h), m: num(x.planned_h) })) + (x.extra_cost != null ? ' ' + esc(t('bd_over_cost', { c: t('currency'), n: num(x.extra_cost) })) : '') + '</p>';
-  if(x) out += '<dl class="bd-dl">' + (all ? line(t('bd_h_planned'), n(all)) : '') + (x.should != null ? line(t('bd_h_should'), n(x.should)) : '') +
+  if(x && x.lite) x = Object.assign({}, x, { over: false });
+  if(x && x.over) out += '<p class="bd-warn">⚠️ ' + esc(t(x.complete ? 'bd_over_done' : 'bd_over', { a: name, n: num(x.forecast_h), m: num(x.warn_h) })) + (x.extra_cost != null ? ' ' + esc(t('bd_over_cost', { c: t('currency'), n: num(x.extra_cost) })) : '') + '</p>';
+  if(x && !x.lite) out += '<dl class="bd-dl">' + (all ? line(t('bd_h_planned'), n(all)) : '') + (x.should != null ? line(t('bd_h_should'), n(x.should)) : '') +
     line(t('bd_h_rework'), (+x.rework ? '+' : '') + n(x.rework) + (x.rework_cost != null && +x.rework ? ' <small>(' + esc(costText(x.rework_cost, x.rework_no_rate)) + ')</small>' : ''), +x.rework > 0.5 ? 'r' : '', 'i-red') +
     line(t('bd_h_waiting'), (+x.waiting ? '+' : '') + n(x.waiting), '', 'i-wait') +
     (x.slower != null ? line(t(+x.slower < -0.5 ? 'bd_h_faster' : 'bd_h_slower'), (+x.slower > 0.5 ? '+' : +x.slower < -0.5 ? '−' : '') + n(Math.abs(x.slower)), +x.slower < -0.5 ? 'g' : '') : '') +
@@ -235,17 +242,17 @@ function progressOne(id, rows, x, h, o){
     const spare = site && towers.length ? +site.planned - towers.reduce((s, y) => s + +y.planned, 0) : 0;
     out += '<details><summary>' + esc(t('bd_show_places')) + '</summary><ul>' + names.map((l) => { const q = towers.find((y) => y.location_id === l.id), y = ((x && x.locations) || []).find((z) => z.id === l.id), dn = q ? q.done : y ? y.done : 0;
       return '<li><b>' + esc(l.name) + '</b><span><span class="num">' + num(dn, 1) + (q ? ' / ' + num(q.planned, 1) : '') + '</span> ' + esc(unit) + (q ? ' · <span class="num">' + pct(q.pct) + '</span>' : '') + '</span>' +
-        (y ? '<small>' + esc(t('bd_place_hours', { n: num(y.spent), m: y.should == null ? '–' : num(y.should), r: num(y.rework), w: num(y.waiting) })) + '</small>' : '') + (y && y.over ? '<small class="r">⚠️ ' + esc(t('bd_over_short', { n: num(y.forecast_h), m: num(y.planned_h) })) + '</small>' : '') + '</li>'; }).join('') +
+        (y && !y.lite ? '<small>' + esc(t('bd_place_hours', { n: num(y.spent), m: y.should == null ? '–' : num(y.should), r: num(y.rework), w: num(y.waiting) })) + '</small>' : '') + (y && y.over ? '<small class="r">⚠️ ' + esc(t('bd_over_short', { n: num(y.forecast_h), m: num(y.warn_h) })) + '</small>' : '') + '</li>'; }).join('') +
       (spare > 0 ? '<li><b>' + esc(t('bd_not_shared')) + '</b><span><span class="num">' + num(spare, 1) + '</span> ' + esc(unit) + '</span></li>' : '') + '</ul></details>';
   }
   return out + '</article>';
 }
 // Rework in the chosen days: the engineer marks it while checking; the cost only reaches people ticked for costs.
 function boardRework(h){
-  const a = (h && h.rework) || []; if(!h) return '';
-  const cost = a.some((x) => x.cost != null), sum = (k) => a.reduce((n, x) => n + (+x[k] || 0), 0);
+  const a = (h && h.rework) || []; if(!h || !h.rework) return '';
+  const cost = a.some((x) => x.rework_cost != null), sum = (k) => a.reduce((n, x) => n + (+x[k] || 0), 0);
   return '<section id="bdRework"><h2>' + esc(t('bd_rework')) + '</h2>' + (!a.length ? '<p>' + esc(t('bd_no_rework')) + '</p>' :
-    '<p><b>' + (cost ? esc(costText(sum('cost'), sum('no_rate'))) + ' · ' : '') + '<span class="num">' + num(sum('hours'), 1) + '</span> ' + esc(t('manhrs')) + '</b></p><div class="scroll"><table class="bd-t"><thead><tr><th scope="col">' + esc(t('activity')) + '</th>' + (cost ? '<th scope="col">' + esc(t('labour_cost')) + '</th>' : '') + '<th scope="col">' + esc(t('k_manhours')) + '</th><th scope="col">' + esc(t('bd_share')) + '</th><th scope="col">' + esc(t('bd_redone')) + '</th><th scope="col">' + esc(t('bd_reason')) + '</th></tr></thead><tbody>' +
-    a.map((x) => '<tr><th scope="row">' + esc(x.label) + '</th>' + (cost ? '<td>' + esc(costText(x.cost, x.no_rate)) + '</td>' : '') + '<td class="num">' + num(x.hours, 1) + '</td><td class="num">' + pct(x.share) + '</td><td><span class="num">' + num(x.quantity, 1) + '</span> ' + esc(x.unit) + '</td><td>' + esc(x.reason || t('bd_not_given')) + '</td></tr>').join('') +
+    '<p><b>' + (cost ? esc(costText(sum('rework_cost'), sum('no_rate_mh'))) + ' · ' : '') + '<span class="num">' + num(sum('rework_mh'), 1) + '</span> ' + esc(t('manhrs')) + '</b></p><div class="scroll"><table class="bd-t"><thead><tr><th scope="col">' + esc(t('activity')) + '</th>' + (cost ? '<th scope="col">' + esc(t('labour_cost')) + '</th>' : '') + '<th scope="col">' + esc(t('k_manhours')) + '</th><th scope="col">' + esc(t('bd_share')) + '</th><th scope="col">' + esc(t('bd_redone')) + '</th><th scope="col">' + esc(t('bd_reason')) + '</th></tr></thead><tbody>' +
+    a.map((x) => '<tr><th scope="row">' + esc(x.label) + '</th>' + (cost ? '<td>' + esc(costText(x.rework_cost, x.no_rate_mh)) + '</td>' : '') + '<td class="num">' + num(x.rework_mh, 1) + '</td><td class="num">' + pct(x.share) + '</td><td><span class="num">' + num(x.rework_qty, 1) + '</span> ' + esc(x.unit) + '</td><td>' + esc(x.reason || t('bd_not_given')) + '</td></tr>').join('') +
     '</tbody></table></div><p class="hint">' + esc(t('bd_rework_note')) + '</p>') + '</section>';
 }

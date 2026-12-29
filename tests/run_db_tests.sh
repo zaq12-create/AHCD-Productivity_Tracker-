@@ -14,9 +14,11 @@ echo "$out" | grep -q MISSING && { echo "$out"; echo "FAIL a setup check says MI
 out="$($P -f "$here/db_tests.sql" 2>&1)" || { echo "$out"; exit 1; }
 out2="$($P -f "$here/test_day.sql" 2>&1)" || { echo "$out2"; exit 1; }   # build 4.0: one realistic day, worked out by hand
 out3="$($P -f "$here/gaps.sql" 2>&1)" || { echo "$out3"; exit 1; }   # build 4.8: sending with gaps, completing them, the direct labour report
+out4="$($P -f "$here/rework.sql" 2>&1)" || { echo "$out4"; exit 1; }   # build 5.1: rework
 out="$out
 $out2
-$out3"
+$out3
+$out4"
 echo "$out" | grep -o 'RESULT|.*' | sed -E 's/^RESULT\|ok\|/ok   /; s/^RESULT\|FAIL\|/FAIL /'
 n=$(echo "$out" | grep -c 'RESULT|'); bad=$(echo "$out" | grep -c 'RESULT|FAIL' || true)
 echo "$((n - bad)) passed, $bad failed"; [ "$bad" = 0 ]

@@ -552,6 +552,8 @@ function paintEntryTargets(){
 /* ------------------------------------------------------ dashboard extras */
 async function loadDashExtras(r, filt, mode){
   dashPlant(filt);
+  if($('#dGoing') && can('see_split')) boardHours(filt, mode).then((h) => { const g = $('#dGoing'); if(!g || !h || !h.split || !h.activities.length) return;
+    g.innerHTML = progressHtml(r.plans || [], h, null, { loc: (filt.locations || [])[0], act: filt.activity_id, trade: filt.trade_id, agency: filt.agency_id }); if($('#dPlans')) $('#dPlans').hidden = true; });
   const tg = $('#dTargets');
   if(tg){
     let rows = [];

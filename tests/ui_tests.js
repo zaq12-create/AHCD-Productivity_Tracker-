@@ -1111,6 +1111,44 @@ async function newPage(){
     ok('5.0: an engineer has targets but no plan button until switched on', !(await page.$('#mPlan')));
     await page.click('#mTargets'); await page.waitForSelector('#tgAct'); ok('5.0: the targets screen still opens', !(await page.$('#ptTabs')));
     await ctx.close();
+    // ---------------------------------------------------- build 5.1: rework, marked by the engineer
+    const rwSend = (q, day, men) => page.evaluate(async ([q, day, men, l]) => {
+      const tr = state.data.trades.find((x) => x.key === 'carpenter').id, ac = state.data.activities[state.data.activities.length - 1];
+      const r = await rpc('save_report', { p: { client_id: '10000000-1000-4000-8000-100000000000'.replace(/[01]/g, () => Math.floor(Math.random() * 10)), report_date: addDays(todayStr(), day), shift: 'day', location_id: l, floor: 'RW3', signature: 'data:image/png;base64,' + 'iVBORw0KGgo'.repeat(40), normal_hours: 8, ot_hours: 0,
+        labour: [{ trade_id: tr, workers: men }], work: [{ activity_id: ac.id, quantity: q, workers: men, hours: 8, trades: [{ trade_id: tr, workers: men }] }], idle: [], attachments: 1, remarks: 'Rework test' } });
+      return { id: r.id, act: ac.id }; }, [q, day, men, loc.TB]);
+    ({ page, ctx } = await newPage());
+    await signIn(page, 'f500'); await page.waitForFunction(() => state.data && state.data.activities);
+    const rw1 = await rwSend(20, -2, 3), rw2 = await rwSend(10, -1, 2);
+    await page.evaluate(() => go('new')); await page.click('#eAddIdle'); await page.waitForSelector('.tiles');
+    ok('5.1: rework is not in the foreman\'s idle causes', !(await text(page, '.tiles')).includes('Rework') && (await text(page, '.tiles')).includes('Material shortage'));
+    await page.click('.modal [data-close]');
+    await page.evaluate((id) => openReport(id), rw2.id); await page.waitForSelector('.signoffs');
+    ok('5.1: the foreman sees nothing about rework', !(await page.$('[data-rework]')) && !(await page.$('.rwbox')));
+    await ctx.close();
+    await A('insert into public.activity_plans (site_id, activity_id, location_id, planned_qty) values ($1, $2, $3, 20)', [site, rw1.act, loc.TB]);
+    await A("update public.reports set status = 'approved' where id = $1", [rw1.id]);
+    ({ page, ctx } = await newPage());
+    await signIn(page, 'e200'); await page.waitForFunction(() => state.data && state.data.activities);
+    await page.evaluate((id) => openReport(id), rw2.id); await page.waitForSelector('[data-rework]');
+    ok('5.1: the engineer gets a hint and a button', (await text(page, '.rwhint')).includes('already finished')); await shot(page, '70-rework-check');
+    await page.click('[data-rework]'); await page.waitForSelector('.rwpick'); await shot(page, '71-rework-pick');
+    ok('5.1: he picks from the earlier work of that place', (await page.$$('.rwpick')).length === 1 && (await text(page, '.rwpick')).includes('20'));
+    await page.click('.rwpick'); await page.waitForSelector('#rwQty');
+    ok('5.1: the whole line is filled in to start with', (await page.inputValue('#rwQty')) === '10' && (await text(page, '#rwNote')).includes('16 of the 16'));
+    await page.fill('#rwQty', '11'); ok('5.1: more than the line has cannot be saved', await page.$eval('#rwSave', (b) => b.disabled));
+    await page.fill('#rwQty', '4'); ok('5.1: part of a line: the hours and the new work are shown', (await text(page, '#rwNote')).includes('6.4 of the 16') && (await text(page, '#rwNote')).includes('other 6'));
+    await page.fill('#rwQty', '10'); await page.click('[data-why=poor]'); await fits(page, 'the rework form'); await shot(page, '72-rework-form');
+    await page.click('#rwSave'); await page.waitForFunction(() => !document.querySelector('#rwQty') && document.querySelector('.modal .rwbox'));
+    ok('5.1: the report shows the rework and what it is linked to', /Rework: 10 .* of 10/.test(await text(page, '.rwbox')) && (await text(page, '.rwbox')).includes('Poor work') && (await text(page, '.rwbox')).includes('First done') && (await page.$$('.modal')).length === 1);
+    await fits(page, 'a report with rework'); await shot(page, '73-rework-marked');
+    await page.click('[data-rework]'); await page.waitForSelector('#rwClear'); await page.click('#rwClear'); await page.waitForFunction(() => !document.querySelector('.modal .rwbox') && document.querySelector('.modal [data-rework]'));
+    ok('5.1: it can be undone', (await A('select rework_qty q from public.report_work where report_id = $1', [rw2.id]))[0].q === null);
+    await page.click('[data-rework]'); await page.waitForSelector('.rwpick'); await page.click('.rwlist [data-of=""]'); await page.waitForSelector('#rwQty'); await page.click('#rwSave'); await page.waitForFunction(() => !document.querySelector('#rwQty') && document.querySelector('.modal .rwbox'));
+    ok('5.1: work from before the app can be redone too', (await text(page, '.rwbox')).includes('Older work'));
+    await page.click('.modal [data-close]'); await page.evaluate(() => setLang('ur')); await page.waitForTimeout(300); await page.evaluate((id) => openReport(id), rw2.id); await page.waitForSelector('.modal .rwbox'); await fits(page, 'a report with rework in Urdu'); await shot(page, '74-rework-urdu');
+    await page.evaluate(() => setLang('en')); await page.waitForTimeout(300);
+    await ctx.close();
   }catch(e){ fail++; console.log('FAIL the run stopped: ' + e.message.split('\n').slice(0, 3).join(' ')); try{ const ps = browser.contexts().flatMap((c) => c.pages()); if(ps.length && shots) await ps[ps.length - 1].screenshot({ path: path.join(shots, 'zz-failed.png'), fullPage: true }); }catch(x){} }
   ok('no script errors in the browser', errors.length === 0, errors.slice(0, 3).join(' | '));
   await browser.close(); await bridge.pool.end();
