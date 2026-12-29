@@ -15,6 +15,14 @@ begin
     else perform t.ok(p_name || ' (got: ' || sqlerrm || ')', false); end if;
   end;
 end $$;
+-- build 4.8: the report is accepted with exactly this gap listed (then undone, so the counts below stay as they were)
+create or replace function t.gap(p_name text, p_sql text, p_code text) returns void language plpgsql as $$
+declare v jsonb; begin
+  begin execute p_sql into v; raise exception 'UNDO'; exception when others then
+    if sqlerrm <> 'UNDO' then perform t.ok(p_name || ' (got: ' || sqlerrm || ')', false); return; end if; end;
+  perform t.ok(p_name || case when coalesce(v -> 'gaps', '[]') @> jsonb_build_array(jsonb_build_object('code', p_code)) then '' else ' (gaps: ' || coalesce(v ->> 'gaps', 'none') || ')' end,
+               coalesce(v -> 'gaps', '[]') @> jsonb_build_array(jsonb_build_object('code', p_code)));
+end $$;
 grant usage on schema t to authenticated, anon; grant execute on all functions in schema t to authenticated, anon;
 
 create table t.ids (name text primary key, id uuid);
@@ -78,7 +86,7 @@ update public.role_permissions set allowed = true where perm in ('see_costs', 's
 select t.login(t.id('f1'));
 do $$ begin perform public.save_report(t.report(t.id('c1'), t.id('loc_ta'), 12)); perform t.ok('sending the same report again changes it, not a second copy', (select count(*) from public.reports where client_id = t.id('c1')) = 1 and (select workers from public.reports where client_id = t.id('c1')) = 16); end $$;
 select t.fails('foreman cannot report for a location he is not on', $q$ select public.save_report(t.report(t.id('c2'), t.id('loc_tb'))) $q$, 'LOCATION_NOT_YOURS');
-select t.fails('more workers on activities than engaged is refused', $q$ select public.save_report(t.report(t.id('c2'), t.id('loc_ta'), 2, 20)) $q$, 'TOO_MANY_ON_WORK');
+select t.gap('more workers on activities than engaged: sent, and listed for the engineer', $q$ select public.save_report(t.report(t.id('c2'), t.id('loc_ta'), 2, 20)) $q$, 'hours_over');
 select t.fails('the app cannot write to a table directly', $q$ insert into public.reports (client_id) values (gen_random_uuid()) $q$, 'permission denied');
 select t.fails('the app cannot change a report directly', $q$ update public.reports set status = 'approved' $q$, 'permission denied');
 select t.logout();
@@ -300,9 +308,9 @@ reset role;
 insert into t.ids values ('c5', gen_random_uuid()), ('c6', gen_random_uuid());
 insert into t.ids select 'idle_other', id from public.idle_reasons where key = 'other';
 select t.login(t.id('f1'));
-select t.fails('photo needed when the site asks for one', $q$ select public.save_report(t.report(t.id('c5'), t.id('loc_ta'))) $q$, 'PHOTO_NEEDED');
-select t.fails('many idle workers need a remark', $q$ select public.save_report(t.report(t.id('c5'), t.id('loc_ta')) || '{"attachments":1,"idle_workers":5}') $q$, 'REMARKS_NEEDED_IDLE');
-select t.fails('"Other" idle reason needs the reason typed', $q$ select public.save_report(t.report(t.id('c5'), t.id('loc_ta')) || jsonb_build_object('attachments', 1, 'idle_reason_id', t.id('idle_other'))) $q$, 'IDLE_OTHER_NEEDED');
+select t.gap('photo needed when the site asks for one: sent, and listed for the engineer', $q$ select public.save_report(t.report(t.id('c5'), t.id('loc_ta'))) $q$, 'photo');
+select t.gap('many idle workers need a remark: sent, and listed for the engineer', $q$ select public.save_report(t.report(t.id('c5'), t.id('loc_ta')) || '{"attachments":1,"idle_workers":5}') $q$, 'remark');
+select t.gap('"Other" idle reason needs the reason typed: sent, and listed for the engineer', $q$ select public.save_report(t.report(t.id('c5'), t.id('loc_ta')) || jsonb_build_object('attachments', 1, 'idle_reason_id', t.id('idle_other'))) $q$, 'idle_other');
 do $$ declare r jsonb; begin
   r := public.save_report(t.report(t.id('c5'), t.id('loc_ta')) || jsonb_build_object('attachments', 1, 'idle_reason_id', t.id('idle_other'), 'idle_other', 'Waiting for the hoist'));
   perform t.ok('report with the new prefix and typed reason', r ->> 'report_code' = 'AWF-TA-0003'
@@ -360,16 +368,16 @@ do $$ declare r jsonb; v uuid; begin
   perform t.ok('the report shows idle lines, machines and line hours', jsonb_array_length(public.get_report(v) -> 'idle') = 2
     and public.get_report(v) -> 'equipment' -> 0 ->> 'key' = 'tower_crane' and (public.get_report(v) -> 'work' -> 0 ->> 'own_hours')::numeric = 5);
 end $$;
-select t.fails('build 4.0: paid hours left on no work line and no idle line are refused', $q$ select public.save_report(t.report3(t.id('c8'),
-  jsonb_build_object('work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 10, 'workers', 8, 'hours', 5))))) $q$, 'UNBOOKED_HOURS');
-select t.fails('more man-hours on work and idle than worked is refused', $q$ select public.save_report(t.report3(t.id('c8'),
-  jsonb_build_object('work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 10, 'workers', 14))))) $q$, 'TOO_MANY_HOURS');
-select t.fails('hours on a line cannot be more than the day', $q$ select public.save_report(t.report3(t.id('c8'),
-  jsonb_build_object('work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 10, 'workers', 2, 'hours', 11))))) $q$, 'WORK_HOURS');
-select t.fails('"Other" on an idle line needs the reason typed', $q$ select public.save_report(t.report3(t.id('c8'),
-  jsonb_build_object('idle', jsonb_build_array(jsonb_build_object('reason_id', t.id('idle_other'), 'workers', 2, 'hours', 2))))) $q$, 'IDLE_OTHER_NEEDED');
-select t.fails('a machine cannot run more than 24 hours', $q$ select public.save_report(t.report3(t.id('c8'),
-  jsonb_build_object('equipment', jsonb_build_array(jsonb_build_object('equipment_id', t.id('eq_crane'), 'hours_used', 20, 'hours_idle', 10))))) $q$, 'EQUIP_HOURS');
+select t.gap('build 4.0: paid hours left on no work line and no idle line: sent, and listed for the engineer', $q$ select public.save_report(t.report3(t.id('c8'),
+  jsonb_build_object('work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 10, 'workers', 8, 'hours', 5))))) $q$, 'hours_short');
+select t.gap('more man-hours on work and idle than worked: sent, and listed for the engineer', $q$ select public.save_report(t.report3(t.id('c8'),
+  jsonb_build_object('work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 10, 'workers', 14))))) $q$, 'hours_over');
+select t.gap('hours on a line cannot be more than the day: sent, and listed for the engineer', $q$ select public.save_report(t.report3(t.id('c8'),
+  jsonb_build_object('work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 10, 'workers', 2, 'hours', 11))))) $q$, 'hours');
+select t.gap('"Other" on an idle line needs the reason typed: sent, and listed for the engineer', $q$ select public.save_report(t.report3(t.id('c8'),
+  jsonb_build_object('idle', jsonb_build_array(jsonb_build_object('reason_id', t.id('idle_other'), 'workers', 2, 'hours', 2))))) $q$, 'idle_other');
+select t.gap('a machine cannot run more than 24 hours: sent, and listed for the engineer', $q$ select public.save_report(t.report3(t.id('c8'),
+  jsonb_build_object('equipment', jsonb_build_array(jsonb_build_object('equipment_id', t.id('eq_crane'), 'hours_used', 20, 'hours_idle', 10))))) $q$, 'equip');
 do $$ begin
   perform public.save_report(t.report3(t.id('c8'), jsonb_build_object('idle', '[]'::jsonb, 'equipment', '[]'::jsonb,
     'work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 10, 'workers', 14)))));
@@ -1558,11 +1566,11 @@ $$;
 grant execute on all functions in schema t to authenticated, anon;
 insert into t.ids values ('c_late', gen_random_uuid());
 select t.login(t.id('f1'));
-select t.fails('4.0: the evening hours of those who stayed must be booked too', $q$ select public.save_report(t.late(gen_random_uuid(),
-  jsonb_build_object('work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 40, 'workers', 10))))) $q$, 'UNBOOKED_HOURS');
-select t.fails('4.0: more stayed longer than were in the crew', $q$ select public.save_report(t.late(gen_random_uuid(), jsonb_build_object('late_workers', 11))) $q$, 'BAD_LATE');
-select t.fails('4.0: a line cannot pass the longest day (10 + 4 h)', $q$ select public.save_report(t.late(gen_random_uuid(),
-  jsonb_build_object('work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 40, 'workers', 4, 'hours', 15))))) $q$, 'WORK_HOURS');
+select t.gap('4.0: the evening hours of those who stayed must be booked too: sent, and listed for the engineer', $q$ select public.save_report(t.late(gen_random_uuid(),
+  jsonb_build_object('work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 40, 'workers', 10))))) $q$, 'hours_short');
+select t.gap('4.0: more stayed longer than were in the crew: sent, and listed for the engineer', $q$ select public.save_report(t.late(gen_random_uuid(), jsonb_build_object('late_workers', 11))) $q$, 'late');
+select t.gap('4.0: a line cannot pass the longest day (10 + 4 h): sent, and listed for the engineer', $q$ select public.save_report(t.late(gen_random_uuid(),
+  jsonb_build_object('work', jsonb_build_array(jsonb_build_object('activity_id', t.id('act_shut'), 'quantity', 40, 'workers', 4, 'hours', 15))))) $q$, 'hours');
 do $$ declare v uuid; begin
   v := (public.save_report(t.late(t.id('c_late'))) ->> 'id')::uuid; insert into t.ids values ('r_late', v);
   perform t.ok('4.0: paid man-hours are 6 x 10 + 4 x 14 = 116, not 10 x 14', (select paid_mh from public.reports where id = v) = 116);
