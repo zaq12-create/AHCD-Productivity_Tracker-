@@ -502,6 +502,9 @@ alter table public.sites add column if not exists reports_by_level boolean not n
 alter table public.sites add column if not exists qs_screen boolean not null default false;
 -- build 4.8: the company report covers direct labour; when on, it can also show subcontractors, or everyone together
 alter table public.sites add column if not exists report_all_labour boolean not null default false;
+-- build 5.2: warn when an activity is heading over its planned man-hours by more than this percentage; empty = no warning
+do $$ begin if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'sites' and column_name = 'over_plan_pct') then
+  alter table public.sites add column over_plan_pct numeric default 10 check (over_plan_pct between 1 and 100); end if; end $$;
 -- build 4.6: the units an activity can be measured in, picked from a list that admin keeps
 alter table public.sites add column if not exists units text[] not null default array['m²','m³','m','kg','t','no','set','bag'];
 alter table public.sites add column if not exists plant_due_time time;
@@ -697,7 +700,8 @@ create index if not exists site_stops_site on public.site_stops (site_id, from_d
 alter table public.notifications add column if not exists rollup_id uuid references public.rollups (id) on delete cascade;
 alter table public.notifications drop constraint if exists notifications_kind_check;
 alter table public.notifications add constraint notifications_kind_check check (kind in ('submitted','resubmitted','verified','returned','approved','reopened',
-  'rollup_sent','rollup_verified','rollup_approved','rollup_ready','rollup_returned','sent_back','flag','question','comment','answer'));
+  'rollup_sent','rollup_verified','rollup_approved','rollup_ready','rollup_returned','sent_back','flag','question','comment','answer','over_plan'));
+alter table public.notifications add column if not exists data jsonb;   -- build 5.2: the figures of an over_plan alert
 alter table public.rollup_events drop constraint if exists rollup_events_action_check;
 alter table public.rollup_events add constraint rollup_events_action_check check (action in ('send', 'resend', 'verify', 'approve', 'verify_approve', 'return', 'send_back', 'accept'));
 alter table public.report_events drop constraint if exists report_events_action_check;
@@ -743,7 +747,9 @@ insert into public.permission_keys (key, label, sort_order) values
   ('qs_approve',     'Approve or return a signed QS statement (signed)', 29),
   ('crew_reports',   'Open the Crew reports list (every foreman''s report), besides the reports that come up to them', 30),
   ('see_plans',      'See the planned quantities of their places', 31),
-  ('set_plans',      'Set planned quantities and add activities', 32)
+  ('set_plans',      'Set planned quantities and add activities', 32),
+  ('see_split',      'See why extra man-hours were spent, and the warning before an activity goes over', 33),
+  ('alert_over',     'Get an alert when an activity is heading over its planned man-hours', 34)
 on conflict (key) do update set label = excluded.label, sort_order = excluded.sort_order;
 
 -- Starting ticks for a new site (Abdul's table, 14 Dec 2026).
@@ -782,6 +788,8 @@ returns boolean language sql immutable set search_path = '' as $$
     when 'crew_reports'   then p_role in ('manager','project_manager','executive','quantity_surveyor')
     when 'see_plans'      then p_role in ('manager','project_manager','executive')
     when 'set_plans'      then p_role = 'project_manager'
+    when 'see_split'      then p_role in ('manager','project_manager','executive')
+    when 'alert_over'     then p_role in ('manager','project_manager')
     else false end
 $$;
 
@@ -2161,7 +2169,7 @@ begin
     update public.sites n set logo = v_src.logo, client = v_src.client, main_contractor = v_src.main_contractor, consultant = v_src.consultant,
       default_language = v_src.default_language, default_hours = v_src.default_hours, cutoff_time = v_src.cutoff_time,
       photos_required = v_src.photos_required, idle_remark_pct = v_src.idle_remark_pct, latitude = v_src.latitude, longitude = v_src.longitude,
-      midday_break = v_src.midday_break, plant_team = v_src.plant_team, qs_screen = v_src.qs_screen, report_all_labour = v_src.report_all_labour, plant_due_time = v_src.plant_due_time, settings_updated_at = now(), settings_updated_by = (select full_name from public.profiles where id = (select auth.uid()))
+      midday_break = v_src.midday_break, plant_team = v_src.plant_team, qs_screen = v_src.qs_screen, report_all_labour = v_src.report_all_labour, over_plan_pct = v_src.over_plan_pct, plant_due_time = v_src.plant_due_time, settings_updated_at = now(), settings_updated_by = (select full_name from public.profiles where id = (select auth.uid()))
     where n.id = v_id;
   end if;
   if coalesce((c ->> 'locations')::boolean, false) then
@@ -2453,7 +2461,7 @@ returns jsonb language sql stable set search_path = '' as $$
     'default_hours', s.default_hours, 'cutoff_time', to_char(s.cutoff_time, 'HH24:MI'), 'photos_required', s.photos_required,
     'idle_remark_pct', s.idle_remark_pct, 'latitude', s.latitude, 'longitude', s.longitude, 'midday_break', s.midday_break,
     'area_due_time', to_char(s.area_due_time, 'HH24:MI'), 'manager_due_time', to_char(s.manager_due_time, 'HH24:MI'),
-    'days_off', to_jsonb(s.days_off), 'ot_factor', s.ot_factor, 'offday_factor', s.offday_factor, 'plant_team', s.plant_team, 'qs_screen', s.qs_screen, 'report_all_labour', s.report_all_labour, 'reports_by_level', s.reports_by_level, 'units', to_jsonb(s.units), 'plant_due_time', to_char(s.plant_due_time, 'HH24:MI'),
+    'days_off', to_jsonb(s.days_off), 'ot_factor', s.ot_factor, 'offday_factor', s.offday_factor, 'plant_team', s.plant_team, 'qs_screen', s.qs_screen, 'report_all_labour', s.report_all_labour, 'over_plan_pct', s.over_plan_pct, 'reports_by_level', s.reports_by_level, 'units', to_jsonb(s.units), 'plant_due_time', to_char(s.plant_due_time, 'HH24:MI'),
     'updated_at', s.settings_updated_at, 'updated_by', s.settings_updated_by)
 $$;
 
@@ -2520,6 +2528,7 @@ begin
     offday_factor = case when p ? 'offday_factor' then (p ->> 'offday_factor')::numeric else offday_factor end,
     plant_team = case when p ? 'plant_team' then coalesce((p ->> 'plant_team')::boolean, false) else plant_team end,
     qs_screen = case when p ? 'qs_screen' then coalesce((p ->> 'qs_screen')::boolean, false) else qs_screen end,
+    over_plan_pct = case when p ? 'over_plan_pct' then nullif(trim(p ->> 'over_plan_pct'), '')::numeric else over_plan_pct end,
     report_all_labour = case when p ? 'report_all_labour' then coalesce((p ->> 'report_all_labour')::boolean, false) else report_all_labour end,
     reports_by_level = case when p ? 'reports_by_level' then coalesce((p ->> 'reports_by_level')::boolean, true) else reports_by_level end,
     units = case when jsonb_typeof(p -> 'units') = 'array' and jsonb_array_length(p -> 'units') between 1 and 40
@@ -4350,6 +4359,111 @@ begin
                                  'approved', (select count(*) from rep where status = 'approved'))));
 end $$;
 
+-- ----------------------------------------------- build 5.2: the dashboard for project managers and executives
+-- What dashboard() does not give: the reports with their remarks and photos, what to follow up, the hours lost place
+-- by place, the period before, and efficiency month by month. Read only, whole site, needs the executive dashboard tick.
+-- f: the same filters as dashboard(), plus prev_from and prev_to (the period to compare with; for one day the last day
+-- with reports is used). A subcontractor is picked with agency_id, like any other company.
+create or replace function private.board_reports(p_site uuid, p_locs uuid[], f jsonb, p_from date, p_to date)
+returns uuid[] language sql stable security definer set search_path = '' as $$
+  select coalesce(array_agg(r.id), '{}') from public.reports r
+  where r.site_id = p_site and r.location_id = any (p_locs) and r.report_date between p_from and p_to and r.status <> 'returned'
+    and (coalesce(f ->> 'shift', '') = '' or r.shift = f ->> 'shift')
+    and (coalesce(f ->> 'agency_id', '') = '' or r.agency_id = (f ->> 'agency_id')::uuid)
+    and (not coalesce((f ->> 'approved_only')::boolean, false) or r.status = 'approved')
+    and (coalesce(f ->> 'activity_id', '') = '' or exists (select 1 from public.report_work w where w.report_id = r.id and w.activity_id = (f ->> 'activity_id')::uuid))
+    and (coalesce(f ->> 'trade_id', '') = '' or exists (select 1 from public.report_labour rl where rl.report_id = r.id and rl.trade_id = (f ->> 'trade_id')::uuid))
+$$;
+-- The work lines of those reports that the activity and trade filters keep (the same rule as in dashboard()).
+create or replace function private.board_lines(p_ids uuid[], f jsonb)
+returns table (report_id uuid, activity_id uuid, earned numeric, spent numeric) language sql stable security definer set search_path = '' as $$
+  select wl.report_id, wl.activity_id, wl.earned, wl.spent
+  from private.work_lines(p_ids) wl join public.activities a on a.id = wl.activity_id
+  where (coalesce(f ->> 'activity_id', '') = '' or wl.activity_id = (f ->> 'activity_id')::uuid)
+    and (coalesce(f ->> 'trade_id', '') = '' or a.main_trade_key = (select key from public.trades where id = (f ->> 'trade_id')::uuid))
+$$;
+revoke execute on function private.board_reports(uuid, uuid[], jsonb, date, date), private.board_lines(uuid[], jsonb) from public, anon, authenticated;
+
+create or replace function public.site_board(p_site uuid, f jsonb, p_offset integer default 0, p_limit integer default 8)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare
+  v_from date := (f ->> 'from')::date; v_to date := (f ->> 'to')::date; v_pf date := (f ->> 'prev_from')::date; v_pt date := (f ->> 'prev_to')::date;
+  v_today date := (now() at time zone 'Asia/Dubai')::date; v_lang text; v_locs uuid[]; v_ids uuid[]; v_page uuid[]; v_prev uuid[]; v_months uuid[]; v_last date;
+  v_trade uuid := nullif(f ->> 'trade_id', '')::uuid; v_act uuid := nullif(f ->> 'activity_id', '')::uuid;
+  v_plain boolean := coalesce(f ->> 'trade_id', '') = '' and coalesce(f ->> 'activity_id', '') = '' and coalesce(f ->> 'agency_id', '') = ''
+                     and coalesce(f ->> 'shift', '') = '' and not coalesce((f ->> 'approved_only')::boolean, false);
+begin
+  if not private.can(p_site, 'exec_dashboard') then raise exception 'NOT_ALLOWED_EXEC'; end if;
+  if v_from is null or v_to is null or v_to < v_from or v_to - v_from > 1100 or v_pt - v_pf > 1100 then raise exception 'BAD_RANGE'; end if;
+  select language into v_lang from public.profiles where id = (select auth.uid());
+  select coalesce(array_agg(l.id), '{}') into v_locs from public.locations l where l.site_id = p_site and l.active
+    and (coalesce(jsonb_array_length(f -> 'locations'), 0) = 0 or l.id in (select (jsonb_array_elements_text(f -> 'locations'))::uuid));
+  v_ids := private.board_reports(p_site, v_locs, f, v_from, v_to);
+  select coalesce(array_agg(z.id order by z.n), '{}') into v_page from (
+    select r.id, row_number() over (order by r.report_date desc, l.sort_order, l.code, r.shift, r.floor, r.report_code) n
+    from public.reports r join public.locations l on l.id = r.location_id where r.id = any (v_ids)
+    order by 2 offset greatest(p_offset, 0) limit least(greatest(p_limit, 0), 50)) z;
+  if v_from = v_to then
+    select max(r.report_date) into v_pf from public.reports r where r.id = any (private.board_reports(p_site, v_locs, f, v_from - 14, v_from - 1));
+    v_pt := v_pf;
+  end if;
+  v_prev := case when v_pf is null or v_pt is null or v_pt < v_pf then '{}'::uuid[] else private.board_reports(p_site, v_locs, f, v_pf, v_pt) end;
+  v_months := private.board_reports(p_site, v_locs, f, (date_trunc('month', v_today) - interval '5 months')::date, v_today);
+  -- today is not missing yet when a longer period runs up to it
+  v_last := case when v_from = v_to then least(v_to, v_today) else least(v_to, v_today - 1) end;
+  return (with wl as (select * from private.board_lines(v_ids, f)),
+    rep as (select r.*, l.name loc, l.sort_order lso, l.code lco, coalesce(r.gaps, '[]') <> '[]' open from public.reports r join public.locations l on l.id = r.location_id where r.id = any (v_ids)),
+    idle as (select ri.report_id, rep.location_id, ri.reason_id, ri.trade_id, ri.workers * ri.hours h from public.report_idle ri join rep on rep.id = ri.report_id
+             where v_trade is null or ri.trade_id = v_trade or ri.trade_id is null)
+    select jsonb_build_object('from', v_from, 'to', v_to, 'total', cardinality(v_ids), 'plain', v_plain,
+      'days', (select count(distinct report_date) from rep),
+      'day_off', v_from = v_to and (select extract(isodow from v_from)::smallint = any (days_off) from public.sites where id = p_site),
+      'before', case when cardinality(v_prev) > 0 then jsonb_build_object('from', v_pf, 'to', v_pt,
+          'eff', (select case when sum(spent) > 0 then round(sum(earned) / sum(spent), 4) end from private.board_lines(v_prev, f))) end,
+      'months', (select coalesce(jsonb_agg(jsonb_build_object('month', z.m, 'eff', z.eff) order by z.m), '[]') from (
+          select date_trunc('month', r.report_date)::date m, round(sum(b.earned) / nullif(sum(b.spent), 0), 4) eff
+          from private.board_lines(v_months, f) b join public.reports r on r.id = b.report_id group by 1) z where z.eff is not null),
+      'lost_by_location', (select coalesce(jsonb_object_agg(z.location_id, z.h), '{}') from (select location_id, sum(h) h from idle group by 1) z),
+      -- each cause, and where and which trade waited
+      'lost', (select coalesce(jsonb_agg(jsonb_build_object('id', z.reason_id, 'key', i.key, 'label', coalesce(private.label(i.labels, i.key, v_lang), '—'), 'hours', z.h,
+            'who', (select jsonb_agg(jsonb_build_object('location', l.name, 'trade', private.label(t.labels, t.key, v_lang), 'hours', y.h) order by y.h desc, l.sort_order)
+                    from (select location_id, trade_id, sum(h) h from idle where idle.reason_id is not distinct from z.reason_id group by 1, 2) y
+                    join public.locations l on l.id = y.location_id left join public.trades t on t.id = y.trade_id)) order by z.h desc), '[]')
+          from (select reason_id, sum(h) h from idle group by 1 having sum(h) > 0) z left join public.idle_reasons i on i.id = z.reason_id),
+      'follow', jsonb_build_object(
+        'missing', case when v_plain then (select coalesce(jsonb_agg(jsonb_build_object('id', z.id, 'name', z.name, 'n', z.n) order by z.so, z.code), '[]') from (
+            select l.id, l.name, l.code, l.sort_order so, count(*) n from public.locations l cross join generate_series(v_from, v_last, interval '1 day') d
+            where l.id = any (v_locs) and private.report_expected(l.id, d::date) and not exists (select 1 from public.reports r where r.location_id = l.id and r.report_date = d::date)
+            group by 1, 2, 3, 4) z) else '[]'::jsonb end,
+        'incomplete', (select coalesce(jsonb_agg(jsonb_build_object('id', z.location_id, 'name', z.loc, 'n', z.n, 'report', z.one) order by z.lso, z.lco), '[]') from (
+            select location_id, loc, lso, lco, count(*) n, case when count(*) = 1 then min(id::text) end one from rep where open group by 1, 2, 3, 4) z),
+        'returned', (select coalesce(jsonb_agg(jsonb_build_object('id', z.id, 'name', z.name, 'n', z.n, 'report', z.one) order by z.so, z.code), '[]') from (
+            select l.id, l.name, l.code, l.sort_order so, count(*) n, case when count(*) = 1 then min(r.id::text) end one
+            from public.reports r join public.locations l on l.id = r.location_id
+            where r.site_id = p_site and l.id = any (v_locs) and r.report_date between v_from and v_to and r.status = 'returned'
+              and (coalesce(f ->> 'agency_id', '') = '' or r.agency_id = (f ->> 'agency_id')::uuid) and (coalesce(f ->> 'shift', '') = '' or r.shift = f ->> 'shift') group by 1, 2, 3, 4) z),
+        'waiting', (select count(*) from rep where status in ('submitted', 'verified') and not open),
+        -- work under 80%, with the cause that cost that work's reports the most hours
+        'low', (select coalesce(jsonb_agg(jsonb_build_object('id', z.location_id, 'name', z.loc, 'activity_id', z.activity_id, 'activity', private.label(a.labels, a.key, v_lang), 'eff', z.eff,
+              'reason', w.reason, 'hours', w.h) order by z.eff, z.lso), '[]')
+            from (select rep.location_id, rep.loc, rep.lso, wl.activity_id, round(sum(wl.earned) / nullif(sum(wl.spent), 0), 4) eff, array_agg(distinct wl.report_id) ids
+                  from wl join rep on rep.id = wl.report_id group by 1, 2, 3, 4) z
+            join public.activities a on a.id = z.activity_id
+            left join lateral (select coalesce(private.label(i.labels, i.key, v_lang), '—') reason, sum(idle.h) h from idle left join public.idle_reasons i on i.id = idle.reason_id
+                               where idle.report_id = any (z.ids) group by i.id, i.labels, i.key having sum(idle.h) > 0 order by 2 desc limit 1) w on true
+            where round(z.eff, 2) < 0.8)),
+      'reports', (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'code', r.report_code, 'date', r.report_date, 'location', r.loc, 'floor', r.floor, 'shift', r.shift,
+            'author', r.author_name, 'contractor', (select g.name from public.agencies g where g.id = r.agency_id), 'workers', r.workers, 'manhours', r.paid_mh, 'status', r.status,
+            'open', r.open, 'remarks', r.remarks, 'can_open', c.ok,
+            'lost', (select coalesce(sum(ri.workers * ri.hours), 0) from public.report_idle ri where ri.report_id = r.id),
+            'eff', (select case when sum(x.spent) > 0 then round(sum(x.earned) / sum(x.spent), 4) end from private.work_lines(array[r.id]) x),
+            'files', (select count(*) from public.report_photos ph where ph.report_id = r.id),
+            'photos', case when c.ok then (select coalesce(jsonb_agg(ph.storage_path order by ph.created_at), '[]') from (select p.storage_path, p.created_at from public.report_photos p
+                        where p.report_id = r.id and coalesce(nullif(p.mime, ''), 'image/jpeg') like 'image/%' order by p.created_at limit 3) ph) else '[]'::jsonb end)
+            order by array_position(v_page, r.id)), '[]')
+          from rep r cross join lateral (select private.can_see_report(r.id) ok) c where r.id = any (v_page))));
+end $$;
+
 -- ----------------------------------------------- softer admin rules
 -- Add a person. If the ID was used before (switched off, removed from the site, or on another site),
 -- the same person is brought back with the same ID instead of being refused.
@@ -5758,6 +5872,154 @@ end $$;
 revoke execute on function private.can_mark_rework(public.reports), private.rework_info(public.report_work), private.rework_likely(public.report_work),
   private.line_costs(uuid[]), private.approved_lines(uuid, uuid[], uuid, uuid) from public, anon, authenticated;
 
+-- ----------------------------------------------- build 5.2: why extra man-hours were spent, and a warning in time
+-- Idle time does not name an activity, so it is linked here: to the activities that the idle trade worked on in the same
+-- report (a line that names its trades, else the activity's main trade); when none fits, to all of the report's work.
+-- Where several fit it is shared by their man-hours. shared = that part is an estimate.
+create or replace function private.waiting_lines(p_ids uuid[])
+returns table (report_id uuid, work_id uuid, activity_id uuid, mh numeric, shared boolean) language sql stable security definer set search_path = '' as $$
+  with i as (select ri.id, ri.report_id, ri.trade_id, ri.workers * ri.hours h, t.key from public.report_idle ri left join public.trades t on t.id = ri.trade_id
+             where ri.report_id = any (p_ids) and ri.workers * ri.hours > 0),
+  w as (select w.id, w.report_id, w.activity_id, w.trades, a.main_trade_key, greatest(w.workers * coalesce(w.hours, r.normal_hours + r.ot_hours), 0) m
+        from public.report_work w join public.reports r on r.id = w.report_id join public.activities a on a.id = w.activity_id where w.report_id = any (p_ids)),
+  m as (select i.id iid, i.report_id, i.h, w.id wid, w.activity_id, w.m,
+          i.trade_id is not null and case when jsonb_array_length(coalesce(w.trades, '[]')) > 0
+            then exists (select 1 from jsonb_array_elements(w.trades) y where (y ->> 'trade_id')::uuid = i.trade_id and coalesce((y ->> 'workers')::numeric, 0) > 0)
+            else w.main_trade_key = i.key end fit
+        from i join w on w.report_id = i.report_id),
+  k as (select m.*, bool_or(coalesce(fit, false)) over (partition by iid) any_fit from m),
+  s as (select k.*, sum(k.m) over (partition by iid) tm, count(*) over (partition by iid) n, min(activity_id::text) over (partition by iid) <> max(activity_id::text) over (partition by iid) many
+        from k where coalesce(fit, false) or not any_fit)
+  select s.report_id, s.wid, s.activity_id, case when s.tm > 0 then s.h * s.m / s.tm else s.h / s.n end, s.many from s
+$$;
+
+-- One row per activity and location, from the approved lines that count. The site's figure is these rows added up.
+create or replace function private.split_rows(p_site uuid, p_locs uuid[], p_activity uuid, p_agency uuid, p_cost boolean)
+returns table (activity_id uuid, location_id uuid, good numeric, should numeric, worked numeric, rework numeric, waiting numeric, shared numeric,
+               rework_cost numeric, rework_no_rate numeric, hour_cost numeric, hour_mh numeric)
+language sql stable security definer set search_path = '' as $$
+  with l as materialized (select * from private.approved_lines(p_site, p_locs, null, p_agency) x where x.counts),
+  v as (select w.work_id, sum(w.mh) mh, sum(w.mh) filter (where w.shared) sh from private.waiting_lines(array(select distinct report_id from l)) w group by 1),
+  c as (select * from private.line_costs(case when p_cost then array(select id from l where p_activity is null or l.activity_id = p_activity) else '{}'::uuid[] end))
+  select l.activity_id, l.location_id, sum(l.good), case when bool_and(l.rate is not null) then sum(l.good / l.rate) end, sum(l.mh), coalesce(sum(l.rmh), 0),
+    coalesce(sum(v.mh), 0), coalesce(sum(v.sh), 0),
+    sum(c.cost * l.rq / l.q) filter (where l.rq > 0), sum(l.rmh) filter (where c.cost is null and l.rq > 0),
+    -- what an extra man-hour costs: a subcontractor is paid for the work done, so its extra hours cost nothing more
+    sum(c.cost) filter (where g.kind is distinct from 'sub'), sum(l.mh) filter (where c.cost is not null or g.kind = 'sub')
+  from l left join v on v.work_id = l.id left join c on c.work_id = l.id left join public.agencies g on g.id = l.agency_id
+  where p_activity is null or l.activity_id = p_activity group by 1, 2
+$$;
+
+-- The same rows with the plan of each place (location_id null = the whole site or, with some locations picked, those together)
+-- and where the man-hours are heading: spent so far, plus the work left at the hours it has taken until now.
+-- over: heading for more than the site's percentage above the planned man-hours, once 5% of the plan is done.
+create or replace function private.split_plan(p_site uuid, p_locs uuid[], p_activity uuid, p_agency uuid, p_cost boolean)
+returns table (activity_id uuid, location_id uuid, good numeric, should numeric, worked numeric, rework numeric, waiting numeric, shared numeric, rework_cost numeric,
+               rework_no_rate numeric, hour_cost numeric, hour_mh numeric, planned numeric, planned_h numeric, forecast_h numeric, warn_h numeric, ratio numeric, partly boolean)
+language sql stable security definer set search_path = '' as $$
+  with s as materialized (select * from private.split_rows(p_site, p_locs, p_activity, p_agency, p_cost)),
+  n as (select x.activity_id, (select an.rate from public.activity_norms an where an.activity_id = x.activity_id and an.effective_from <= (now() at time zone 'Asia/Dubai')::date
+                               order by an.effective_from desc, an.set_at desc limit 1) rate from (select distinct activity_id from s) x),
+  -- a plan is for the work of all companies together, so it is left out when one company is picked
+  pl as (select ap.activity_id, ap.location_id, ap.planned_qty from public.activity_plans ap where ap.site_id = p_site and p_agency is null
+           and case when ap.location_id is null then not exists (select 1 from public.locations l where l.site_id = p_site and l.active and l.id <> all (p_locs)) else ap.location_id = any (p_locs) end),
+  z as (select s.*, pl.planned_qty planned, false partly from s left join pl on pl.activity_id = s.activity_id and pl.location_id = s.location_id
+        union all
+        select s.activity_id, null, sum(s.good), case when bool_and(s.should is not null) then sum(s.should) end, sum(s.worked), sum(s.rework), sum(s.waiting), sum(s.shared), sum(s.rework_cost),
+          sum(s.rework_no_rate), sum(s.hour_cost), sum(s.hour_mh), max(sp.planned_qty), false from s left join pl sp on sp.activity_id = s.activity_id and sp.location_id is null group by 1),
+  f as (select z.*, z.planned / n.rate ph, case when z.should > 0 and z.planned > 0 and n.rate > 0 then z.worked + z.waiting + greatest(z.planned - z.good, 0) / n.rate * (z.worked + z.waiting) / z.should end fh
+        from z join n on n.activity_id = z.activity_id),
+  -- no total typed for the site: the planned places added up
+  t as (select f.activity_id, sum(f.ph) ph, sum(f.fh) fh, sum(f.planned) planned, sum(f.good) good from f where f.location_id is not null and f.planned is not null group by 1),
+  w as (select t.activity_id, exists (select 1 from s where s.activity_id = t.activity_id and not exists (select 1 from pl where pl.activity_id = s.activity_id and pl.location_id = s.location_id))
+            or exists (select 1 from pl where pl.activity_id = t.activity_id and pl.location_id is not null and not exists (select 1 from s where s.activity_id = pl.activity_id and s.location_id = pl.location_id)) part from t)
+  select f.activity_id, f.location_id, f.good, f.should, f.worked, f.rework, f.waiting, f.shared, f.rework_cost, f.rework_no_rate, f.hour_cost, f.hour_mh,
+    coalesce(f.planned, t.planned), case when f.planned is not null then f.ph when not w.part then t.ph end, coalesce(f.fh, t.fh), coalesce(case when f.fh is not null then f.ph end, t.ph),
+    case when coalesce(f.good, 0) >= 0.05 * f.planned then f.fh / nullif(f.ph, 0) when f.planned is null and t.good >= 0.05 * t.planned then t.fh / nullif(t.ph, 0) end,
+    f.planned is null and coalesce(w.part, false)
+  from f left join t on t.activity_id = f.activity_id and f.location_id is null left join w on w.activity_id = f.activity_id
+$$;
+
+create or replace function public.hours_split(p_site uuid, p_mode text, f jsonb default '{}')
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare v_lang text; v_locs uuid[]; v_cost boolean := private.can(p_site, 'see_costs'); v_plans boolean := private.can(p_site, 'see_plans') or private.is_site_admin(p_site);
+  v_pct numeric := (select over_plan_pct from public.sites where id = p_site); v_act uuid := nullif(f ->> 'activity_id', '')::uuid; v_ag uuid := nullif(f ->> 'agency_id', '')::uuid;
+begin
+  if not private.can(p_site, 'see_split') or not private.can(p_site, case when p_mode = 'exec' then 'exec_dashboard' else 'loc_dashboard' end) then raise exception 'NOT_ALLOWED_DASHBOARD'; end if;
+  select language into v_lang from public.profiles where id = (select auth.uid());
+  select coalesce(array_agg(l.id), '{}') into v_locs from public.locations l where l.site_id = p_site and l.active
+    and (p_mode = 'exec' or l.id in (select private.my_locations(p_site)))
+    and (coalesce(jsonb_array_length(f -> 'locations'), 0) = 0 or l.id in (select (jsonb_array_elements_text(f -> 'locations'))::uuid));
+  return (with z as materialized (select * from private.split_plan(p_site, v_locs, v_act, v_ag, v_cost)),
+    j as (select z.activity_id, z.location_id, jsonb_strip_nulls(jsonb_build_object('done', z.good, 'should', round(z.should, 1), 'worked', round(z.worked, 1), 'rework', round(z.rework, 1),
+        'waiting', round(z.waiting, 1), 'waiting_shared', round(z.shared, 1), 'slower', round(z.worked - z.rework - z.should, 1), 'spent', round(z.worked + z.waiting, 1),
+        'rework_cost', case when v_cost and z.rework > 0 then round(coalesce(z.rework_cost, 0), 2) end, 'rework_no_rate', case when v_cost and z.rework_no_rate > 0 then round(z.rework_no_rate, 1) end)
+        || case when v_plans then jsonb_build_object('planned', z.planned, 'planned_h', round(z.planned_h, 1), 'forecast_h', round(z.forecast_h, 1), 'warn_h', round(z.warn_h, 1), 'complete', z.good >= z.planned and not z.partly,
+             'over', coalesce(z.ratio > 1 + v_pct / 100, false), 'extra_cost', case when v_cost and z.hour_cost > 0 then round((z.forecast_h - z.warn_h) * z.hour_cost / nullif(z.hour_mh, 0)) end) else '{}'::jsonb end) o from z)
+    select jsonb_build_object('pct', v_pct, 'activities', coalesce(jsonb_agg(j.o || jsonb_build_object('activity_id', a.id, 'label', private.label(a.labels, a.key, v_lang), 'unit', a.unit,
+        'locations', (select coalesce(jsonb_agg(k.o || jsonb_build_object('id', l.id, 'name', l.name) order by l.sort_order, l.code), '[]') from j k join public.locations l on l.id = k.location_id where k.activity_id = a.id))
+        order by a.sort_order, a.key), '[]'),
+      -- idle hours in approved reports that list no work at all
+      'waiting_unlinked', (select coalesce(sum(i.workers * i.hours), 0) from public.report_idle i join public.reports r on r.id = i.report_id
+         where r.site_id = p_site and r.status = 'approved' and r.location_id = any (v_locs) and v_act is null and (v_ag is null or r.agency_id = v_ag)
+           and not exists (select 1 from public.report_work w where w.report_id = r.id)))
+    from j join public.activities a on a.id = j.activity_id where j.location_id is null);
+end $$;
+
+-- What is heading over its planned man-hours now, so the same alert is not sent again every day. location_id null = the whole site.
+create table if not exists public.over_plan_alerts (
+  id uuid primary key default gen_random_uuid(),
+  site_id uuid not null references public.sites (id) on delete cascade,
+  activity_id uuid not null references public.activities (id) on delete cascade,
+  location_id uuid references public.locations (id) on delete cascade,
+  since timestamptz not null default now()
+);
+create unique index if not exists over_plan_alerts_one on public.over_plan_alerts (site_id, activity_id, coalesce(location_id, '00000000-0000-0000-0000-000000000000'::uuid));
+alter table public.over_plan_alerts enable row level security;
+revoke all on public.over_plan_alerts from anon, authenticated;
+
+-- Runs once a report is approved, for the activities in it. People who cover the whole site get the site's figure, the others their own places'.
+-- An alert is sent again only after the forecast has come back to half of the allowed percentage.
+create or replace function private.check_over_plan(p_site uuid, p_acts uuid[])
+returns void language plpgsql security definer set search_path = '' as $$
+declare v_pct numeric := (select over_plan_pct from public.sites where id = p_site); v_locs uuid[]; v_act uuid; z record; v_new uuid;
+begin
+  if v_pct is null then return; end if;
+  select coalesce(array_agg(id), '{}') into v_locs from public.locations where site_id = p_site and active;
+  foreach v_act in array p_acts loop
+    for z in select * from private.split_plan(p_site, v_locs, v_act, null, false) loop
+      if z.ratio is null or z.ratio <= 1 + v_pct / 200 then
+        delete from public.over_plan_alerts o where o.site_id = p_site and o.activity_id = v_act and o.location_id is not distinct from z.location_id;
+      elsif z.ratio > 1 + v_pct / 100 then
+        v_new := null;
+        insert into public.over_plan_alerts (site_id, activity_id, location_id) values (p_site, v_act, z.location_id) on conflict do nothing returning id into v_new;
+        if v_new is not null then
+          insert into public.notifications (user_id, site_id, kind, location, data)
+          select p.id, p_site, 'over_plan', (select name from public.locations where id = z.location_id),
+            jsonb_build_object('activity', private.label(a.labels, a.key, p.language), 'hours', round(z.forecast_h), 'planned', round(z.warn_h))
+          from public.profiles p join public.activities a on a.id = v_act join public.site_members m on m.user_id = p.id and m.site_id = p_site
+          where p.active and private.user_can(p.id, p_site, 'alert_over')
+            and case when z.location_id is null then private.user_can(p.id, p_site, 'all_locations')
+                     else not private.user_can(p.id, p_site, 'all_locations') and exists (select 1 from public.user_locations ul where ul.user_id = p.id and ul.location_id = z.location_id) end;
+        end if;
+      end if;
+    end loop;
+  end loop;
+end $$;
+create or replace function private.on_report_approved()
+returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  perform private.check_over_plan(new.site_id, array(select distinct w.activity_id from public.report_work w where w.report_id = new.id));
+  return null;
+exception when others then
+  raise warning 'over plan check: %', sqlerrm; return null;   -- an alert must never stop an approval
+end $$;
+drop trigger if exists over_plan_check on public.reports;
+create constraint trigger over_plan_check after insert or update of status on public.reports deferrable initially deferred
+  for each row when (new.status = 'approved') execute function private.on_report_approved();
+revoke execute on function private.waiting_lines(uuid[]), private.split_rows(uuid, uuid[], uuid, uuid, boolean), private.split_plan(uuid, uuid[], uuid, uuid, boolean),
+  private.check_over_plan(uuid, uuid[]), private.on_report_approved() from public, anon, authenticated;
+
 -- Grants: the app calls only these functions.
 revoke execute on all functions in schema public from public, anon;
 do $$ declare f text; begin
@@ -5781,7 +6043,7 @@ do $$ declare f text; begin
     'rollup_candidates(uuid,text,date)','send_rollup(uuid,jsonb)','list_rollups(uuid,jsonb)','get_rollup(uuid)',
     'review_rollup(uuid,text,text,text)','add_comment(jsonb)','report_comments(uuid)','my_team(uuid)','team_update(uuid,uuid,jsonb)',
     'portfolio(jsonb)','targets(uuid)','save_target(uuid,jsonb)','delete_target(uuid,uuid)','target_progress(uuid,date,date,uuid)',
-    'labour_rates(uuid)','admin_save_rate(uuid,jsonb)','cost_summary(uuid,jsonb)','period_summary(uuid,date,date)','labour_report(uuid,date,date,text,uuid)',
+    'labour_rates(uuid)','admin_save_rate(uuid,jsonb)','cost_summary(uuid,jsonb)','period_summary(uuid,date,date)','labour_report(uuid,date,date,text,uuid)','site_board(uuid,jsonb,integer,integer)','hours_split(uuid,text,jsonb)',
     'admin_remove_location(uuid,uuid)','admin_empty_bin(uuid,text)','admin_cleanup(uuid,jsonb,text)',
     'qs_boq(uuid)','qs_save_boq(uuid,jsonb)','qs_quantities(uuid,date,date)','qs_manhours(uuid,date,date)','qs_sign(uuid,jsonb)','qs_delays(uuid,date,date)','qs_review(uuid,text,text,text)','qs_statement_list(uuid,date,date)','admin_backup(uuid)','my_approvals(uuid)'] loop
     execute 'grant execute on function public.' || f || ' to authenticated';

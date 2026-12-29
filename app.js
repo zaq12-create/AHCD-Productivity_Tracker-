@@ -368,6 +368,7 @@ function startBell(){
 }
 document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible') refreshBell(); });
 function noteText(n){
+  if(n.kind === 'over_plan') return '⚠️ ' + t('al_over_plan', { a: n.data.activity + (n.location ? ', ' + n.location : ''), n: num(n.data.hours), m: num(n.data.planned) });
   const who = n.actor_name || '', code = n.report_code || '', loc = n.location || '';
   return t('n_' + n.kind, { who, code, loc });
 }
@@ -380,7 +381,7 @@ $('#bellBtn').addEventListener('click', async () => {
     (alerts.length ? '<div class="alerts">' + alerts.map((a, i) => '<button type="button" class="alert-card ' + AL[a.kind][1] + '" data-al="' + i + '"><span class="pic" aria-hidden="true">' + AL[a.kind][0] + '</span><span>' +
         esc(t('al_' + a.kind, { n: a.n, names: (a.names || []).slice(0, 4).join(', ') + ((a.names || []).length > 4 ? '…' : '') })) +
         (state.sites.length > 1 ? '<small>' + esc(a.site_name) + '</small>' : '') + '</span></button>').join('') + '</div>' : '') +
-    (items.length ? '<ul class="notes">' + items.map((n) => '<li><button type="button" data-n="' + n.id + '" data-r="' + (n.report_id || '') + '" data-ru="' + (n.rollup_id || '') + '" data-s="' + n.site_id + '"' + (n.read_at ? '' : ' class="unread"') + '>' +
+    (items.length ? '<ul class="notes">' + items.map((n) => '<li><button type="button" data-n="' + n.id + '" data-r="' + (n.report_id || '') + '" data-ru="' + (n.rollup_id || '') + '" data-k="' + esc(n.kind) + '" data-s="' + n.site_id + '"' + (n.read_at ? '' : ' class="unread"') + '>' +
         esc(noteText(n)) + (n.comment ? ': “' + esc(n.comment) + '”' : '') + '<small>' + esc(fmtTime(n.created_at)) + (state.sites.length > 1 ? ' · ' + esc(n.site_name) : '') + '</small></button></li>').join('') + '</ul><p class="hint">' + esc(t('bell_latest5')) + '</p>'
       : (alerts.length ? '' : '<p class="empty">' + esc(t('no_notifications')) + '</p>')),
     (box, close) => {
@@ -404,6 +405,7 @@ $('#bellBtn').addEventListener('click', async () => {
           state.siteId = b.dataset.s; store.set('wf-site', state.siteId); await loadSite().catch(() => {}); state.view = 'reg'; render();
         }
         if(b.dataset.ru) openRollup(b.dataset.ru); else if(b.dataset.r) openReport(b.dataset.r);
+        else if(b.dataset.k === 'over_plan' && (can('exec_dashboard') || can('loc_dashboard'))) go(can('exec_dashboard') ? 'exec' : 'dash');
       });
     }, { anchor: $('#bellBtn') });
 });
@@ -487,7 +489,7 @@ function renderNav(){
   const html = items.map(([k, label]) => '<button type="button" data-v="' + k + '" title="' + esc(label) + '"' + (cur(k) ? ' aria-current="page"' : '') + '>' + ICONS[k] + '<span class="lbl">' + esc(label) + '</span></button>').join('');
   $('#navInner').innerHTML = html; $('#navTop').innerHTML = html;
 }
-['#navInner', '#navTop'].forEach((id) => $(id).addEventListener('click', (e) => { const b = e.target.closest('[data-v]'); if(!b) return; go(b.dataset.v); }));
+['#navInner', '#navTop'].forEach((id) => $(id).addEventListener('click', (e) => { const b = e.target.closest('[data-v]'); if(!b) return; go(b.dataset.v === 'dash' && can('exec_dashboard') ? 'exec' : b.dataset.v); }));
 // The logo and the app name take you Home.
 $('#brandHome').addEventListener('click', (e) => { if(e.target.closest('#siteBtn') || !state.me) return; go('home'); });
 $('#brandHome').addEventListener('keydown', (e) => { if((e.key === 'Enter' || e.key === ' ') && !e.target.closest('#siteBtn') && state.me){ e.preventDefault(); go('home'); } });
@@ -546,7 +548,7 @@ function render(){
   const view = $('#view');
   if(!s || !state.data){ view.innerHTML = '<div class="card empty">' + esc(t('no_site_long')) + '</div>' + moreHtml(); bindMore(view); return; }
   if(state.view === 'dash' && !can('loc_dashboard') && can('exec_dashboard')) state.view = 'exec';
-  ({ home: renderHome, dash: () => renderDashboard('loc'), exec: () => renderDashboard('exec'), new: () => renderEntry(), reg: renderRegister, inbox: renderInbox,
+  ({ home: renderHome, dash: () => renderDashboard(), exec: () => renderBoard(), new: () => renderEntry(), reg: renderRegister, inbox: renderInbox,
      more: renderMore, norms: renderNorms, admin: renderAdmin, rollups: renderRollups, team: renderTeam, help: renderHelp, qs: renderQs, stops: renderStops, rates: renderRates, plant: renderPlant, plan: renderPlan }[state.view] || renderHome)();
 }
 
@@ -643,8 +645,10 @@ function scopeLocations(mode){
   const locs = state.data.locations || [];
   return mode === 'exec' ? locs : locs.filter((l) => l.mine);
 }
-async function renderDashboard(mode){
-  if(!can(mode === 'exec' ? 'exec_dashboard' : 'loc_dashboard')){ go('reg'); return; }
+// My own locations. The whole site is renderBoard() in board.js (build 5.2).
+async function renderDashboard(){
+  const mode = 'loc';
+  if(!can('loc_dashboard')){ go('reg'); return; }
   const key = state.siteId + ':' + mode;
   if(!dashState[mode] || dashState[mode].key !== key) dashState[mode] = { key, range: 'today', locations: [], approved_only: false };
   const f = dashState[mode];
@@ -652,8 +656,8 @@ async function renderDashboard(mode){
   const d = state.data;
   const opt = (arr, sel, lab) => '<option value="">' + esc(t('all')) + '</option>' + arr.map((x) => '<option value="' + x.id + '"' + (x.id === sel ? ' selected' : '') + '>' + esc(lab(x)) + '</option>').join('');
   $('#view').innerHTML =
-    '<div class="row" style="justify-content:space-between;align-items:center;margin:2px 0 10px"><h1 style="font-size:20px">' + esc(mode === 'exec' ? t('exec_dashboard') : t('loc_dashboard')) + '</h1>' +
-      (can('loc_dashboard') && can('exec_dashboard') ? '<div class="seg" id="fMode" role="group" style="min-width:240px"><button type="button" data-m="dash" aria-pressed="' + (mode !== 'exec') + '">' + esc(t('my_locations')) + '</button><button type="button" data-m="exec" aria-pressed="' + (mode === 'exec') + '">' + esc(t('whole_site')) + '</button></div>' : '') + '</div>' +
+    '<div class="row" style="justify-content:space-between;align-items:center;margin:2px 0 10px"><h1 style="font-size:20px">' + esc(t('loc_dashboard')) + '</h1>' +
+      (can('loc_dashboard') && can('exec_dashboard') ? '<div class="seg" id="fMode" role="group" style="min-width:240px"><button type="button" data-m="dash" aria-pressed="true">' + esc(t('my_locations')) + '</button><button type="button" data-m="exec" aria-pressed="false">' + esc(t('whole_site')) + '</button></div>' : '') + '</div>' +
     '<div class="filters" id="dFilters">' +
       '<button type="button" class="fslim" id="fSlim" aria-label="' + esc(t('show_filters')) + '"></button>' +
       '<div class="row">' +
@@ -674,9 +678,9 @@ async function renderDashboard(mode){
       '</div></details>' +
     '</div><div id="dashBody">' + skeleton() + '</div>';
 
-  const reload = () => renderDashboard(mode);
+  const reload = () => renderDashboard();
   slimFilters(f, locs);
-  const fm = $('#fMode'); if(fm) fm.addEventListener('click', (e) => { const b = e.target.closest('[data-m]'); if(b && b.dataset.m !== (mode === 'exec' ? 'exec' : 'dash')) go(b.dataset.m); });
+  const fm = $('#fMode'); if(fm) fm.addEventListener('click', (e) => { const b = e.target.closest('[data-m]'); if(b && b.dataset.m !== 'dash') go(b.dataset.m); });
   $('#fRange').addEventListener('change', (e) => { f.range = e.target.value; if(f.range === 'custom' && !f.from){ f.from = addDays(todayStr(), -6); f.to = todayStr(); } reload(); });
   const fc = $('#fCustom');
   fc.addEventListener('change', () => { f.from = $('#fFrom').value; f.to = $('#fTo').value; if(f.from && f.to && f.from <= f.to) reload(); });
@@ -689,8 +693,8 @@ async function renderDashboard(mode){
   const filt = { from, to, locations: f.locations, trade_id: f.trade_id, activity_id: f.activity_id, agency_id: f.agency_id, shift: f.shift, approved_only: f.approved_only };
   let r;
   try{ r = await rpc('dashboard', { p_site: state.siteId, p_mode: mode, f: filt }); }
-  catch(e){ if(state.view === (mode === 'exec' ? 'exec' : 'dash')) $('#dashBody').innerHTML = '<div class="card empty">' + esc(errText(e)) + '</div>'; return; }
-  if(state.view !== (mode === 'exec' ? 'exec' : 'dash')) return;
+  catch(e){ if(state.view === 'dash') $('#dashBody').innerHTML = '<div class="card empty">' + esc(errText(e)) + '</div>'; return; }
+  if(state.view !== 'dash') return;
   if(r.first_report && f.firstReport !== r.first_report){ f.firstReport = r.first_report; if(f.range === 'ptd'){ reload(); return; } }
   dashState[mode].last = { r, filt };
   $('#dashBody').innerHTML = dashboardHtml(r, filt, mode);
@@ -724,7 +728,7 @@ function dashboardHtml(r, filt, mode){
   const oneDay = filt.from === filt.to;
   const lostPct = k.manhours ? (+k.lost_hours || 0) / k.manhours : null;
   const rangeTxt = oneDay ? fmtDate(filt.from) : fmtDate(filt.from) + ' – ' + fmtDate(filt.to);
-  let h = printHead(mode === 'exec' ? t('exec_dashboard') : t('loc_dashboard'), esc(rangeTxt)) +
+  let h = printHead(t('loc_dashboard'), esc(rangeTxt)) +
     '<div id="dMissing"></div><p class="mute" style="margin:0 0 8px">' + esc(rangeTxt) + (filt.approved_only ? ' · ' + esc(t('approved_only')) : '') + '</p>';
   const loc1 = (filt.locations || [])[0] || '';
   const reg = (extra) => ({ reg: Object.assign({ from: filt.from, to: filt.to, location: loc1 }, extra || {}) });
@@ -742,14 +746,9 @@ function dashboardHtml(r, filt, mode){
   h += stopsCardHtml(r.stops);
   h += missingPeopleHtml(r.missing_people) + returnedHtml(r.returned);
   h += unaccountedHtml(r.unaccounted, k.manhours);
-  if(mode === 'exec'){
-    h += '<div class="card"><h2>' + esc(t('location_comparison')) + '</h2><div class="scroll"><table><thead><tr><th>' + esc(t('location')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th class="n">' + esc(t('reports')) + '</th><th class="n">' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
-      (r.by_location || []).map((l) => '<tr class="tap"' + tapAttr(reg({ location: l.id }), l.name) + '><td>' + esc(l.name) + '</td><td class="n num">' + num(l.workers) + '</td><td class="n num">' + num(l.manhours) + '</td><td class="n num">' + num(l.reports) + '</td><td class="n">' + effBadge(l.eff) + '</td></tr>').join('') + '</tbody></table></div></div>';
-    h += '<div class="card"><h2>' + esc(t('agency_league')) + '</h2>' + ((r.by_agency || []).length ? '<div class="scroll"><table><thead><tr><th>#</th><th>' + esc(t('agency')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
-      r.by_agency.map((a, i) => '<tr><td class="num">' + (i + 1) + '</td><td>' + esc(a.name) + (a.kind ? ' <span class="mute">(' + esc(t('kind_' + a.kind)) + ')</span>' : '') + '</td><td class="n num">' + num(a.workers) + '</td><td class="n">' + effBadge(a.eff) + '</td></tr>').join('') + '</tbody></table></div>' : '<p class="mute">' + esc(t('no_data')) + '</p>') + '</div>';
-  }
+  h += '<div id="dGoing"></div>';   // build 5.2: the man-hours and the warning, for whoever is ticked for it
   h += '<div class="grid2">' +
-    '<div class="card"><h2>' + esc(t('labour_by_location')) + '</h2>' + barsHtml((r.by_location || []).filter((x) => x.workers > 0 || mode !== 'exec'), 'workers', 'name', false, (x) => num(x.workers), (x) => reg({ location: x.id })) + '</div>' +
+    '<div class="card"><h2>' + esc(t('labour_by_location')) + '</h2>' + barsHtml((r.by_location || []), 'workers', 'name', false, (x) => num(x.workers), (x) => reg({ location: x.id })) + '</div>' +
     '<div class="card"><h2>' + esc(t('labour_by_trade')) + '</h2>' + barsHtml(r.by_trade || [], 'workers', 'label', true, null, (x) => x.id ? reg({ extra: { trade_id: x.id }, extraLabel: x.label }) : null) + '</div></div>';
   h += '<div class="card" id="dActs"><h2>' + esc(t('prod_by_activity')) + ' <small>' + esc(t('worst_first')) + '</small></h2>' + ((r.by_activity || []).length ?
     '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('target')) + '</th><th class="n">' + esc(t('actual')) + '</th><th class="n">' + esc(t('eff_short')) + '</th></tr></thead><tbody>' +
@@ -930,7 +929,7 @@ function handleTap(el){
   if(o.plant) return openPlantReport(o.plant);
   if(o.qs){ qsState.tab = { quantities: 'qty', manhours: 'mh', delays: 'delays' }[o.qs] || 'qty'; if(o.month) qsState.month = o.month; return go('qs'); }
   if(o.reg) return goRegister(o.reg);
-  if(o.dash){ const m = state.view === 'exec' ? 'exec' : 'dash'; const f = dashState[m === 'exec' ? 'exec' : 'loc']; if(f){ Object.assign(f, o.dash); renderDashboard(m === 'exec' ? 'exec' : 'loc'); window.scrollTo(0, 0); } return; }
+  if(o.dash){ const f = dashState.loc; if(f){ Object.assign(f, o.dash); renderDashboard(); window.scrollTo(0, 0); } return; }
   if(o.go) return go(o.go);
   if(o.scroll){ const t2 = document.getElementById(o.scroll); if(t2) t2.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
 }
@@ -2669,6 +2668,7 @@ function adminSettings(el){
     group(t('sg_rules'), t('sg_rules_sub'),
       '<label class="chk"><input type="checkbox" id="ssPhotos"' + (S.photos_required ? ' checked' : '') + '> ' + esc(t('rule_photos')) + helpBtn('h_s_photos') + '</label>' +
       '<div style="max-width:320px"><label class="f" for="ssIdle">' + esc(t('rule_idle')) + helpBtn('h_s_idle') + '</label><input id="ssIdle" type="number" inputmode="numeric" min="1" max="100" placeholder="' + esc(t('off')) + '" value="' + esc(S.idle_remark_pct ?? '') + '"></div>' +
+      '<div style="max-width:320px"><label class="f" for="ssOver">' + esc(t('rule_over')) + '</label><input id="ssOver" type="number" inputmode="numeric" min="1" max="100" placeholder="' + esc(t('off')) + '" value="' + esc(S.over_plan_pct ?? '') + '"></div>' +
       '<p class="hint">' + esc(t('rules_help')) + '</p>' +
       '<label class="chk"><input type="checkbox" id="ssQs"' + (S.qs_screen ? ' checked' : '') + '> ' + esc(t('rule_qs_screen')) + '</label><p class="hint" style="margin:0">' + esc(t('rule_qs_screen_help')) + '</p>' +
         '<label class="chk"><input type="checkbox" id="ssAllLab"' + (S.report_all_labour ? ' checked' : '') + '> ' + esc(t('rule_all_labour')) + '</label><p class="hint" style="margin:0">' + esc(t('rule_all_labour_help')) + '</p>') +
@@ -2692,6 +2692,7 @@ function adminSettings(el){
   $('#ssSave', el).addEventListener('click', async () => {
     const err = $('#ssErr', el); err.textContent = '';
     const p = { logo, photos_required: $('#ssPhotos', el).checked, idle_remark_pct: $('#ssIdle', el).value.trim(), default_language: $('#ssLang', el).value, midday_break: $('#ssBreak', el).checked, plant_team: $('#ssPlant', el).checked };
+    p.over_plan_pct = $('#ssOver', el).value.trim();
     p.qs_screen = $('#ssQs', el).checked; p.report_all_labour = $('#ssAllLab', el).checked;
     if($('#ssLevel', el)) p.reports_by_level = $('#ssLevel', el).checked;
     if($('#ssUnits', el)){ const u = [...new Set($('#ssUnits', el).value.split(',').map((x) => x.trim()).filter(Boolean))];

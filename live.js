@@ -9,7 +9,7 @@
 
 const LIVE_VIEWS = new Set(['home', 'dash', 'exec', 'reg', 'inbox', 'rollups', 'stops', 'plant', 'plan', 'qs', 'team']);
 const LIVE_READS = new Set(['dashboard', 'cost_summary', 'target_progress', 'missing_reports', 'list_reports', 'list_rollups', 'my_approvals', 'my_week', 'my_team',
-  'announcements', 'stops', 'plan_board', 'plant_board', 'plant_to_check', 'plant_summary', 'list_plant_reports', 'qs_quantities', 'qs_manhours', 'qs_delays', 'qs_statement_list']);
+  'site_board', 'hours_split', 'rework_summary', 'announcements', 'stops', 'plan_board', 'plant_board', 'plant_to_check', 'plant_summary', 'list_plant_reports', 'qs_quantities', 'qs_manhours', 'qs_delays', 'qs_statement_list']);
 const LIVE_QUIET = new Set(['my_notifications', 'read_notifications', 'site_data', 'app_bootstrap', 'public_branding', 'set_my_language', 'announcement_photo', 'same_place_reports', 'my_last_report', 'norm_proposals', 'suggested_norms', 'targets', 'rework_choices', 'rollup_candidates',
   'daily_summary', 'period_summary', 'labour_report', 'portfolio', 'export_data', 'labour_rates', 'sub_rates', 'plant_rates', 'report_comments']);   // these change nothing on a screen
 const LIVE_EVERY = 60000, LIVE_SITE_EVERY = 300000;
@@ -72,6 +72,7 @@ async function liveCheck(){
     if(!differs && !changed) return;
     if(live.reads !== reads || state.view !== view || state.siteId !== siteId) return;   // the screen was changed meanwhile and is fresh
     if(liveBlocked()){ live.due = true; return; }
+    ready.forEach((data, key) => { reads.get(key).was = JSON.stringify(data); });   // seen now, also what the new drawing does not ask for again
     live.ready = ready;
     liveDraw(liveRedraw);
   }catch(e){ /* no signal: the screen stays as it is and the next minute tries again */ }
