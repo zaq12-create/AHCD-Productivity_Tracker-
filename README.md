@@ -1,6 +1,6 @@
 # AHCD Productivity Tracker
 
-Build 4.7. A phone app for daily labour and productivity reports on construction sites. It runs on
+Build 4.8. A phone app for daily labour and productivity reports on construction sites. It runs on
 **Netlify** (the app) and **Supabase** (the database, sign-in and photos), the same way as the Site
 Observation Tracker, and installs on a phone from the browser. It has no build step and no other server.
 
@@ -80,6 +80,20 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
     and Consultant each on its own line. The daily summary prints on one A4 page.
   - Netlify's "Powered by Netlify" badge: turn it off under Project configuration › General › Powered by Netlify
     badge (if the plan allows); it is kept out of prints.
+- **Build 4.8 (a foreman can always send; the company report):**
+  - Missing or wrong efficiency data no longer stops a foreman. The form keeps every section; above Send it lists what is
+    missing, and the report goes. Still required: date, place, at least one worker, an activity on every work line, and the signature.
+  - The engineer (or whoever may verify or approve there) sees what is missing and fills it in with **Complete the report**. It stays the
+    foreman's report, the step is in the sign-offs, and verifying or approving waits until it is complete. It can also be sent back.
+    What the foreman first sent is kept (`reports.sent_as`).
+  - An incomplete report's quantities, workers and man-hours count; it stays out of efficiency, suggested norms and cost per unit until
+    completed. A missing photo, remark or typed "Other" reason does not touch the efficiency.
+  - An engineer's or manager's own crew report counts as approved when sent, so it keeps the full checks.
+  - **Company report**, the first page of Summary and a button on Home for whoever may open the dashboard: efficiency against the period before,
+    workers, man-hours, hours lost and why, each activity's done and expected quantity and output per worker, and the reports to follow up.
+    Day, week or month; print, PDF, Excel. Everything Summary showed before is under **Full summary**.
+  - It covers direct labour (a report with no contractor counts as direct). **Company report: also subcontractors** (Settings, Report
+    rules, off to start with) adds all subcontractors, everyone side by side, or one company at a time, each printed on its own.
 - **Build 4.7 (the QS screen is hidden):**
   - The QS screen, its statements to approve, its entries in Reports and its three ticks are hidden for everyone. Nothing is deleted.
     A site admin brings it back with **Show the QS screen** (Settings, Report rules).
@@ -380,7 +394,7 @@ an ID that was switched off is brought back.
 
 ## Status
 
-Build 4.7 is ready to field-test. Run `sql/001_setup.sql` again to upgrade an older database (it is safe to
+Build 4.8 is ready to field-test. Run `sql/001_setup.sql` again to upgrade an older database (it is safe to
 re-run). It has been checked on a local copy of the database and in phone-sized and computer-sized browsers,
 not yet on a live Supabase project or on real phones. The productivity norms start empty and are agreed per activity, and Hindi, Urdu and
 Arabic need checking by site staff.

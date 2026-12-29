@@ -94,6 +94,11 @@ function confirmPassword(title, text, okLabel){
 // One Summary screen: Day / Week / Month.
 const summarySeg = (cur) => '<div style="flex:1 1 220px"><div class="seg" id="sumSeg" role="group" aria-label="' + esc(t('summary')) + '">' +
   [['day', t('daily')], ['week', t('weekly')], ['month', t('monthly')]].map(([k, n]) => '<button type="button" data-k="' + k + '" aria-pressed="' + (cur === k) + '">' + esc(n) + '</button>').join('') + '</div></div>';
+// build 4.8: Summary opens on the company report (one page); everything it showed before is one tap away.
+const summaryTabs = (cur) => '<div class="tabs noprint" id="sumTabs" style="margin-bottom:8px">' + [['company', '📋 ' + t('company_report')], ['full', '📑 ' + t('full_summary')]].map(([k, n]) =>
+  '<button type="button" class="chip" data-st="' + k + '" aria-pressed="' + (cur === k) + '">' + esc(n) + '</button>').join('') + '</div>';
+function bindSummaryTabs(box, other){ $('#sumTabs', box).addEventListener('click', (e) => { const b = e.target.closest('[data-st]'); if(b && b.getAttribute('aria-pressed') !== 'true') other(); }); }
+const openSummary = (kind, day) => openLabourReport(kind || 'day', day || todayStr());
 // Planned quantities and targets on one screen: two tabs.
 const planTabs = (cur, after) => { window.__planAfter = after; return (can('set_norms') || isAdmin()) && (can('set_targets') || isAdmin()) ? '<div class="tabs" id="ptTabs" style="margin-bottom:8px">' +
   [['targets', '🎯 ' + t('targets')], ['plans', '📐 ' + t('planned_qty')]].map(([k, n]) => '<button class="chip" data-pt="' + k + '" aria-pressed="' + (cur === k) + '">' + esc(n) + '</button>').join('') + '</div>' : ''; };
@@ -299,12 +304,12 @@ function actTableHtml(list, period){
   return '<h3 style="margin:12px 0 6px">' + esc(t('prod_by_activity')) + '</h3><div class="scroll"><table class="sumtbl acttbl"><thead><tr><th>' + esc(t('activity')) + '</th><th>' + esc(t('agency')) + '</th><th class="n">' + esc(t(period ? 'worker_days' : 'workers')) + '</th><th class="n">' + esc(t('actual')) + '</th><th class="n">' + esc(t('target')) + '</th><th>' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
     list.map((a, i) => { const first = !i || list[i - 1].label !== a.label;
       return '<tr' + (first && i ? ' class="grp"' : '') + '><td>' + (first ? '<b>' + esc(a.label) + '</b> <span class="mute">(' + esc(a.unit) + ')</span>' : '<span class="mute">〃</span>') + '</td><td>' + esc(a.contractor || '—') + (a.kind ? ' <span class="mute">(' + esc(t('kind_' + a.kind)) + ')</span>' : '') + '</td>' +
-        '<td class="n num">' + num(a.workers) + '</td><td class="n num">' + num(a.quantity, 1) + '</td><td class="n num">' + expCell(a) + '</td><td>' + effBadge(a.eff, false, a.target == null) + '</td></tr>'; }).join('') + '</tbody></table></div>';
+        '<td class="n num">' + num(a.workers) + '</td><td class="n num">' + num(a.quantity, 1) + openQty(a) + '</td><td class="n num">' + expCell(a) + '</td><td>' + effBadge(a.eff, false, noNorm(a)) + '</td></tr>'; }).join('') + '</tbody></table></div>';
 }
 function figuresHtml(f, withAuthors, noKpis){
   const k = f.totals || {};
   let h = noKpis ? '' : '<div class="kpis">' +
-    '<div class="kpi hero"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b>' + effNote(k.eff, +k.reports) + '</div>' +
+    '<div class="kpi hero"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b>' + effNote(k.eff, +k.reports, +k.incomplete) + '</div>' +
     '<div class="kpi"><span>' + esc(t('k_labour')) + '</span><b class="num">' + num(k.workers) + '</b></div>' +
     '<div class="kpi"><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(k.manhours, 1) + '</b></div>' +
     '<div class="kpi"><span>' + esc(t('reports')) + '</span><b class="num">' + num(k.reports) + '</b><small>' + esc(t('approved_n', { n: num(k.approved) })) + '</small></div>' +
@@ -580,7 +585,7 @@ function periodRange(kind, anchor){
 async function openPeriodSummary(kind, anchor){
   const st = { kind: kind || 'week', anchor: anchor || todayStr() };
   const { box, close: psClose } = openModal('<div class="mhead noprint"><h2>' + esc(t('summary')) + '</h2><button class="close" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
-    '<div class="row noprint" style="margin-bottom:10px;align-items:flex-end">' + summarySeg(st.kind) +
+    summaryTabs('full') + '<div class="row noprint" style="margin-bottom:10px;align-items:flex-end">' + summarySeg(st.kind) +
       '<div class="grow"><label class="f" for="psDate">' + esc(t('date')) + '</label><input type="date" id="psDate" value="' + esc(st.anchor) + '" max="' + todayStr() + '"></div>' +
       '<button class="btn" id="psDl">📤 ' + esc(t('share')) + '</button><button class="btn p" id="psPrint">🖨 ' + esc(t('print_pdf')) + '</button></div><div id="psBody"><p class="empty">' + esc(t('loading')) + '</p></div>', null, { noFocus: true });
   box.parentNode.classList.add('wide');
@@ -594,7 +599,7 @@ async function openPeriodSummary(kind, anchor){
     $('#psBody', box).classList.add('onepage');
     $('#psBody', box).innerHTML = printHead(title, esc(t(r.scope === 'site' ? 'all_locations' : 'my_locations'))) +
       '<h2 class="noprint" style="font-size:17px;margin:0 0 8px">' + esc(title) + '</h2>' +
-      '<div class="kpis"><div class="kpi hero"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b>' + deltaHtml(k.eff, b.eff) + effNote(k.eff, +k.reports) + '</div>' +
+      '<div class="kpis"><div class="kpi hero"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b>' + deltaHtml(k.eff, b.eff) + effNote(k.eff, +k.reports, +k.incomplete) + '</div>' +
       '<div class="kpi"><span>' + esc(t('k_labour_days')) + '</span><b class="num">' + num(k.workers) + '</b>' + deltaHtml(k.workers, b.workers) + '</div>' +
       '<div class="kpi"><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(k.manhours) + '</b>' + deltaHtml(k.manhours, b.manhours) + '</div>' +
       '<div class="kpi"><span>' + esc(t('reports')) + '</span><b class="num">' + num(k.reports) + '</b><small>' + esc(t('approved_n', { n: num(k.approved) })) + (+r.missing_days ? ' · ' + esc(t('missing_days_n', { n: r.missing_days })) : '') + '</small></div>' +
@@ -604,7 +609,7 @@ async function openPeriodSummary(kind, anchor){
       '<div class="grid2"><div><h3 style="margin:6px 0">' + esc(t('eff_trend')) + '</h3>' + trendSvg(r.days.map((x) => ({ d: x.date, eff: x.eff }))) + '</div>' +
       '<div><h3 style="margin:6px 0">' + esc(t('workers_per_day')) + '</h3><div class="daybars">' + r.days.map((x) => '<span title="' + esc(fmtDate(x.date)) + ': ' + num(x.workers) + '"><i style="height:' + (100 * (+x.workers || 0) / maxW).toFixed(1) + '%"></i><small>' + esc(st.kind === 'week' ? dayName(((new Date(x.date + 'T12:00:00Z').getUTCDay() + 6) % 7) + 1).slice(0, 3) : x.date.slice(8)) + '</small></span>').join('') + '</div></div></div>' +
       '<h3 style="margin:10px 0 6px">' + esc(t('by_location')) + '</h3><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('location')) + '</th><th class="n">' + esc(t('reports')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th class="n">' + esc(t('k_lost')) + '</th><th>' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
-        r.by_location.map((l) => '<tr><td>' + esc(l.name) + '</td><td class="n num">' + num(l.reports) + '</td><td class="n num">' + num(l.workers) + '</td><td class="n num">' + num(l.manhours, 1) + '</td><td class="n num">' + num(l.lost, 1) + '</td><td>' + (l.eff == null && +l.reports ? noNormHtml() : pct(l.eff)) + '</td></tr>').join('') + '</tbody></table></div>' +
+        r.by_location.map((l) => '<tr><td>' + esc(l.name) + '</td><td class="n num">' + num(l.reports) + '</td><td class="n num">' + num(l.workers) + '</td><td class="n num">' + num(l.manhours, 1) + '</td><td class="n num">' + num(l.lost, 1) + '</td><td>' + (l.eff == null && +l.reports && !+l.incomplete ? noNormHtml() : pct(l.eff)) + '</td></tr>').join('') + '</tbody></table></div>' +
       ((r.targets || []).length ? '<h3 style="margin:10px 0 6px">🎯 ' + esc(t('target_vs_actual')) + '</h3><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('activity')) + '</th><th>' + esc(t('location')) + '</th><th class="n">' + esc(t('target_set')) + '</th><th class="n">' + esc(t('actual')) + '</th><th class="n">%</th></tr></thead><tbody>' +
         r.targets.map((x) => '<tr><td>' + esc(x.activity) + '</td><td>' + esc(x.location || t('whole_site')) + '</td><td class="n num">' + num(x.target, 1) + ' ' + esc(x.unit) + '</td><td class="n num">' + num(x.actual, 1) + '</td><td class="n num">' + (+x.target ? Math.round(100 * x.actual / x.target) + '%' : '–') + '</td></tr>').join('') + '</tbody></table></div>' : '') +
       actTableHtml(r.now.by_activity, true) +
@@ -614,6 +619,7 @@ async function openPeriodSummary(kind, anchor){
   $('#sumSeg', box).addEventListener('click', (e) => { const b = e.target.closest('[data-k]'); if(!b) return;
     if(b.dataset.k === 'day'){ psClose(); openDailySummary(st.anchor > todayStr() ? todayStr() : st.anchor); return; }
     st.kind = b.dataset.k; $$('#sumSeg [data-k]', box).forEach((x) => x.setAttribute('aria-pressed', x === b)); draw(); });
+  bindSummaryTabs(box, () => { psClose(); openLabourReport(st.kind, st.anchor); });
   $('#psDate', box).addEventListener('change', (e) => { if(e.target.value){ st.anchor = e.target.value; draw(); } });
   $('#psPrint', box).addEventListener('click', printModal);
   $('#psDl', box).addEventListener('click', (e) => downloadMenu(e.currentTarget, (kk) => {
@@ -623,6 +629,90 @@ async function openPeriodSummary(kind, anchor){
       { title: t('workers_per_day'), rows: last.days.map((x) => ({ [t('date')]: x.date, [t('workers')]: x.workers, [t('k_eff')]: x.eff == null ? '' : Math.round(x.eff * 100) + '%' })) },
       { title: t('target_vs_actual'), rows: (last.targets || []).map((x) => ({ [t('activity')]: x.activity, [t('location')]: x.location || t('whole_site'), [t('target_set')]: x.target, [t('actual')]: x.actual, [t('unit')]: x.unit })) },
       { title: t('prod_by_activity'), rows: (last.now.by_activity || []).map((a) => ({ [t('activity')]: a.label, [t('agency')]: a.contractor || '', [t('unit')]: a.unit, [t('worker_days')]: a.workers, [t('actual')]: a.quantity, [t('target')]: a.target ?? t('no_norm_set'), [t('k_eff')]: a.eff == null ? '' : Math.round(a.eff * 100) + '%' })) }], kk).catch((x) => toast(errText(x)));
+  }));
+  draw();
+}
+
+/* ------------------------------------------------ company report (build 4.8)
+   One page for the office: how much of the expected work our workers did, activity by activity, the hours lost and why,
+   and the reports to follow up. Direct labour to start with; when the site setting is on, a list picks all
+   subcontractors, everyone, or one company, and that choice is what prints and downloads. */
+let labourWho = 'direct';
+async function openLabourReport(kind, anchor){
+  const st = { kind: kind || 'day', anchor: anchor || todayStr() };
+  const { box, close } = openModal('<div class="mhead noprint"><h2>' + esc(t('summary')) + '</h2><button class="close" data-close aria-label="' + esc(t('close')) + '">×</button></div>' + summaryTabs('company') +
+    '<div class="row noprint" style="margin-bottom:10px;align-items:flex-end">' + summarySeg(st.kind) +
+      '<div class="grow"><label class="f" for="lrDate">' + esc(t('date')) + '</label><input type="date" id="lrDate" value="' + esc(st.anchor) + '" max="' + todayStr() + '"></div>' +
+      '<div class="grow" id="lrWhoBox" hidden><label class="f" for="lrWho">' + esc(t('whose_labour')) + '</label><select id="lrWho"></select></div>' +
+      '<button class="btn" id="lrDl">📤 ' + esc(t('share')) + '</button><button class="btn p" id="lrPrint">🖨 ' + esc(t('print_pdf')) + '</button></div><div id="lrBody"><p class="empty">' + esc(t('loading')) + '</p></div>', null, { noFocus: true });
+  box.parentNode.classList.add('wide');
+  let last = null, run = 0;
+  const range = () => st.kind === 'day' ? [st.anchor, st.anchor] : periodRange(st.kind, st.anchor);
+  const isAgency = () => !['direct', 'sub', 'all'].includes(labourWho);
+  const whoName = (r) => r.agency || t({ direct: 'kind_direct', sub: 'all_subs', all: 'everyone_on_site' }[r.kind]);
+  const title = (r) => t('company_report') + ' · ' + whoName(r);
+  const when = (r) => r.from === r.to ? fmtDate(r.from) : fmtDate(r.from) + ' – ' + fmtDate(r.to);
+  const place = (x) => x.location + (x.floor ? ' ' + x.floor : '');
+  const draw = async () => {
+    const [from, to] = range(), me = ++run, one = st.kind === 'day', el = $('#lrBody', box);
+    let r;
+    try{ r = await rpc('labour_report', { p_site: state.siteId, p_from: from, p_to: to, p_kind: isAgency() ? 'all' : labourWho, p_agency: isAgency() ? labourWho : null }); }
+    catch(e){
+      // the setting was switched off, or another site was opened: back to direct labour
+      if(labourWho !== 'direct' && /NOT_ALLOWED\b/.test(e.message || '')){ labourWho = 'direct'; return draw(); }
+      if(me === run) el.innerHTML = '<p class="err">' + esc(errText(e)) + '</p>'; return;
+    }
+    if(me !== run) return;
+    if(isAgency() && !r.agency){ labourWho = 'direct'; return draw(); }
+    last = r;
+    const opt = (v, n) => '<option value="' + esc(v) + '"' + (v === labourWho ? ' selected' : '') + '>' + esc(n) + '</option>';
+    $('#lrWhoBox', box).hidden = !r.choose;
+    if(r.choose) $('#lrWho', box).innerHTML = opt('direct', t('kind_direct')) + opt('sub', t('all_subs')) + opt('all', t('everyone_on_site')) +
+      '<optgroup label="' + esc(t('one_company')) + '">' + (r.contractors || []).map((c) => opt(c.id, c.name + ' (' + t('kind_' + c.kind) + ')')).join('') + '</optgroup>';
+    const k = r.totals, acts = r.activities || [], b = r.before || {}, maxH = Math.max(1, ...r.lost_by.map((x) => +x.hours));
+    const behind = acts.filter((a) => a.eff != null && a.eff < 0.95).sort((x, y) => x.eff - y.eff)[0], anyNoNorm = acts.filter((a) => a.no_norm);
+    const table = (head, rows) => '<div class="scroll"><table class="sumtbl"><thead><tr>' + head.map((h) => '<th class="' + h[1] + '">' + esc(h[0]) + '</th>').join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody></table></div>';
+    const dates = (ds) => ds.length > 4 ? t('n_days_missing', { n: ds.length }) : ds.map(fmtDate).join(', ');
+    const follow = r.missing.length + r.incomplete.length + r.returned.length;
+    el.classList.add('onepage');
+    el.innerHTML = printHead(title(r) + ' · ' + when(r), esc(t(r.scope === 'site' ? 'all_locations' : 'my_locations'))) +
+      '<h2 class="noprint" style="font-size:17px;margin:0 0 8px">' + esc(whoName(r) + ' · ' + when(r)) + '</h2>' +
+      (!+k.reports ? '<p class="empty">' + esc(t('no_data')) + '</p>' :
+      '<div class="kpis lr">' +
+        '<div class="kpi hero lv-' + effClass(k.eff) + '"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b><small>' + (k.eff == null ? esc(t(acts.some((a) => !a.no_norm) ? 'eff_waits' : 'no_norm_set')) : esc(t('of_expected'))) + (b.eff != null ? '<br>' + esc(t('before_' + st.kind, { n: pct(b.eff) })) : '') + '</small></div>' +
+        '<div class="kpi"><span>' + esc(t(one ? 'workers' : 'workers_a_day')) + '</span><b class="num">' + num(one ? k.workers : k.workers / Math.max(1, k.days)) + '</b><small>' + esc(one ? t('reports_count', { n: num(k.reports) }) : t('over_days', { n: num(k.days) })) + '</small></div>' +
+        '<div class="kpi"><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(k.manhours) + '</b><small>' + esc(t('on_work_n', { n: num(k.work_mh) })) + '</small></div>' +
+        '<div class="kpi"><span>' + esc(t('hours_lost')) + '</span><b class="num">' + num(k.lost) + '</b><small>' + esc(t('lost_of_all', { n: +k.manhours ? pct(k.lost / k.manhours) : '–' })) + '</small></div></div>' +
+      ((r.by_contractor || []).length ? '<h3 style="margin:12px 0 6px">' + esc(t('by_company')) + '</h3>' + table([[t('agency'), ''], [t(one ? 'workers' : 'worker_days'), 'n'], [t('k_manhours'), 'n wide'], [t('hours_lost'), 'n wide'], [t('eff_short'), '']],
+        r.by_contractor.map((c) => '<tr' + (c.id ? ' class="tap" data-who="' + esc(c.id) + '" role="button" tabindex="0"' : '') + '><td><b>' + esc(c.name) + '</b>' + (c.kind ? ' <span class="mute">(' + esc(t('kind_' + c.kind)) + ')</span>' : '') + '</td><td class="n num">' + num(c.workers) + '</td><td class="n num wide">' + num(c.manhours) + '</td><td class="n num wide">' + num(c.lost, 1) + '</td><td>' + (c.eff == null && !+c.incomplete ? noNormHtml() : effCell(c.eff) || '–') + '</td></tr>')) : '') +
+      (acts.length ? '<h3 style="margin:12px 0 6px">' + esc(behind ? t('furthest_behind', { a: behind.label, n: pct(behind.eff) }) : t('work_done_short')) + '</h3>' +
+        table([[t('activity'), ''], [t(one ? 'workers' : 'worker_days'), 'n'], [t('done_qty'), 'n'], [t('target'), 'n wide'], [t('each_worker_day'), 'n wide'], [t('eff_short'), '']],
+          acts.map((a) => '<tr><td>' + picSpan('activity', a.key) + '<b>' + esc(a.label) + '</b></td><td class="n num">' + num(a.workers) + '</td><td class="n num">' + (a.quantity == null ? '–' : num(a.quantity, 1)) + ' ' + esc(a.unit) + openQty(a) + '</td><td class="n num wide">' + (a.target == null ? '–' : num(a.target, 1) + ' ' + esc(a.unit)) + '</td><td class="n num wide">' + (a.per_worker == null ? '–' : num(a.per_worker, 1) + ' ' + esc(a.unit)) + '</td><td>' + (a.no_norm ? noNormHtml() : effCell(a.eff) || '–') + '</td></tr>')) : '') +
+      (anyNoNorm.length ? '<p class="hint">' + esc(t('no_norm_note', { a: anyNoNorm.map((a) => a.label).join(', ') })) + '</p>' : '') +
+      (r.lost_by.length ? '<h3 style="margin:12px 0 6px">' + esc(t('why_lost')) + '</h3><div class="bars">' + r.lost_by.map((x) => '<div class="bar"><span>' + picSpan('idle', x.key) + esc(x.label) + '</span><div class="trk"><i style="width:' + (100 * x.hours / maxH).toFixed(1) + '%"></i></div><em class="num">' + num(x.hours, 1) + ' h</em></div>').join('') + '</div>' : '')) +
+      '<h3 style="margin:12px 0 6px">' + esc(t('follow_up')) + '</h3>' + (!follow ? '<p class="mute">✓ ' + esc(t('follow_none')) + '</p>' : '<ul class="follow">' +
+        r.missing.map((x) => '<li><b>' + esc(x.location) + '</b> ' + esc(t('fu_missing')) + (one ? '' : ' <span class="mute">' + esc(dates(x.dates)) + '</span>') + '</li>').join('') +
+        r.returned.map((x) => '<li class="tap"' + tapAttr({ report: x.id }, x.code) + '><b>' + esc(place(x)) + '</b> ' + esc(t('fu_returned')) + ' <span class="mute">' + esc((x.code || '') + ' · ' + x.author + (one ? '' : ' · ' + fmtDate(x.date))) + '</span></li>').join('') +
+        r.incomplete.map((x) => '<li class="tap"' + tapAttr({ report: x.id }, x.code) + '><b>' + esc(place(x)) + '</b> ' + esc(t('fu_incomplete')) + ' ' + esc([...new Set(x.gaps.map(gapText))].join('; ')) + ' <span class="mute">' + esc((x.code || '') + ' · ' + x.author + (one ? '' : ' · ' + fmtDate(x.date))) + '</span></li>').join('') + '</ul>' +
+        '<p class="hint">' + esc(t('follow_note')) + '</p>') + madeLineHtml(r.made);
+  };
+  $('#sumSeg', box).addEventListener('click', (e) => { const b = e.target.closest('[data-k]'); if(!b) return; st.kind = b.dataset.k; $$('#sumSeg [data-k]', box).forEach((x) => x.setAttribute('aria-pressed', x === b)); draw(); });
+  $('#lrDate', box).addEventListener('change', (e) => { if(e.target.value){ st.anchor = e.target.value; draw(); } });
+  $('#lrWho', box).addEventListener('change', (e) => { labourWho = e.target.value; draw(); });
+  const pickWho = (e) => { const x = e.target.closest('[data-who]'); if(x && (e.type === 'click' || e.key === 'Enter')){ labourWho = x.dataset.who; draw(); } };
+  $('#lrBody', box).addEventListener('click', pickWho); $('#lrBody', box).addEventListener('keydown', pickWho);
+  bindSummaryTabs(box, () => { close(); if(st.kind === 'day') openDailySummary(st.anchor); else openPeriodSummary(st.kind, st.anchor); });
+  $('#lrPrint', box).addEventListener('click', printModal);
+  $('#lrDl', box).addEventListener('click', (e) => downloadMenu(e.currentTarget, (kk) => {
+    if(!last) return; const r = last, k = r.totals, p = (x) => x == null ? '' : Math.round(x * 100) + '%', wd = t(r.from === r.to ? 'workers' : 'worker_days');
+    return saveTables('AHCD ' + whoName(r).replace(/[^\p{L}\p{N} _-]+/gu, ' ').trim() + ' ' + site().code + ' ' + r.from + (r.to !== r.from ? ' to ' + r.to : ''), title(r) + ' · ' + when(r), [
+      { title: t('work_done_short'), rows: r.activities.map((a) => ({ [t('activity')]: a.label, [t('unit')]: a.unit, [wd]: a.workers, [t('done_qty')]: a.quantity ?? '', [t('target')]: a.target ?? (a.no_norm ? t('no_norm_set') : ''), [t('each_worker_day')]: a.per_worker ?? '', [t('k_eff')]: p(a.eff) })) },
+      { title: t('total'), rows: [{ [t('k_eff')]: p(k.eff), [wd]: k.workers, [t('k_manhours')]: k.manhours, [t('on_work')]: k.work_mh, [t('hours_lost')]: k.lost, [t('reports')]: k.reports }] },
+      { title: t('by_company'), rows: (r.by_contractor || []).map((c) => ({ [t('agency')]: c.name, [wd]: c.workers, [t('k_manhours')]: c.manhours, [t('hours_lost')]: c.lost, [t('k_eff')]: p(c.eff) })) },
+      { title: t('why_lost'), rows: r.lost_by.map((x) => ({ [t('idle_cause')]: x.label, [t('hours_lost')]: x.hours })) },
+      { title: t('follow_up'), rows: r.missing.map((x) => ({ [t('location')]: x.location, [t('report_no')]: '', [t('date')]: x.dates.join(', '), [t('status')]: t('fu_missing') }))
+        .concat(r.returned.map((x) => ({ [t('location')]: place(x), [t('report_no')]: x.code || '', [t('date')]: x.date, [t('status')]: t('fu_returned') })))
+        .concat(r.incomplete.map((x) => ({ [t('location')]: place(x), [t('report_no')]: x.code || '', [t('date')]: x.date, [t('status')]: t('fu_incomplete') + ' ' + [...new Set(x.gaps.map(gapText))].join('; ') }))) }], kk).catch((x) => toast(errText(x)));
   }));
   draw();
 }

@@ -316,11 +316,23 @@ create table if not exists public.report_idle (
 create index if not exists report_idle_report on public.report_idle (report_id);
 -- build 4.6: idle time can be a quarter of an hour (20 minutes = 0.33 h)
 alter table public.report_idle alter column hours type numeric(6,2);
-alter table public.report_idle drop constraint if exists report_idle_hours_check;
-alter table public.report_idle add constraint report_idle_hours_check check (hours between 0.25 and 28);
 -- build 4.3: whose time was lost: the trade of the idle workers (e.g. steel fixers waiting for material while the
 -- carpenters worked). Costed at that trade's rate. Lines sent before 4.3 have none and use the crew's average.
 alter table public.report_idle add column if not exists trade_id uuid references public.trades (id);
+-- build 4.8: a foreman can always send. What is missing or does not add up is kept on the report as a list of gaps
+-- [{code, ...}] for the engineer to complete before he approves; a quantity not known is empty, never zero.
+--   incomplete: a gap that touches the figures, so the report stays out of efficiency until it is completed
+--   sent_as:    the lines exactly as the foreman sent them, when they had gaps (kept after the engineer completes them)
+alter table public.reports add column if not exists gaps jsonb default '[]';
+alter table public.reports add column if not exists incomplete boolean default false;
+alter table public.reports add column if not exists sent_as jsonb;
+alter table public.report_work alter column quantity drop not null;
+alter table public.report_work drop constraint if exists report_work_workers_check;
+alter table public.report_work add constraint report_work_workers_check check (workers between 0 and 5000);
+alter table public.report_idle drop constraint if exists report_idle_workers_check;
+alter table public.report_idle add constraint report_idle_workers_check check (workers between 0 and 5000);
+alter table public.report_idle drop constraint if exists report_idle_hours_check;
+alter table public.report_idle add constraint report_idle_hours_check check (hours between 0 and 28);
 insert into public.report_idle (report_id, reason_id, workers, hours, note, line_no)
 select r.id, r.idle_reason_id, r.idle_workers, least(greatest(r.normal_hours + r.ot_hours, 0.5), 28), r.idle_other, 1
 from public.reports r where r.idle_workers > 0 and not exists (select 1 from public.report_idle i where i.report_id = r.id);
@@ -475,6 +487,8 @@ alter table public.sites add column if not exists plant_team boolean not null de
 alter table public.sites add column if not exists reports_by_level boolean not null default true;
 -- build 4.7: the QS screen (BOQ quantities, man-hours statements, delay record) is off unless a site turns it on
 alter table public.sites add column if not exists qs_screen boolean not null default false;
+-- build 4.8: the company report covers direct labour; when on, it can also show subcontractors, or everyone together
+alter table public.sites add column if not exists report_all_labour boolean not null default false;
 -- build 4.6: the units an activity can be measured in, picked from a list that admin keeps
 alter table public.sites add column if not exists units text[] not null default array['m²','m³','m','kg','t','no','set','bag'];
 alter table public.sites add column if not exists plant_due_time time;
@@ -670,7 +684,7 @@ alter table public.notifications add constraint notifications_kind_check check (
 alter table public.rollup_events drop constraint if exists rollup_events_action_check;
 alter table public.rollup_events add constraint rollup_events_action_check check (action in ('send', 'resend', 'verify', 'approve', 'verify_approve', 'return', 'send_back', 'accept'));
 alter table public.report_events drop constraint if exists report_events_action_check;
-alter table public.report_events add constraint report_events_action_check check (action in ('submit','edit','resubmit','verify','approve','verify_approve','return','reopen'));
+alter table public.report_events add constraint report_events_action_check check (action in ('submit','edit','resubmit','verify','approve','verify_approve','return','reopen','complete'));
 alter table public.profiles drop constraint if exists profiles_role_check;
 alter table public.profiles add constraint profiles_role_check check (role in ('chargehand','super_foreman','engineer','manager','project_manager','executive','quantity_surveyor','plant_manager','plant_supervisor'));
 alter table public.role_permissions drop constraint if exists role_permissions_role_check;
@@ -947,14 +961,15 @@ create policy sel on public.activity_plans for select to authenticated using (pr
 -- Turns a report's numbers into totals. Efficiency = earned hours / spent hours,
 -- using the norm in force on the report date; lines with no approved norm are
 -- left out of efficiency (labour and man-hours still count).
+-- build 4.8: so are the lines of a report that is still incomplete (rate given, target, earned and spent empty).
 create or replace function private.work_lines(p_reports uuid[])
 returns table (report_id uuid, work_id uuid, activity_id uuid, quantity numeric, workers integer,
                hours numeric, rate numeric, target numeric, earned numeric, spent numeric)
 language sql stable security definer set search_path = '' as $$
   select w.report_id, w.id, w.activity_id, w.quantity, w.workers, h.hours, n.rate,
-         case when n.rate is not null then w.workers * h.hours * n.rate end,
-         case when n.rate is not null and h.hours > 0 then w.quantity / n.rate end,
-         case when n.rate is not null then w.workers * h.hours end
+         case when n.rate is not null and r.incomplete is not true then w.workers * h.hours * n.rate end,
+         case when n.rate is not null and r.incomplete is not true and h.hours > 0 then w.quantity / n.rate end,
+         case when n.rate is not null and r.incomplete is not true then w.workers * h.hours end
   from public.report_work w
   join public.reports r on r.id = w.report_id
   cross join lateral (select coalesce(w.hours, r.normal_hours + r.ot_hours) as hours) h   -- the line's own hours, else the report's
@@ -1057,6 +1072,15 @@ begin
 exception when others then return null;
 end $$;
 
+-- build 4.8: one check that did not pass. Strict: refused, as before. Otherwise it joins the report's list of gaps.
+create or replace function private.gap(p_strict boolean, p_gaps jsonb, p_error text, p_hint text, p_gap jsonb)
+returns jsonb language plpgsql set search_path = '' as $$
+begin
+  if p_strict then raise exception using message = p_error, hint = p_hint; end if;
+  return p_gaps || jsonb_build_array(p_gap);
+end $$;
+revoke execute on function private.gap(boolean, jsonb, text, text, jsonb) from public, anon, authenticated;
+
 create or replace function public.save_report(p jsonb)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
@@ -1069,12 +1093,29 @@ declare
   v_late_w integer := coalesce(nullif(p ->> 'late_workers', '')::integer, 0);
   v_late_h numeric := coalesce(nullif(p ->> 'late_hours', '')::numeric, 0); v_paid numeric; v_late_t uuid; v_late_tw integer;
   v_late jsonb := coalesce(p -> 'late', '[]'); v_late_sum numeric;
+  v_strict boolean; v_complete boolean := false; v_gaps jsonb := '[]'; v_sent jsonb; v_work jsonb := coalesce(p -> 'work', '[]'); v_new jsonb;
+  v_equip jsonb := coalesce(p -> 'equipment', '[]'); v_x jsonb; v_g jsonb; v_n bigint; v_q numeric; v_w integer; v_h numeric; v_max numeric; v_bad boolean; v_unsure boolean;
 begin
   select * into v_me from public.profiles where id = (select auth.uid()) and active;
   if v_me.id is null then raise exception 'INACTIVE'; end if;
   select * into v_loc from public.locations where id = (p ->> 'location_id')::uuid and active;
   if v_loc.id is null or not private.can_see_location(v_loc.id) then raise exception 'LOCATION_NOT_YOURS'; end if;
   if v_date is null or v_date > v_today + 1 or v_date < v_today - 60 then raise exception 'BAD_DATE'; end if;
+
+  select * into v_old from public.reports where client_id = (p ->> 'client_id')::uuid for update;
+  if v_old.id is null and p ? 'id' then select * into v_old from public.reports where id = (p ->> 'id')::uuid for update; end if;
+  -- build 4.8: whoever may verify or approve here completes a report the foreman sent with gaps; it stays the foreman's report
+  if v_old.id is not null and v_old.author_id <> v_me.id then
+    if not private.can_see_report(v_old.id) or not (private.can(v_old.site_id, 'verify') or private.can(v_old.site_id, 'approve')) then raise exception 'NOT_YOUR_REPORT'; end if;
+    if v_old.status <> 'submitted' or coalesce(v_old.gaps, '[]') = '[]' then
+      if coalesce((p ->> 'complete')::boolean, false) then raise exception 'WRONG_STATUS'; end if;
+      raise exception 'NOT_YOUR_REPORT';
+    end if;
+    v_complete := true;
+  end if;
+  -- the full checks hold for the one who completes a report, and for an engineer's or manager's own crew report, which
+  -- counts as approved when sent. Anyone else can always send: what is missing becomes a gap.
+  v_strict := v_complete or private.can(v_loc.site_id, 'manager_report') or private.can(v_loc.site_id, 'area_report');
 
   select coalesce(sum((x ->> 'workers')::integer), 0) into v_workers from jsonb_array_elements(coalesce(p -> 'labour', '[]')) x where (x ->> 'workers')::integer > 0;
   if v_workers < 1 then raise exception 'NO_WORKERS' using hint = 'Add at least one worker.'; end if;
@@ -1086,9 +1127,9 @@ begin
     from jsonb_array_elements(coalesce(p -> 'labour', '[]')) with ordinality l(x, o) join public.trades t on t.id = nullif(x ->> 'trade_id', '')::uuid and not t.plant
     where coalesce((x ->> 'workers')::integer, 0) > 0 and (nullif(p ->> 'late_trade_id', '') is null or t.id = (p ->> 'late_trade_id')::uuid)
     order by (x ->> 'workers')::integer desc, o limit 1;
-    if v_late_t is null then raise exception 'BAD_LATE' using hint = 'Stayed longer: pick the trade of those who stayed, and no more than that trade''s workers.'; end if;
     v_late := jsonb_build_array(jsonb_build_object('trade_id', v_late_t, 'workers', v_late_w, 'hours', v_late_h));
   end if;
+  v_sent := jsonb_build_object('late', v_late, 'work', v_work, 'equipment', v_equip);
   -- lines with no people or no hours are left out
   v_late := coalesce((select jsonb_agg(x) from jsonb_array_elements(v_late) x
                       where coalesce(nullif(x ->> 'workers', '')::integer, 0) <> 0 or coalesce(nullif(x ->> 'hours', '')::numeric, 0) <> 0), '[]');
@@ -1104,25 +1145,39 @@ begin
      or exists (select 1 from (select x ->> 'trade_id' tid, sum((x ->> 'workers')::integer) w from jsonb_array_elements(v_late) x group by 1) z
        where z.w > (select coalesce(sum((l ->> 'workers')::integer), 0) from jsonb_array_elements(coalesce(p -> 'labour', '[]')) l
                     where l ->> 'trade_id' = z.tid and coalesce((l ->> 'workers')::integer, 0) > 0)) then
-    raise exception 'BAD_LATE' using hint = 'Longer or shorter: for each line pick a trade of the crew, up to its workers, 0.5 to 12 more hours (24 in all), or fewer hours than the crew''s day.';
+    v_gaps := private.gap(v_strict, v_gaps, 'BAD_LATE', 'Longer or shorter: for each line pick a trade of the crew, up to its workers, 0.5 to 12 more hours (24 in all), or fewer hours than the crew''s day.',
+                          '{"code":"late"}');
+    v_late := '[]';   -- not counted until it is right
   end if;
   select coalesce(sum((x ->> 'workers')::integer), 0), coalesce(sum((x ->> 'workers')::integer * (x ->> 'hours')::numeric), 0),
          coalesce(max((x ->> 'hours')::numeric) filter (where (x ->> 'hours')::numeric > 0), 0)
     into v_late_w, v_late_sum, v_late_h from jsonb_array_elements(v_late) x;
   -- paid man-hours add every person's own extra hours; the day is as much longer as the longest line (v_late_h)
   v_paid := v_workers * v_hours + v_late_sum;
-  if exists (select 1 from jsonb_array_elements(coalesce(p -> 'work', '[]')) x
-             where coalesce((x ->> 'quantity')::numeric, 0) <= 0 or coalesce((x ->> 'workers')::integer, 0) <= 0) then
-    raise exception 'WORK_LINE_INCOMPLETE' using hint = 'Every activity needs a quantity and the number of workers.';
-  end if;
-  if exists (select 1 from jsonb_array_elements(coalesce(p -> 'work', '[]')) x
-             where nullif(x ->> 'hours', '') is not null and ((x ->> 'hours')::numeric < 0.5 or (x ->> 'hours')::numeric > v_hours + greatest(v_late_h, 0))) then
-    raise exception 'WORK_HOURS' using hint = 'Hours on an activity must be between 0.5 and the hours worked.';
-  end if;
+  v_max := v_hours + greatest(v_late_h, 0);   -- the longest anyone worked
+  v_new := '[]';
+  for v_x, v_n in select x.v, x.n from jsonb_array_elements(v_work) with ordinality x(v, n) order by x.n loop
+    v_q := nullif(v_x ->> 'quantity', '')::numeric; v_w := coalesce(nullif(v_x ->> 'workers', '')::integer, 0); v_h := nullif(v_x ->> 'hours', '')::numeric;
+    v_g := jsonb_build_object('line', v_n, 'activity_id', v_x ->> 'activity_id');
+    if coalesce(v_q, 0) <= 0 then
+      v_gaps := private.gap(v_strict, v_gaps, 'WORK_LINE_INCOMPLETE', 'Every activity needs a quantity and the number of workers.', v_g || '{"code":"quantity"}');
+      v_q := null;
+    end if;
+    if v_w < 1 then
+      v_gaps := private.gap(v_strict, v_gaps, 'WORK_LINE_INCOMPLETE', 'Every activity needs a quantity and the number of workers.', v_g || '{"code":"workers"}');
+      v_w := 0; v_x := v_x || '{"trades":[]}';
+    end if;
+    if v_h is not null and (v_h < 0.5 or v_h > v_max) then
+      v_gaps := private.gap(v_strict, v_gaps, 'WORK_HOURS', 'Hours on an activity must be between 0.5 and the hours worked.', v_g || '{"code":"hours"}');
+      v_h := least(greatest(least(v_h, v_max), 0.5), 28);
+    end if;
+    v_new := v_new || jsonb_build_array(v_x || jsonb_build_object('quantity', v_q, 'workers', v_w, 'hours', v_h));
+  end loop;
+  v_work := v_new;
   -- man-hours on activities cannot be more than the crew worked
   select coalesce(sum((x ->> 'workers')::integer * coalesce(nullif(x ->> 'hours', '')::numeric, v_hours)), 0) into v_work_mh
-  from jsonb_array_elements(coalesce(p -> 'work', '[]')) x;
-  if v_work_mh > v_paid + 0.01 then raise exception 'TOO_MANY_ON_WORK' using hint = 'More workers (or hours) on activities than the crew worked.'; end if;
+  from jsonb_array_elements(v_work) x;
+  if v_strict and v_work_mh > v_paid + 0.01 then raise exception 'TOO_MANY_ON_WORK' using hint = 'More workers (or hours) on activities than the crew worked.'; end if;
 
   -- idle lines
   if p ? 'idle' then
@@ -1133,66 +1188,86 @@ begin
   else
     v_idle := '[]';
   end if;
-  if exists (select 1 from jsonb_array_elements(v_idle) x where coalesce((x ->> 'workers')::integer, 0) > v_workers) then raise exception 'TOO_MANY_IDLE'; end if;
-  if exists (select 1 from jsonb_array_elements(v_idle) x where coalesce((x ->> 'workers')::integer, 0) < 1
-             or coalesce((x ->> 'hours')::numeric, 0) < 0.25 or (x ->> 'hours')::numeric > greatest(v_hours + greatest(v_late_h, 0), 0.5)) then
-    raise exception 'IDLE_LINE_INCOMPLETE' using hint = 'Every idle line needs workers and hours (up to the hours worked).';
-  end if;
-  -- build 4.3: an idle line's trade must be in the crew (not operators or riggers); no more idle people than the trade has,
-  -- and no more idle man-hours for a trade than that trade worked
-  if exists (select 1 from jsonb_array_elements(v_idle) x
-       left join public.trades t on t.id = nullif(x ->> 'trade_id', '')::uuid
-       left join lateral (select sum((l ->> 'workers')::integer) w from jsonb_array_elements(coalesce(p -> 'labour', '[]')) l
-                          where nullif(l ->> 'trade_id', '')::uuid = t.id and coalesce((l ->> 'workers')::integer, 0) > 0) lw on true
-       where nullif(x ->> 'trade_id', '') is not null and (t.id is null or t.plant or lw.w is null or (x ->> 'workers')::integer > lw.w)) then
-    raise exception 'IDLE_TRADE' using hint = 'Each idle line: pick a trade of the crew, and no more idle workers than that trade has.';
-  end if;
-  if exists (select 1 from (select x ->> 'trade_id' tid, sum((x ->> 'workers')::integer * (x ->> 'hours')::numeric) mh
+  v_sent := v_sent || jsonb_build_object('idle', v_idle);
+  v_max := greatest(v_max, 0.5); v_new := '[]';
+  for v_x, v_n in select x.v, x.n from jsonb_array_elements(v_idle) with ordinality x(v, n) order by x.n loop
+    v_w := coalesce(nullif(v_x ->> 'workers', '')::integer, 0); v_h := coalesce(nullif(v_x ->> 'hours', '')::numeric, 0);
+    v_g := jsonb_build_object('code', 'idle', 'line', v_n, 'reason_id', nullif(v_x ->> 'reason_id', '')); v_bad := false;
+    if v_w > v_workers then v_gaps := private.gap(v_strict, v_gaps, 'TOO_MANY_IDLE', '', v_g); v_bad := true;
+    elsif v_w < 1 or v_h < 0.25 or v_h > v_max then
+      v_gaps := private.gap(v_strict, v_gaps, 'IDLE_LINE_INCOMPLETE', 'Every idle line needs workers and hours (up to the hours worked).', v_g); v_bad := true;
+    end if;
+    -- build 4.3: an idle line's trade must be in the crew (not operators or riggers); no more idle people than the trade has,
+    -- and no more idle man-hours for a trade than that trade worked
+    if nullif(v_x ->> 'trade_id', '') is not null and not exists (
+         select 1 from public.trades t join lateral (select sum((l ->> 'workers')::integer) w from jsonb_array_elements(coalesce(p -> 'labour', '[]')) l
+                                                     where nullif(l ->> 'trade_id', '')::uuid = t.id and coalesce((l ->> 'workers')::integer, 0) > 0) lw on true
+         where t.id = (v_x ->> 'trade_id')::uuid and not t.plant and v_w <= lw.w) then
+      if not v_bad then v_gaps := private.gap(v_strict, v_gaps, 'IDLE_TRADE', 'Each idle line: pick a trade of the crew, and no more idle workers than that trade has.', v_g); end if;
+      v_x := v_x || '{"trade_id":null}';
+    end if;
+    v_new := v_new || jsonb_build_array(v_x || jsonb_build_object('workers', least(greatest(v_w, 0), v_workers), 'hours', least(greatest(v_h, 0), least(v_max, 28))));
+  end loop;
+  v_idle := v_new;
+  -- once a line has a gap of its own, the sums below cannot be right either and are not reported on top of it
+  v_unsure := v_gaps @? '$[*] ? (@.code != "quantity")';
+  if not v_unsure and exists (select 1 from (select x ->> 'trade_id' tid, sum((x ->> 'workers')::integer * (x ->> 'hours')::numeric) mh
                             from jsonb_array_elements(v_idle) x where nullif(x ->> 'trade_id', '') is not null group by 1) z
        where z.mh > (select coalesce(sum((l ->> 'workers')::integer), 0) from jsonb_array_elements(coalesce(p -> 'labour', '[]')) l
                      where l ->> 'trade_id' = z.tid and coalesce((l ->> 'workers')::integer, 0) > 0) * v_hours
                   + coalesce((select sum((y ->> 'workers')::integer * (y ->> 'hours')::numeric) from jsonb_array_elements(v_late) y where y ->> 'trade_id' = z.tid), 0) + 0.01) then
-    raise exception 'IDLE_TRADE' using hint = 'Idle time for a trade comes to more man-hours than that trade worked.';
+    v_gaps := private.gap(v_strict, v_gaps, 'IDLE_TRADE', 'Idle time for a trade comes to more man-hours than that trade worked.', '{"code":"trade_hours"}'); v_unsure := true;
   end if;
   -- build 4.4: a work line may say how many of each trade worked on it: trades of the crew (not plant), adding up to the
   -- line's workers, no more than the trade has; and no trade booked (work plus idle) for more man-hours than it worked
-  if exists (select 1 from jsonb_array_elements(coalesce(p -> 'work', '[]')) w
-       where jsonb_array_length(coalesce(w -> 'trades', '[]')) > 0
-         and ((select coalesce(sum((y ->> 'workers')::integer), 0) from jsonb_array_elements(w -> 'trades') y) <> (w ->> 'workers')::integer
-              or exists (select 1 from jsonb_array_elements(w -> 'trades') y
+  v_new := '[]';
+  for v_x, v_n in select x.v, x.n from jsonb_array_elements(v_work) with ordinality x(v, n) order by x.n loop
+    if jsonb_array_length(coalesce(v_x -> 'trades', '[]')) > 0
+         and ((select coalesce(sum((y ->> 'workers')::integer), 0) from jsonb_array_elements(v_x -> 'trades') y) <> (v_x ->> 'workers')::integer
+              or exists (select 1 from jsonb_array_elements(v_x -> 'trades') y
                    left join public.trades t on t.id = nullif(y ->> 'trade_id', '')::uuid
                    left join lateral (select sum((l ->> 'workers')::integer) n from jsonb_array_elements(coalesce(p -> 'labour', '[]')) l
                                       where nullif(l ->> 'trade_id', '')::uuid = t.id and coalesce((l ->> 'workers')::integer, 0) > 0) lw on true
-                   where t.id is null or t.plant or lw.n is null or coalesce((y ->> 'workers')::integer, 0) < 1 or (y ->> 'workers')::integer > lw.n))) then
-    raise exception 'WORK_TRADES' using hint = 'Each activity: how many of each trade of the crew worked on it, adding up to its workers.';
-  end if;
-  if exists (select 1 from (
+                   where t.id is null or t.plant or lw.n is null or coalesce((y ->> 'workers')::integer, 0) < 1 or (y ->> 'workers')::integer > lw.n)) then
+      v_gaps := private.gap(v_strict, v_gaps, 'WORK_TRADES', 'Each activity: how many of each trade of the crew worked on it, adding up to its workers.',
+                            jsonb_build_object('code', 'trades', 'line', v_n, 'activity_id', v_x ->> 'activity_id'));
+      v_x := v_x || '{"trades":[]}'; v_unsure := true;
+    end if;
+    v_new := v_new || jsonb_build_array(v_x);
+  end loop;
+  v_work := v_new;
+  if not v_unsure and exists (select 1 from (
          select y ->> 'trade_id' tid, sum((y ->> 'workers')::integer * coalesce(nullif(y ->> 'hours', '')::numeric, nullif(w ->> 'hours', '')::numeric, v_hours)) mh
-         from jsonb_array_elements(coalesce(p -> 'work', '[]')) w cross join lateral jsonb_array_elements(coalesce(w -> 'trades', '[]')) y group by 1) z
+         from jsonb_array_elements(v_work) w cross join lateral jsonb_array_elements(coalesce(w -> 'trades', '[]')) y group by 1) z
        where z.mh + coalesce((select sum((x ->> 'workers')::integer * (x ->> 'hours')::numeric) from jsonb_array_elements(v_idle) x where x ->> 'trade_id' = z.tid), 0)
              > (select coalesce(sum((l ->> 'workers')::integer), 0) from jsonb_array_elements(coalesce(p -> 'labour', '[]')) l
                 where l ->> 'trade_id' = z.tid and coalesce((l ->> 'workers')::integer, 0) > 0) * v_hours
                + coalesce((select sum((y ->> 'workers')::integer * (y ->> 'hours')::numeric) from jsonb_array_elements(v_late) y where y ->> 'trade_id' = z.tid), 0) + 0.01) then
-    raise exception 'WORK_TRADES_HOURS' using hint = 'One trade has more man-hours on activities and idle time than it worked.';
+    v_gaps := private.gap(v_strict, v_gaps, 'WORK_TRADES_HOURS', 'One trade has more man-hours on activities and idle time than it worked.', '{"code":"trade_hours"}'); v_unsure := true;
   end if;
   if exists (select 1 from jsonb_array_elements(v_idle) x join public.idle_reasons i on i.id = nullif(x ->> 'reason_id', '')::uuid
              where i.key = 'other' and length(trim(coalesce(x ->> 'note', ''))) < 3) then
-    raise exception 'IDLE_OTHER_NEEDED' using hint = 'You picked Other: type the reason.';
+    v_gaps := private.gap(v_strict, v_gaps, 'IDLE_OTHER_NEEDED', 'You picked Other: type the reason.', '{"code":"idle_other"}');
   end if;
   select coalesce(sum((x ->> 'workers')::integer * (x ->> 'hours')::numeric), 0), coalesce(sum((x ->> 'workers')::integer), 0)
   into v_idle_mh, v_idle_workers from jsonb_array_elements(v_idle) x;
   -- new phones: every man-hour is on an activity or idle, never more than worked
-  if p ? 'idle' and v_work_mh + v_idle_mh > v_paid + 0.01 then
-    raise exception 'TOO_MANY_HOURS' using hint = 'Activities plus idle time come to more man-hours than the crew worked.';
+  if not v_unsure and v_work_mh + (case when p ? 'idle' then v_idle_mh else 0 end) > v_paid + 0.01 then
+    v_gaps := private.gap(v_strict, v_gaps, 'TOO_MANY_HOURS', 'Activities plus idle time come to more man-hours than the crew worked.',
+                          jsonb_build_object('code', 'hours_over', 'n', round(v_work_mh + (case when p ? 'idle' then v_idle_mh else 0 end) - v_paid, 1)));
+    v_unsure := true;
   end if;
   v_idle_workers := least(v_idle_workers, v_workers);
   select nullif(x.v ->> 'reason_id', '')::uuid, trim(coalesce(x.v ->> 'note', '')) into v_first_reason, v_first_note
   from jsonb_array_elements(v_idle) with ordinality x(v, n) order by x.n limit 1;
-  if exists (select 1 from jsonb_array_elements(coalesce(p -> 'equipment', '[]')) x
+  if exists (select 1 from jsonb_array_elements(v_equip) x
              where coalesce((x ->> 'hours_used')::numeric, 0) + coalesce((x ->> 'hours_idle')::numeric, 0) > 24
                 or coalesce((x ->> 'hours_used')::numeric, 0) < 0 or coalesce((x ->> 'hours_idle')::numeric, 0) < 0
                 or coalesce((x ->> 'units')::integer, 1) not between 1 and 50) then
-    raise exception 'EQUIP_HOURS' using hint = 'Machine hours (working plus standing) must be 24 or less.';
+    v_gaps := private.gap(v_strict, v_gaps, 'EQUIP_HOURS', 'Machine hours (working plus standing) must be 24 or less.', '{"code":"equip"}');
+    select jsonb_agg(z.x || jsonb_build_object('units', least(greatest(coalesce((z.x ->> 'units')::integer, 1), 1), 50), 'hours_used', z.u,
+                       'hours_idle', least(greatest(coalesce((z.x ->> 'hours_idle')::numeric, 0), 0), 24 - z.u)) order by z.n) into v_equip
+    from (select x, n, least(greatest(coalesce((x ->> 'hours_used')::numeric, 0), 0), 24) u from jsonb_array_elements(v_equip) with ordinality q(x, n)) z;
   end if;
 
   -- the site's own rules (Admin > Site settings)
@@ -1210,20 +1285,18 @@ begin
   select coalesce(sum((x ->> 'workers')::integer), 0) into v_plant_w from jsonb_array_elements(coalesce(p -> 'labour', '[]')) x
     join public.trades t on t.id = nullif(x ->> 'trade_id', '')::uuid and t.plant where coalesce((x ->> 'workers')::integer, 0) > 0;
   if v_late_w > v_workers - v_plant_w then raise exception 'BAD_LATE' using hint = 'Operators and riggers are counted by the plant team: leave them out of "stayed longer".'; end if;
-  if p ? 'idle' and v_work_mh + v_idle_mh < v_paid - v_plant_w * v_hours - 0.01 then
-    raise exception 'UNBOOKED_HOURS' using hint = 'Some paid hours are on no activity and no idle line. Put every worker''s hours on a work line or in idle time.';
+  if not v_unsure and p ? 'idle' and v_work_mh + v_idle_mh < v_paid - v_plant_w * v_hours - 0.01 then
+    v_gaps := private.gap(v_strict, v_gaps, 'UNBOOKED_HOURS', 'Some paid hours are on no activity and no idle line. Put every worker''s hours on a work line or in idle time.',
+                          jsonb_build_object('code', 'hours_short', 'n', round(v_paid - v_plant_w * v_hours - v_work_mh - v_idle_mh, 1)));
   end if;
   if v_site.idle_remark_pct is not null and v_hours > 0 and v_idle_mh * 100.0 / v_paid > v_site.idle_remark_pct
      and length(trim(coalesce(p ->> 'remarks', ''))) < 3 then
-    raise exception 'REMARKS_NEEDED_IDLE' using hint = 'Many workers were idle: say why in the remarks.';
+    v_gaps := private.gap(v_strict, v_gaps, 'REMARKS_NEEDED_IDLE', 'Many workers were idle: say why in the remarks.', '{"code":"remark"}');
   end if;
   if v_site.photos_required and coalesce((p ->> 'attachments')::integer, 0) < 1
      and not exists (select 1 from public.reports r join public.report_photos ph on ph.report_id = r.id where r.client_id = (p ->> 'client_id')::uuid) then
-    raise exception 'PHOTO_NEEDED' using hint = 'Add at least one photo or file.';
+    v_gaps := private.gap(v_strict, v_gaps, 'PHOTO_NEEDED', 'Add at least one photo or file.', '{"code":"photo"}');
   end if;
-
-  select * into v_old from public.reports where client_id = (p ->> 'client_id')::uuid;
-  if v_old.id is null and p ? 'id' then select * into v_old from public.reports where id = (p ->> 'id')::uuid; end if;
 
   -- build 3.3: whoever sends a report signs it (an engineer's later edit needs no new signature)
   if v_old.id is null or v_old.status = 'returned' then perform private.check_signature(p ->> 'signature'); end if;
@@ -1247,14 +1320,13 @@ begin
     returning id into v_id;
     v_action := 'submit';
   else
-    if v_old.author_id <> v_me.id then raise exception 'NOT_YOUR_REPORT'; end if;
     -- build 3.6: a manager may still correct his own self-approved report until it goes into a daily report
     if v_old.status not in ('submitted', 'returned') and not (v_old.self_approved and v_old.author_id = v_me.id
          and not exists (select 1 from public.rollups x where v_old.id = any (x.report_ids) and x.status <> 'returned')) then
       -- the same report sent twice from a phone after it was already checked: nothing to change
       return jsonb_build_object('id', v_old.id, 'status', v_old.status, 'unchanged', true);
     end if;
-    if not private.can(v_old.site_id, 'edit_own') and v_old.status <> 'returned' and not v_old.self_approved then raise exception 'NOT_ALLOWED_EDIT'; end if;
+    if not v_complete and not private.can(v_old.site_id, 'edit_own') and v_old.status <> 'returned' and not v_old.self_approved then raise exception 'NOT_ALLOWED_EDIT'; end if;
     if v_loc.site_id <> v_old.site_id then raise exception 'LOCATION_NOT_YOURS'; end if;
     update public.reports set report_date = v_date, shift = p ->> 'shift', location_id = v_loc.id, floor = v_floor,
       agency_id = (select id from public.agencies where id = nullif(p ->> 'agency_id', '')::uuid and site_id = v_loc.site_id),
@@ -1266,7 +1338,7 @@ begin
       status = 'submitted', updated_at = now()
     where id = v_old.id;
     v_id := v_old.id;
-    v_action := case when v_old.status = 'returned' or v_old.self_approved then 'resubmit' else 'edit' end;
+    v_action := case when v_complete then 'complete' when v_old.status = 'returned' or v_old.self_approved then 'resubmit' else 'edit' end;
     delete from public.report_labour where report_id = v_id;
     delete from public.report_work where report_id = v_id;
     delete from public.report_idle where report_id = v_id;
@@ -1284,16 +1356,17 @@ begin
   delete from public.report_late where report_id = v_id;
   insert into public.report_late (report_id, trade_id, workers, hours)
     select v_id, (x ->> 'trade_id')::uuid, (x ->> 'workers')::integer, (x ->> 'hours')::numeric from jsonb_array_elements(v_late) x;
-  update public.reports set paid_mh = null where id = v_id;
+  update public.reports set paid_mh = null, gaps = v_gaps, incomplete = v_gaps @? '$[*] ? (@.code != "photo" && @.code != "remark" && @.code != "idle_other")',
+    sent_as = case when v_complete then sent_as when v_gaps <> '[]' then v_sent end where id = v_id;
 
   insert into public.report_work (report_id, activity_id, quantity, workers, line_no, hours, trades)
   select v_id, a.id, (x.v ->> 'quantity')::numeric, (x.v ->> 'workers')::integer, x.n, nullif(x.v ->> 'hours', '')::numeric,
          (select coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('trade_id', (y ->> 'trade_id')::uuid, 'workers', (y ->> 'workers')::integer,
                                           'hours', round(nullif(y ->> 'hours', '')::numeric, 4)))), '[]')
           from jsonb_array_elements(coalesce(x.v -> 'trades', '[]')) y where coalesce((y ->> 'workers')::integer, 0) > 0)
-  from jsonb_array_elements(coalesce(p -> 'work', '[]')) with ordinality x(v, n)
+  from jsonb_array_elements(v_work) with ordinality x(v, n)
   join public.activities a on a.id = (x.v ->> 'activity_id')::uuid and (a.site_id is null or a.site_id = v_loc.site_id);
-  if (select count(*) from public.report_work where report_id = v_id) <> jsonb_array_length(coalesce(p -> 'work', '[]')) then
+  if (select count(*) from public.report_work where report_id = v_id) <> jsonb_array_length(v_work) then
     raise exception 'UNKNOWN_ACTIVITY';
   end if;
 
@@ -1305,9 +1378,9 @@ begin
   insert into public.report_equipment (report_id, equipment_id, units, hours_used, hours_idle, note, line_no)
   select v_id, e.id, coalesce((x.v ->> 'units')::integer, 1), coalesce((x.v ->> 'hours_used')::numeric, 0),
          coalesce((x.v ->> 'hours_idle')::numeric, 0), left(trim(coalesce(x.v ->> 'note', '')), 200), x.n
-  from jsonb_array_elements(coalesce(p -> 'equipment', '[]')) with ordinality x(v, n)
+  from jsonb_array_elements(v_equip) with ordinality x(v, n)
   join public.equipment_types e on e.id = (x.v ->> 'equipment_id')::uuid and (e.site_id is null or e.site_id = v_loc.site_id);
-  if (select count(*) from public.report_equipment where report_id = v_id) <> jsonb_array_length(coalesce(p -> 'equipment', '[]')) then
+  if (select count(*) from public.report_equipment where report_id = v_id) <> jsonb_array_length(v_equip) then
     raise exception 'UNKNOWN_EQUIPMENT';
   end if;
 
@@ -1332,7 +1405,7 @@ begin
   if v_action in ('submit', 'resubmit') then
     perform private.notify_report(v_id, case when v_action = 'submit' then 'submitted' else 'resubmitted' end);
   end if;
-  return jsonb_build_object('id', v_id, 'status', 'submitted', 'action', v_action,
+  return jsonb_build_object('id', v_id, 'status', 'submitted', 'action', v_action, 'gaps', v_gaps,
     'report_code', (select report_code from public.reports where id = v_id));
 end $$;
 
@@ -1377,6 +1450,9 @@ begin
   -- build 3.3: verify means "I checked the work" (no signature); approving and reopening are signed
   if p_action in ('approve', 'reopen', 'verify_approve') then perform private.check_signature(p_signature); else p_signature := nullif(p_signature, ''); end if;
   p_comment := left(trim(coalesce(p_comment, '')), 1000);
+  -- build 4.8: what the foreman could not give is completed (or the report sent back) before anyone checks it off
+  if p_action in ('verify', 'verify_approve', 'approve') and coalesce(v_r.gaps, '[]') <> '[]' then
+    raise exception 'REPORT_INCOMPLETE' using hint = 'Complete what is missing first, or send the report back.'; end if;
 
   if p_action = 'verify' then
     if not private.can(v_r.site_id, 'verify') then raise exception 'NOT_ALLOWED_VERIFY'; end if;
@@ -1442,6 +1518,7 @@ begin
       and (coalesce(f ->> 'equipment_id', '') = '' or exists (select 1 from public.report_equipment re where re.report_id = r.id and re.equipment_id = (f ->> 'equipment_id')::uuid))
       and (not coalesce((f ->> 'low_eff')::boolean, false) or (select sum(wl.earned) / nullif(sum(wl.spent), 0) from private.work_lines(array[r.id]) wl) < 0.8)
       and (not coalesce((f ->> 'mine')::boolean, false) or r.author_id = (select auth.uid()))
+      and (not coalesce((f ->> 'gaps')::boolean, false) or coalesce(r.gaps, '[]') <> '[]')
       and (not coalesce((f ->> 'todo')::boolean, false) or private.waiting_on_me(r.id)
            or (r.author_id = (select auth.uid()) and r.status = 'returned'))
       and (coalesce(f ->> 'q', '') = '' or r.floor ilike '%' || (f ->> 'q') || '%' or r.author_name ilike '%' || (f ->> 'q') || '%'
@@ -1457,6 +1534,7 @@ begin
       'late_mh', (select coalesce(sum(x.workers * x.hours), 0) from public.report_late x where x.report_id = r.id),
       'idle', r.idle_workers, 'lost', (select sum(i.workers * i.hours) from public.report_idle i where i.report_id = r.id),
       'status', r.status, 'updated_at', r.updated_at, 'report_code', r.report_code, 'late', r.late,
+      'gaps', jsonb_array_length(coalesce(r.gaps, '[]')),   -- build 4.8
       -- build 4.3: why it was sent back, on the list itself
       'return_note', case when r.status = 'returned' then (select e.actor_name || ': ' || e.comment from public.report_events e
                      where e.report_id = r.id and e.action in ('return', 'reopen') order by e.at desc limit 1) end,
@@ -1473,10 +1551,11 @@ end $$;
 -- One report in full, with what the signed-in person may do with it.
 create or replace function public.get_report(p_report uuid)
 returns jsonb language plpgsql stable security definer set search_path = '' as $$
-declare v_r public.reports; v_me uuid := (select auth.uid());
+declare v_r public.reports; v_me uuid := (select auth.uid()); v_open boolean;
 begin
   select * into v_r from public.reports where id = p_report;
   if v_r.id is null or not private.can_see_report(v_r.id) then raise exception 'NOT_FOUND'; end if;
+  v_open := coalesce(v_r.gaps, '[]') <> '[]';
   return jsonb_build_object(
     'report', to_jsonb(v_r) || jsonb_build_object(
        'location', (select name from public.locations where id = v_r.location_id),
@@ -1505,14 +1584,16 @@ begin
     'photos', (select coalesce(jsonb_agg(jsonb_build_object('id', ph.id, 'path', ph.storage_path, 'name', ph.file_name, 'mime', ph.mime, 'size', ph.size_bytes, 'tag', ph.tag) order by ph.created_at), '[]')
                from public.report_photos ph where ph.report_id = v_r.id),
     'same_work', private.same_work(v_r.id),
+    -- build 4.8: 'complete' instead of verify and approve while something is missing
     'can', jsonb_build_object(
+       'complete', v_r.status = 'submitted' and v_open and v_r.author_id <> v_me and (private.can(v_r.site_id, 'verify') or private.can(v_r.site_id, 'approve')) and private.can_see_location(v_r.location_id),
        'edit', v_r.author_id = v_me and (v_r.status = 'returned' or (v_r.status = 'submitted' and private.can(v_r.site_id, 'edit_own'))),
-       'verify', v_r.status = 'submitted' and v_r.author_id <> v_me and private.can(v_r.site_id, 'verify') and private.can_see_location(v_r.location_id),
-       'approve', v_r.status = 'verified' and v_r.author_id <> v_me and private.can(v_r.site_id, 'approve') and private.can_see_location(v_r.location_id),
-       'verify_approve', v_r.status = 'submitted' and v_r.author_id <> v_me and private.can(v_r.site_id, 'verify') and private.can(v_r.site_id, 'approve') and private.can_see_location(v_r.location_id),
+       'verify', not v_open and v_r.status = 'submitted' and v_r.author_id <> v_me and private.can(v_r.site_id, 'verify') and private.can_see_location(v_r.location_id),
+       'approve', not v_open and v_r.status = 'verified' and v_r.author_id <> v_me and private.can(v_r.site_id, 'approve') and private.can_see_location(v_r.location_id),
+       'verify_approve', not v_open and v_r.status = 'submitted' and v_r.author_id <> v_me and private.can(v_r.site_id, 'verify') and private.can(v_r.site_id, 'approve') and private.can_see_location(v_r.location_id),
        'return', ((v_r.status = 'submitted' and private.can(v_r.site_id, 'verify')) or (v_r.status = 'verified' and private.can(v_r.site_id, 'approve'))) and private.can_see_location(v_r.location_id),
        'reopen', v_r.status = 'approved' and private.is_site_admin(v_r.site_id),
-       'photos', v_r.author_id = v_me and v_r.status in ('submitted', 'returned')));
+       'photos', private.may_attach(v_r.id)));
 end $$;
 
 -- My most recent report on a site, for "Copy yesterday".
@@ -1690,14 +1771,14 @@ begin
         from (select rl.trade_id, sum(rl.workers) s from public.report_labour rl where rl.report_id = any (v_reports)
               and (v_trade is null or rl.trade_id = v_trade) group by 1) z join public.trades t on t.id = z.trade_id),
     'by_activity', (select coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'key', a.key, 'label', private.label(a.labels, a.key, v_lang), 'unit', a.unit,
-          'quantity', q, 'target', round(tg, 2), 'workers', wk, 'eff', case when tg > 0 then round(eff, 4) end, 'norm_pending', tg is null,
+          'quantity', q, 'target', round(tg, 2), 'workers', wk, 'eff', case when tg > 0 then round(eff, 4) end, 'norm_pending', no_norm, 'open_qty', oq,
           -- build 4.5: which contractors did it
           'contractors', (select coalesce(jsonb_agg(jsonb_build_object('name', coalesce(g.name, '—'), 'quantity', y.q, 'workers', y.wk,
                'eff', case when y.s > 0 then round(y.e / y.s, 4) end) order by y.q desc), '[]')
              from (select r.agency_id, sum(w.quantity) q, sum(w.workers) wk, sum(w.earned) e, sum(w.spent) s from _wl w join public.reports r on r.id = w.report_id
                    where w.activity_id = z.activity_id group by 1) y left join public.agencies g on g.id = y.agency_id))
           order by (tg is null), eff nulls last), '[]')
-        from (select w.activity_id, sum(w.quantity) q, sum(w.target) tg, sum(w.workers) wk,
+        from (select w.activity_id, count(w.rate) = 0 no_norm, sum(w.quantity) filter (where w.rate is not null and w.spent is null) oq, sum(w.quantity) q, sum(w.target) tg, sum(w.workers) wk,
                      case when sum(w.spent) > 0 then sum(w.earned) / sum(w.spent) end eff
               from _wl w group by 1) z join public.activities a on a.id = z.activity_id),
     'idle', (select coalesce(jsonb_agg(jsonb_build_object('id', i.id, 'key', i.key, 'label', coalesce(private.label(i.labels, i.key, v_lang), '—'),
@@ -1826,11 +1907,11 @@ returns jsonb language sql stable security definer set search_path = '' as $$
   select case when not private.can(p_site, 'set_norms') then '[]'::jsonb else coalesce(jsonb_agg(jsonb_build_object(
       'activity_id', activity_id, 'median', round(med::numeric, 3), 'lines', n, 'reports', nr)), '[]') end
   from (select w.activity_id,
-               percentile_cont(0.5) within group (order by w.quantity / (w.workers * coalesce(w.hours, r.normal_hours + r.ot_hours))) med,
+               percentile_cont(0.5) within group (order by w.quantity / nullif(w.workers * coalesce(w.hours, r.normal_hours + r.ot_hours), 0)) med,
                count(*) n, count(distinct r.id) nr
         from public.report_work w join public.reports r on r.id = w.report_id
         where r.site_id = p_site and r.report_date >= (now() at time zone 'Asia/Dubai')::date - p_days
-          and coalesce(w.hours, r.normal_hours + r.ot_hours) > 0 and r.status <> 'returned'
+          and coalesce(w.hours, r.normal_hours + r.ot_hours) > 0 and r.status <> 'returned' and r.incomplete is not true
         group by 1 having count(*) >= 5) z
 $$;
 
@@ -2045,7 +2126,7 @@ begin
     update public.sites n set logo = v_src.logo, client = v_src.client, main_contractor = v_src.main_contractor, consultant = v_src.consultant,
       default_language = v_src.default_language, default_hours = v_src.default_hours, cutoff_time = v_src.cutoff_time,
       photos_required = v_src.photos_required, idle_remark_pct = v_src.idle_remark_pct, latitude = v_src.latitude, longitude = v_src.longitude,
-      midday_break = v_src.midday_break, plant_team = v_src.plant_team, qs_screen = v_src.qs_screen, plant_due_time = v_src.plant_due_time, settings_updated_at = now(), settings_updated_by = (select full_name from public.profiles where id = (select auth.uid()))
+      midday_break = v_src.midday_break, plant_team = v_src.plant_team, qs_screen = v_src.qs_screen, report_all_labour = v_src.report_all_labour, plant_due_time = v_src.plant_due_time, settings_updated_at = now(), settings_updated_by = (select full_name from public.profiles where id = (select auth.uid()))
     where n.id = v_id;
   end if;
   if coalesce((c ->> 'locations')::boolean, false) then
@@ -2112,13 +2193,22 @@ returns boolean language sql immutable set search_path = '' as $$
 $$;
 
 drop function if exists public.add_attachment(uuid, text, text, text, integer);
+-- the sender, or whoever completed the report (build 4.8), while it waits to be checked
+create or replace function private.may_attach(p_report uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.reports r where r.id = p_report and (
+    (r.author_id = (select auth.uid()) and r.status in ('submitted', 'returned'))
+    or (r.status = 'submitted' and private.can_see_report(r.id)
+        and exists (select 1 from public.report_events e where e.report_id = r.id and e.action = 'complete' and e.actor_id = (select auth.uid())))))
+$$;
+grant execute on function private.may_attach(uuid) to authenticated;
 create or replace function public.add_attachment(p_report uuid, p_path text, p_name text default '', p_mime text default '', p_size integer default null,
                                                  p_tag text default '')
 returns void language plpgsql security definer set search_path = '' as $$
 declare v_r public.reports;
 begin
   select * into v_r from public.reports where id = p_report;
-  if v_r.id is null or v_r.author_id <> (select auth.uid()) or v_r.status not in ('submitted', 'returned') then raise exception 'NOT_ALLOWED_PHOTO'; end if;
+  if v_r.id is null or not private.may_attach(v_r.id) then raise exception 'NOT_ALLOWED_PHOTO'; end if;
   if p_path !~ ('^' || v_r.site_id || '/' || v_r.id || '/[0-9a-f-]{36}\.[a-z]{3,4}$') or not private.attachment_ext_ok(p_path) then raise exception 'BAD_PATH'; end if;
   if (select count(*) from public.report_photos where report_id = p_report) >= 10 then raise exception 'TOO_MANY_PHOTOS'; end if;
   if p_size is not null and p_size > 15 * 1024 * 1024 then raise exception 'FILE_TOO_BIG'; end if;
@@ -2328,7 +2418,7 @@ returns jsonb language sql stable set search_path = '' as $$
     'default_hours', s.default_hours, 'cutoff_time', to_char(s.cutoff_time, 'HH24:MI'), 'photos_required', s.photos_required,
     'idle_remark_pct', s.idle_remark_pct, 'latitude', s.latitude, 'longitude', s.longitude, 'midday_break', s.midday_break,
     'area_due_time', to_char(s.area_due_time, 'HH24:MI'), 'manager_due_time', to_char(s.manager_due_time, 'HH24:MI'),
-    'days_off', to_jsonb(s.days_off), 'ot_factor', s.ot_factor, 'offday_factor', s.offday_factor, 'plant_team', s.plant_team, 'qs_screen', s.qs_screen, 'reports_by_level', s.reports_by_level, 'units', to_jsonb(s.units), 'plant_due_time', to_char(s.plant_due_time, 'HH24:MI'),
+    'days_off', to_jsonb(s.days_off), 'ot_factor', s.ot_factor, 'offday_factor', s.offday_factor, 'plant_team', s.plant_team, 'qs_screen', s.qs_screen, 'report_all_labour', s.report_all_labour, 'reports_by_level', s.reports_by_level, 'units', to_jsonb(s.units), 'plant_due_time', to_char(s.plant_due_time, 'HH24:MI'),
     'updated_at', s.settings_updated_at, 'updated_by', s.settings_updated_by)
 $$;
 
@@ -2395,6 +2485,7 @@ begin
     offday_factor = case when p ? 'offday_factor' then (p ->> 'offday_factor')::numeric else offday_factor end,
     plant_team = case when p ? 'plant_team' then coalesce((p ->> 'plant_team')::boolean, false) else plant_team end,
     qs_screen = case when p ? 'qs_screen' then coalesce((p ->> 'qs_screen')::boolean, false) else qs_screen end,
+    report_all_labour = case when p ? 'report_all_labour' then coalesce((p ->> 'report_all_labour')::boolean, false) else report_all_labour end,
     reports_by_level = case when p ? 'reports_by_level' then coalesce((p ->> 'reports_by_level')::boolean, true) else reports_by_level end,
     units = case when jsonb_typeof(p -> 'units') = 'array' and jsonb_array_length(p -> 'units') between 1 and 40
                  then (select array_agg(distinct left(trim(u), 12)) from jsonb_array_elements_text(p -> 'units') u where trim(u) <> '') else units end,
@@ -2581,12 +2672,12 @@ begin
         'manhours', coalesce(sum(r.paid_mh), 0), 'idle', coalesce(sum(r.idle_workers), 0),
         'lost_hours', (select coalesce(sum(i.workers * i.hours), 0) from public.report_idle i where i.report_id = any (v_ids)),
         'eff', (select case when sum(spent) > 0 then round(sum(earned) / sum(spent), 4) end from _ds),
-        'approved', count(*) filter (where r.status = 'approved'), 'late', count(*) filter (where r.late))
+        'approved', count(*) filter (where r.status = 'approved'), 'late', count(*) filter (where r.late), 'incomplete', count(*) filter (where r.incomplete))
       from public.reports r where r.id = any (v_ids)),
-    'by_location', (select coalesce(jsonb_agg(jsonb_build_object('name', l.name, 'reports', coalesce(x.n, 0), 'workers', coalesce(x.w, 0),
+    'by_location', (select coalesce(jsonb_agg(jsonb_build_object('name', l.name, 'reports', coalesce(x.n, 0), 'incomplete', coalesce(x.inc, 0), 'workers', coalesce(x.w, 0),
           'manhours', coalesce(x.mh, 0), 'idle', coalesce(x.idle, 0), 'eff', x.eff) order by l.sort_order, l.code), '[]')
         from public.locations l left join (
-          select r.location_id, count(*) n, sum(r.workers) w, sum(r.paid_mh) mh, sum(r.idle_workers) idle,
+          select r.location_id, count(*) n, count(*) filter (where r.incomplete) inc, sum(r.workers) w, sum(r.paid_mh) mh, sum(r.idle_workers) idle,
                  case when sum(d.spent) > 0 then round(sum(d.earned) / sum(d.spent), 4) end eff
           from public.reports r left join _ds d on d.report_id = r.id where r.id = any (v_ids) group by 1) x on x.location_id = l.id
         where l.id = any (v_locs)),
@@ -2596,7 +2687,7 @@ begin
           'author', r.author_name, 'workers', r.workers, 'manhours', r.paid_mh, 'idle', r.idle_workers,
           'contractor', (select g.name from public.agencies g where g.id = r.agency_id), 'pending', coalesce(d.pending, 0) > 0 and d.spent is null,
           'eff', case when d.spent > 0 then round(d.earned / d.spent, 4) end, 'status', r.status, 'late', r.late,
-          'idle_reason', private.idle_text(r.id, v_lang), 'remarks', r.remarks, 'weather', r.weather)
+          'gaps', jsonb_array_length(coalesce(r.gaps, '[]')), 'idle_reason', private.idle_text(r.id, v_lang), 'remarks', r.remarks, 'weather', r.weather)
           order by l.sort_order, r.shift, r.floor), '[]')
         from public.reports r join public.locations l on l.id = r.location_id left join _ds d on d.report_id = r.id
         where r.id = any (v_ids)),
@@ -3197,7 +3288,7 @@ returns jsonb language sql stable security definer set search_path = '' as $$
         'manhours', coalesce(sum(paid_mh), 0),
         'lost', coalesce((select sum(i.workers * i.hours) from public.report_idle i where i.report_id = any (p_ids)), 0),
         'eff', (select case when sum(spent) > 0 then round(sum(earned) / sum(spent), 4) end from wl),
-        'approved', count(*) filter (where status = 'approved')) from rep),
+        'approved', count(*) filter (where status = 'approved'), 'incomplete', count(*) filter (where incomplete)) from rep),
     'by_author', (select coalesce(jsonb_agg(x order by x ->> 'author_name'), '[]') from (
         select jsonb_build_object('author_id', rep.author_id, 'author_name', min(rep.author_name),
           'workers', sum(rep.workers), 'manhours', sum(rep.paid_mh),
@@ -3209,9 +3300,11 @@ returns jsonb language sql stable security definer set search_path = '' as $$
     -- build 4.5: one row per activity and contractor, so the reader sees who did the work
     'by_activity', (select coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'label', private.label(a.labels, a.key, p_lang), 'unit', a.unit,
           'contractor', coalesce(g.name, '—'), 'kind', g.kind, 'workers', z.wk,
-          'quantity', round(z.q, 2), 'target', round(z.tg, 2), 'eff', case when z.s > 0 then round(z.e / z.s, 4) end, 'no_norm', z.tg is null)
+          'quantity', round(z.q, 2), 'target', round(z.tg, 2), 'eff', case when z.s > 0 then round(z.e / z.s, 4) end, 'no_norm', z.nn, 'open_qty', z.oq)
           order by private.label(a.labels, a.key, p_lang), g.name nulls first), '[]')
-        from (select wl.activity_id, r.agency_id, sum(wl.quantity) q, sum(wl.target) tg, sum(wl.earned) e, sum(wl.spent) s, sum(wl.workers) wk
+        from (select wl.activity_id, r.agency_id, count(wl.rate) = 0 nn,
+                     sum(wl.quantity) filter (where wl.rate is not null and wl.spent is null) oq,   -- build 4.8: in reports still incomplete, so not in the target
+                     sum(wl.quantity) q, sum(wl.target) tg, sum(wl.earned) e, sum(wl.spent) s, sum(wl.workers) wk
               from wl join public.reports r on r.id = wl.report_id group by 1, 2) z
         join public.activities a on a.id = z.activity_id left join public.agencies g on g.id = z.agency_id),
     'by_trade', (select coalesce(jsonb_agg(jsonb_build_object('label', private.label(t.labels, t.key, p_lang), 'workers', z.w) order by z.w desc), '[]')
@@ -3829,7 +3922,8 @@ language sql stable security definer set search_path = '' as $$
                 from jsonb_array_elements(w.trades) y
                 cross join lateral (select (y ->> 'workers')::integer * coalesce((y ->> 'hours')::numeric, w.hours, r.normal_hours + r.ot_hours) * private.trade_mh_cost(r.id, (y ->> 'trade_id')::uuid) v) k) own
         from public.report_work w join public.reports r on r.id = w.report_id left join public.agencies g on g.id = r.agency_id
-        where w.report_id = any (p_ids) and g.kind is distinct from 'sub'),
+        where w.report_id = any (p_ids) and g.kind is distinct from 'sub'
+          and r.incomplete is not true),   -- build 4.8: an incomplete report's cost waits, not booked to any activity
   pool as (select c.report_id, (c.cost - coalesce(ic.cost, 0) - coalesce(sum(w.own), 0))
                     / nullif(c.manhours - coalesce(ic.manhours, 0) - coalesce(sum(w.mh) filter (where w.own is not null), 0), 0) rate
            from c left join ic on ic.report_id = c.report_id left join w on w.report_id = c.report_id
@@ -3857,7 +3951,7 @@ begin
                  where (not coalesce((f ->> 'approved_only')::boolean, false) or status in ('approved', 'stopped'))
                    and coalesce(jsonb_array_length(f -> 'locations'), 0) = 0),   -- build 3.9: plant is for the whole site
     -- build 3.8: a subcontractor's work line costs its quantity x unit rate; everyone else shares the report's cost by man-hours
-    lines as (select w.activity_id, r.agency_id, w.quantity,
+    lines as (select w.activity_id, r.agency_id, w.quantity, case when g.kind = 'sub' or r.incomplete is not true then w.quantity end cq,
                      case when g.kind = 'sub' then w.quantity * private.sub_rate_on(r.site_id, r.agency_id, w.activity_id, r.report_date)
                           else wc.cost end cost
               from public.report_work w join public.reports r on r.id = w.report_id left join public.agencies g on g.id = r.agency_id
@@ -3879,12 +3973,12 @@ begin
       -- build 3.4: crew time not booked to any activity (idle time included), so the table adds up to the total
       'unbooked', round(coalesce((select sum(cost) from c), 0) - coalesce((select sum(cost) from lines), 0), 2),
       'unbooked_mh', coalesce((select sum(manhours) from c), 0) - coalesce((select sum(w.workers * coalesce(w.hours, r.normal_hours + r.ot_hours))
-                       from public.report_work w join public.reports r on r.id = w.report_id where w.report_id = any (v_ids)), 0),
+                       from public.report_work w join public.reports r on r.id = w.report_id where w.report_id = any (v_ids) and r.incomplete is not true), 0),
       -- build 4.0: cost per unit is labour only. Plant is a site total (machine hours x rate), not split over activities.
       'by_activity', (select coalesce(jsonb_agg(jsonb_build_object('label', private.label(a.labels, a.key, v_lang), 'unit', a.unit, 'quantity', round(coalesce(z.q, 0), 2),
             'contractor', coalesce(g.name, '—'), 'kind', g.kind,   -- build 4.5: per contractor
-            'cost', round(z.c, 2), 'per_unit', case when z.q > 0 and z.c is not null then round(z.c / z.q, 2) end) order by coalesce(z.c, 0) desc), '[]')
-          from (select activity_id, agency_id, sum(quantity) q, sum(cost) c from lines group by 1, 2) z
+            'cost', round(z.c, 2), 'per_unit', case when z.cq > 0 and z.c is not null then round(z.c / z.cq, 2) end) order by coalesce(z.c, 0) desc), '[]')
+          from (select activity_id, agency_id, sum(quantity) q, sum(cq) cq, sum(cost) c from lines group by 1, 2) z
           join public.activities a on a.id = z.activity_id left join public.agencies g on g.id = z.agency_id),
       'plant', jsonb_build_object('cost', round((select total from plc), 2),
           'idle_loss', round(coalesce((select sum(idle_cost + crew_idle_cost) from pl_lines), 0), 2),
@@ -3918,7 +4012,7 @@ begin
                                'approved', (select count(*) from public.reports where id = any (v_ids) and status = 'approved')),
     'by_location', (select coalesce(jsonb_agg(jsonb_build_object('name', l.name, 'reports', (z.f -> 'totals' ->> 'reports')::integer,
           'workers', (z.f -> 'totals' ->> 'workers')::numeric, 'manhours', (z.f -> 'totals' ->> 'manhours')::numeric, 'lost', (z.f -> 'totals' ->> 'lost')::numeric,
-          'eff', z.f -> 'totals' -> 'eff') order by l.sort_order, l.code), '[]')
+          'eff', z.f -> 'totals' -> 'eff', 'incomplete', z.f -> 'totals' -> 'incomplete') order by l.sort_order, l.code), '[]')
         from public.locations l cross join lateral (select private.crew_figures(coalesce((select array_agg(id) from public.reports where id = any (v_ids) and location_id = l.id), '{}'), v_lang) f) z
         where l.site_id = p_site and l.active and l.id in (select private.my_locations(p_site))),
     'days', (select coalesce(jsonb_agg(jsonb_build_object('date', g::date,
@@ -3931,6 +4025,76 @@ begin
     'missing_days', (select count(*) from generate_series(p_from, least(p_to, (now() at time zone 'Asia/Dubai')::date), interval '1 day') g, public.locations l
                      where l.site_id = p_site and l.active and l.id in (select private.my_locations(p_site)) and private.report_expected(l.id, g::date)
                        and not exists (select 1 from public.reports r where r.location_id = l.id and r.report_date = g::date)));
+end $$;
+
+-- ----------------------------------------------- build 4.8: company report
+-- One page on the workers for a day, a week or a month: how much of the expected work was done, activity by activity,
+-- the hours lost and why, and the reports to follow up. p_kind: direct (our own workers; a report that names no
+-- contractor counts as direct), or, when the site setting is on, sub (subcontractors) or all.
+-- p_agency: one contractor alone (setting on as well).
+create or replace function public.labour_report(p_site uuid, p_from date, p_to date, p_kind text default 'direct', p_agency uuid default null)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare v_ids uuid[]; v_prev uuid[]; v_lang text; v_pf date; v_pt date; v_last date := least(p_to, (now() at time zone 'Asia/Dubai')::date);
+  v_open boolean := coalesce((select report_all_labour from public.sites where id = p_site), false);
+begin
+  if not private.can(p_site, 'loc_dashboard') and not private.can(p_site, 'exec_dashboard') then raise exception 'NOT_ALLOWED_DASHBOARD'; end if;
+  if p_from is null or p_to is null or p_to < p_from or p_to - p_from > 92 then raise exception 'BAD_RANGE'; end if;
+  if p_kind is null or p_kind not in ('direct', 'sub', 'all') or ((p_kind <> 'direct' or p_agency is not null) and not v_open) then raise exception 'NOT_ALLOWED'; end if;
+  select language into v_lang from public.profiles where id = (select auth.uid());
+  -- the period before: the calendar month before a whole month, else as many days
+  v_pt := p_from - 1;
+  v_pf := case when p_from = date_trunc('month', p_from)::date and p_to = (date_trunc('month', p_from) + interval '1 month - 1 day')::date
+               then date_trunc('month', v_pt)::date else p_from - (p_to - p_from + 1) end;
+  select coalesce(array_agg(r.id) filter (where r.report_date >= p_from), '{}'), coalesce(array_agg(r.id) filter (where r.report_date < p_from), '{}')
+    into v_ids, v_prev
+  from public.reports r left join public.agencies g on g.id = r.agency_id
+  where r.site_id = p_site and r.report_date between v_pf and p_to and r.status <> 'returned' and (case when p_agency is not null then r.agency_id = p_agency else p_kind = 'all' or coalesce(g.kind, 'direct') = p_kind end)
+    and r.location_id in (select private.my_locations(p_site));
+  return (with wl as (select * from private.work_lines(v_ids)),
+    rep as (select r.*, l.name loc, l.sort_order lso from public.reports r join public.locations l on l.id = r.location_id where r.id = any (v_ids)),
+    idle as (select ri.reason_id, sum(ri.workers * ri.hours) h from public.report_idle ri where ri.report_id = any (v_ids) group by 1),
+    act as (select activity_id, count(rate) = 0 no_norm, sum(workers) wk, sum(quantity) q, sum(target) tg, sum(earned) e, sum(spent) s,
+              sum(quantity) filter (where rate is not null and spent is null) oq,
+              sum(quantity) filter (where quantity is not null and workers > 0) pq, sum(workers) filter (where quantity is not null) pw
+            from wl group by 1)
+    select jsonb_build_object('from', p_from, 'to', p_to, 'kind', p_kind, 'agency_id', p_agency, 'agency', (select name from public.agencies where id = p_agency and site_id = p_site),
+      'choose', v_open, 'contractors', case when v_open then (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'name', name, 'kind', kind) order by array_position(array['direct', 'sub', 'supply'], kind), name), '[]')
+            from public.agencies where site_id = p_site and kind <> 'plant' and (active or id in (select agency_id from rep))) end,
+      'scope', case when private.can(p_site, 'exec_dashboard') then 'site' else 'mine' end,
+      'totals', (select jsonb_build_object('reports', count(*), 'approved', count(*) filter (where status = 'approved'), 'days', count(distinct report_date),
+            'workers', coalesce(sum(workers), 0), 'manhours', coalesce(sum(paid_mh), 0),
+            'work_mh', coalesce((select sum(workers * hours) from wl), 0), 'lost', coalesce((select sum(h) from idle), 0),
+            'eff', (select case when sum(spent) > 0 then round(sum(earned) / sum(spent), 4) end from wl)) from rep),
+      'before', jsonb_build_object('from', v_pf, 'to', v_pt, 'eff', (select case when sum(spent) > 0 then round(sum(earned) / sum(spent), 4) end from private.work_lines(v_prev))),
+      'activities', (select coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'key', a.key, 'label', private.label(a.labels, a.key, v_lang), 'unit', a.unit,
+            'workers', act.wk, 'quantity', act.q, 'target', round(act.tg, 1), 'open_qty', act.oq, 'per_worker', round(act.pq / nullif(act.pw, 0), 2),
+            'eff', case when act.s > 0 then round(act.e / act.s, 4) end, 'no_norm', act.no_norm)
+            order by act.no_norm, act.e / nullif(act.s, 0) nulls last, a.sort_order), '[]') from act join public.activities a on a.id = act.activity_id),
+      -- every company side by side, when more than one is asked for
+      'by_contractor', case when p_agency is null and p_kind <> 'direct' then (select coalesce(jsonb_agg(jsonb_build_object('id', z.agency_id, 'name', coalesce(g.name, '—'), 'kind', g.kind,
+            'reports', z.n, 'workers', z.wk, 'manhours', z.mh, 'lost', z.lost, 'eff', z.eff, 'incomplete', z.inc) order by z.wk desc, g.name), '[]')
+            from (select rep.agency_id, count(*) n, sum(rep.workers) wk, sum(rep.paid_mh) mh, count(*) filter (where rep.incomplete) inc,
+                    coalesce(sum((select sum(ri.workers * ri.hours) from public.report_idle ri where ri.report_id = rep.id)), 0) lost,
+                    (select case when sum(wl.spent) > 0 then round(sum(wl.earned) / sum(wl.spent), 4) end from wl join public.reports r2 on r2.id = wl.report_id
+                      where r2.agency_id is not distinct from rep.agency_id) eff
+                  from rep group by 1) z left join public.agencies g on g.id = z.agency_id) end,
+      'lost_by', (select coalesce(jsonb_agg(jsonb_build_object('key', i.key, 'label', coalesce(private.label(i.labels, i.key, v_lang), '—'), 'hours', idle.h) order by idle.h desc), '[]')
+            from idle left join public.idle_reasons i on i.id = idle.reason_id where idle.h > 0),
+      'incomplete', (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'code', report_code, 'date', report_date, 'location', loc, 'floor', floor, 'author', author_name, 'gaps', gaps)
+            order by report_date, lso, report_code), '[]') from rep where coalesce(gaps, '[]') <> '[]'),
+      'returned', (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'code', r.report_code, 'date', r.report_date, 'location', l.name, 'floor', r.floor, 'author', r.author_name)
+            order by r.report_date, l.sort_order, r.report_code), '[]')
+            from public.reports r join public.locations l on l.id = r.location_id left join public.agencies g on g.id = r.agency_id
+            where r.site_id = p_site and r.report_date between p_from and p_to and r.status = 'returned' and (case when p_agency is not null then r.agency_id = p_agency else p_kind = 'all' or coalesce(g.kind, 'direct') = p_kind end)
+              and r.location_id in (select private.my_locations(p_site))),
+      'missing', case when p_agency is not null or p_kind = 'sub' then '[]'::jsonb else (select coalesce(jsonb_agg(jsonb_build_object('location', z.name, 'dates', z.ds) order by z.so, z.code), '[]')
+            from (select l.name, l.code, l.sort_order so, jsonb_agg(d::date order by d) ds
+                  from public.locations l cross join generate_series(p_from, v_last, interval '1 day') d
+                  where l.site_id = p_site and l.active and l.id in (select private.my_locations(p_site)) and private.report_expected(l.id, d::date)
+                    and not exists (select 1 from public.reports r where r.location_id = l.id and r.report_date = d::date)
+                  group by l.id, l.name, l.code, l.sort_order) z) end,
+      'made', jsonb_build_object('by', (select full_name from public.profiles where id = (select auth.uid())), 'at', now(), 'reports', cardinality(v_ids),
+                                 'approved', (select count(*) from rep where status = 'approved'))));
 end $$;
 
 -- ----------------------------------------------- softer admin rules
@@ -5182,7 +5346,7 @@ do $$ declare f text; begin
     'rollup_candidates(uuid,text,date)','send_rollup(uuid,jsonb)','list_rollups(uuid,jsonb)','get_rollup(uuid)',
     'review_rollup(uuid,text,text,text)','add_comment(jsonb)','report_comments(uuid)','my_team(uuid)','team_update(uuid,uuid,jsonb)',
     'portfolio(jsonb)','targets(uuid)','save_target(uuid,jsonb)','delete_target(uuid,uuid)','target_progress(uuid,date,date,uuid)',
-    'labour_rates(uuid)','admin_save_rate(uuid,jsonb)','cost_summary(uuid,jsonb)','period_summary(uuid,date,date)',
+    'labour_rates(uuid)','admin_save_rate(uuid,jsonb)','cost_summary(uuid,jsonb)','period_summary(uuid,date,date)','labour_report(uuid,date,date,text,uuid)',
     'admin_remove_location(uuid,uuid)','admin_empty_bin(uuid,text)','admin_cleanup(uuid,jsonb,text)',
     'qs_boq(uuid)','qs_save_boq(uuid,jsonb)','qs_quantities(uuid,date,date)','qs_manhours(uuid,date,date)','qs_sign(uuid,jsonb)','qs_delays(uuid,date,date)','qs_review(uuid,text,text,text)','qs_statement_list(uuid,date,date)','admin_backup(uuid)','my_approvals(uuid)'] loop
     execute 'grant execute on function public.' || f || ' to authenticated';
@@ -5208,8 +5372,7 @@ create policy "wf_photos_read" on storage.objects for select to authenticated
 drop policy if exists "wf_photos_add" on storage.objects;
 create policy "wf_photos_add" on storage.objects for insert to authenticated
   with check (bucket_id = 'report-photos' and exists (
-    select 1 from public.reports r where r.id = private.report_from_path(name) and r.author_id = (select auth.uid())
-      and r.status in ('submitted', 'returned') and split_part(name, '/', 1) = r.site_id::text));
+    select 1 from public.reports r where r.id = private.report_from_path(name) and private.may_attach(r.id) and split_part(name, '/', 1) = r.site_id::text));
 
 -- ------------------------------------------------- first admin (SQL editor only)
 -- Run once, after this file, with your own details (the password is your first password, 8+ characters):
