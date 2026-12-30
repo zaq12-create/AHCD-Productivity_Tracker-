@@ -1,6 +1,6 @@
 # AHCD Productivity Tracker
 
-Build 4.6. A phone app for daily labour and productivity reports on construction sites. It runs on
+Build 5.6. A phone app for daily labour and productivity reports on construction sites. It runs on
 **Netlify** (the app) and **Supabase** (the database, sign-in and photos), the same way as the Site
 Observation Tracker, and installs on a phone from the browser. It has no build step and no other server.
 
@@ -37,7 +37,7 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
   - **Cranes and equipment:** hours working and hours standing idle per machine.
   - **Floors list** per location (admin adds L1 to L40 in one go), **planned quantities** with % complete and a
     forecast finish, **weather and heat** on each report (Open-Meteo, no key), the UAE summer midday break.
-  - **Alerts** in the bell: reports waiting, missing reports, efficiency under 80%, and each person's own
+  - **Alerts** in the bell: reports waiting, missing reports, efficiency below the company's "good" limit, and each person's own
     **daily reminder** (see below).
   - **Quantity calculator** (sum, wall area minus openings, volume, rebar weight d²/162), **pictograms**, colour
     coded steps, a **?** help on each step in four languages, **voice to text** for remarks, big status icons.
@@ -80,6 +80,117 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
     and Consultant each on its own line. The daily summary prints on one A4 page.
   - Netlify's "Powered by Netlify" badge: turn it off under Project configuration › General › Powered by Netlify
     badge (if the plan allows); it is kept out of prints.
+- **Build 5.6 (norms by crew and day):** More › Productivity norms
+  - A norm is a crew and what it should finish in a day: 1 mason + 2 helpers, 10 hours, 20 blocks. The app works out the
+    man-hours per unit (1.5) and, as before, one figure is behind efficiency, plans and alerts (`activity_norms.rate`,
+    quantity per man-hour). Older norms keep their value and are shown as one worker for a normal day.
+  - The company chooses the crew, hours, quantity and unit. Approvers can also type their own trade or unit, rename an
+    activity, or take it off the site's lists and bring it back. A unit cannot change once a report or plan uses it.
+  - Each activity is one line until it is opened. What needs a decision or a norm comes first.
+  - In a report, a crew of a different mix than the norm's is shown beside it, for those who see norms. The efficiency is
+    not corrected: every worker's hour counts the same.
+  - The code is in `norms.js`; `tests/norms.sql` covers the database side.
+- **Build 5.5 (the new look):**
+  - Every dashboard and report page is made of white cards with borders. Parts that can fold start folded, with a count or a
+    short result on the title; the main figures and what needs attention stay in view. The app remembers what each person
+    opened. Prints and PDFs hold everything, folded or not. A part folds by adding `data-fold="name"` to a card whose first
+    child is its `h2` (`data-unfolded` = starts open).
+  - The main figures can be pressed and lead to the part that explains them.
+  - **Efficiency colours by the company's own limits** (`app_settings.eff_limits`, start 90, 80 and 70; main admin, Admin ›
+    Sites › Efficiency colours, or "Change limits" beside the key). One set of limits for screens, prints, downloads, the
+    register filter and the alert. Use `effClass` in the app and `private.eff_is_low` in the database, never a fixed number.
+  - **Only the uploaded logo** is shown: header, sign-in, prints, PDF and Excel. Without one the company's name is written.
+    `logo.png` is no longer part of the app. The home-screen icons (`icon-192.png`, `icon-512.png`) are separate files.
+  - **Planned works:** activities with a plan first, the others under "Not planned yet", each with a button to set its plan.
+  - Short titles; the explanation is behind the "?" beside them.
+- **Build 5.4 (the main admin can clean the system completely):** Admin › Recently deleted › **Clean up test data**
+  - Also counts and removes signed QS statements and the photo and document files in storage, including files left by
+    earlier deletions. A tick adds plant reports and machine logs. The count says what stays; changing a date or tick
+    asks for a new count, so what is removed is always what was counted.
+  - Files are removed through the storage API. Two new storage rules let only the main admin do it, and only for files
+    whose report is neither on the register nor in the bin.
+  - `tests/cleanup.sql` fails when a later build adds a table that the clean-up neither empties nor names as setup.
+- **Build 5.3 (figures that keep themselves up to date):**
+  - **Every worker accounted for** and every figure on the report form follow each change at once. Clearing a crew box to type
+    a new number no longer loses the idle ticks and numbers typed further down; people on no work line take the idle time
+    first (10 in the crew, 8 working, 2 idle all day = nobody missing); a line that has the whole crew keeps following it,
+    also when a sent report is corrected; a number above the crew is corrected when the box is left; removing a trade
+    removes its idle and extra time.
+  - Today's targets on the form follow the place and the date. The plant crew's hours follow the machine's until typed.
+  - **Open screens refresh themselves** (`live.js`): Home, dashboards, reports, plan progress, stopped days, plant and QS ask
+    again every minute, and straight after a save, on return to the app and when the signal is back. A screen is drawn again
+    only when a figure changed, in place, and never while someone is typing, choosing or has a window open. Lists, norms
+    and settings are asked for every five minutes, also for an open report form. A new screen joins by adding its view to
+    `LIVE_VIEWS` and its read functions to `LIVE_READS`.
+- **Build 5.2 (the dashboard for project managers and executives):**
+  - **Dashboard** opens on yesterday. Buttons for today, yesterday, week, month, whole project or chosen dates; filters for
+    location, trade, activity, contractor, shift and approved only. One page: the main figures, what needs attention, each
+    location, the work, why hours were lost, rework, and what the foremen wrote with their photos (`site_board`).
+  - **Planned works** (first called "How the project is going"), always up to today and from approved reports: planned against done, the man-hours it should
+    have taken, and where the extra ones went: rework, waiting, slower than expected (`hours_split`). It works without plans.
+    Idle time names no activity, so it goes to the activity of the idle trade in the same report, or is shared by man-hours;
+    the screen says when it is an estimate. Construction managers get the same for their own towers.
+  - **Warning before work goes over:** spent so far, plus the work left at the hours it has taken until now. Shown above 10%
+    over the planned man-hours once 5% of the plan is done. The percentage is a site setting; empty turns it off. The alert in
+    the bell comes once, and again only if the work recovers and goes over a second time. It shows hours, never cost.
+  - **Two ticks** in Admin choose who sees the split and who gets the alert. Money shows only with "See rates and cost".
+  - A subcontractor added in Admin appears in the contractor filter by itself.
+- **Build 5.1 (rework, marked by the engineer):**
+  - The foreman's form gains nothing: he logs the work his crew did. "Rework" is no longer offered as an idle cause, so the
+    same hours are not logged twice (older reports keep theirs).
+  - Whoever checks a report has **This was rework** under each line of work. He picks the earlier work at that place (or
+    "Older work, not in the app"), says how much of the line it was, and may give a reason. The app gives a hint when the
+    planned quantity was already approved before the report. It can be changed until the report is approved.
+  - Redone work stays in efficiency, workers and man-hours. It is left out of progress against the plan, targets and the QS
+    quantities (`private.plan_quantity`).
+  - `rework_summary(site, filters)` gives, for each activity, also per place and per contractor, from approved reports: the
+    man-hours the plan and the good work should have taken by the norm, the man-hours spent, and the rework inside them.
+    Labour cost only for people with "See rates and cost"; hours without a rate are counted apart. The
+    project manager and executive dashboards show it (Build 5.2).
+- **Build 5.0 (planned quantities by the project manager):**
+  - **More › Planned quantities:** every activity with a box for its quantity and planned finish, for the whole site or
+    one tower at a time. Paste a column from Excel, search, or show only what is not planned yet. Work that is reported
+    but not planned is marked. **+ Add activity** puts a new activity on the list and in the report form at once.
+  - **No double counting:** tower quantities are shares of the site total; the screen shows what is not shared yet and
+    warns when the towers add up to more. With no site total typed, the planned towers are added up.
+  - **Two new ticks:** "See the planned quantities" (construction manager, project manager, executive to start with) and
+    "Set planned quantities and add activities" (project manager). Before, whoever could propose norms set the plan.
+    People see the plan of their own places only, also when reading the database directly.
+  - **On track or behind:** approved quantity / planned quantity is the %; waiting quantities are shown apart. The finish
+    date at the recent pace (approved work of the last 14 days per working day, from the day the work started) is
+    compared with the planned finish, beside the quantity needed per working day.
+  - Fixed: someone who sees only some towers got a whole-site % that was too low. The whole-site row now shows only to
+    people who see every place.
+- **Build 4.9 (no second combined report for construction managers):**
+  - Foreman, engineer, that engineer's construction manager, project manager. Once the construction manager signs an engineer's
+    report it is with the project manager straight away. Nobody builds a manager's report any more.
+  - Each engineer's **Reports to** (Admin, People) says which construction manager approves. With nobody set, any construction manager can.
+  - Construction manager marked away: the person above, else the project manager, approves. Another construction manager does not.
+  - Engineer away: the construction manager approves the crew reports and uses **Send for an engineer**; one signature sends and
+    approves it. A construction manager's own crew report goes up the same way.
+  - **Approve several** signs a batch of waiting engineers' reports once; each is approved on its own.
+  - The project manager's Reports list the approved engineers' reports with a construction manager filter. They can comment, or
+    send one back: it goes to the engineer and through the construction manager again.
+  - The manager's deadline is now "Construction manager approves by"; an approval after it is marked late. The plant manager's report keeps using the same time.
+  - Manager reports from before stay, open as before, and any still waiting can be accepted, sent back or fixed.
+- **Build 4.8 (a foreman can always send; the company report):**
+  - Missing or wrong efficiency data no longer stops a foreman. The form keeps every section; above Send it lists what is
+    missing, and the report goes. Still required: date, place, at least one worker, an activity on every work line, and the signature.
+  - The engineer (or whoever may verify or approve there) sees what is missing and fills it in with **Complete the report**. It stays the
+    foreman's report, the step is in the sign-offs, and verifying or approving waits until it is complete. It can also be sent back.
+    What the foreman first sent is kept (`reports.sent_as`).
+  - An incomplete report's quantities, workers and man-hours count; it stays out of efficiency, suggested norms and cost per unit until
+    completed. A missing photo, remark or typed "Other" reason does not touch the efficiency.
+  - An engineer's or manager's own crew report counts as approved when sent, so it keeps the full checks.
+  - **Company report**, the first page of Summary and a button on Home for whoever may open the dashboard: efficiency against the period before,
+    workers, man-hours, hours lost and why, each activity's done and expected quantity and output per worker, and the reports to follow up.
+    Day, week or month; print, PDF, Excel. Everything Summary showed before is under **Full summary**.
+  - It covers direct labour (a report with no contractor counts as direct). **Company report: also subcontractors** (Settings, Report
+    rules, off to start with) adds all subcontractors, everyone side by side, or one company at a time, each printed on its own.
+- **Build 4.7 (the QS screen is hidden):**
+  - The QS screen, its statements to approve, its entries in Reports and its three ticks are hidden for everyone. Nothing is deleted.
+    A site admin brings it back with **Show the QS screen** (Settings, Report rules).
+  - While it is off, signed man-hours statements do not lock labour rates. Rates stay under More, Labour rates.
 - **Build 4.6 (figures that follow each other, simpler norms, managers approve instead of reporting):**
   - The report form updates live: change the crew and each activity's "who did it" counts follow, up or down;
     change or fix idle time and the hours follow. Work-line hours are worked out for you (10 h with 1 h idle gives 9),
@@ -276,7 +387,7 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
     managers (ticks, deadlines, away), comments and questions on reports.
   - **Targets:** daily or weekly targets per activity and location, with carry-over; target against actual on
     Home, the report form, the dashboard and the summaries. Foremen see the target, not the norm.
-  - **Plan and targets** on one screen. People set them only for their own locations; the whole site is for admins
+  - **Plan and targets** on one screen (two screens since build 5.0). People set them only for their own locations; the whole site is for admins
     and people with the all-locations tick.
   - **Contractors** (was Agency), each Direct or Sub, with a split view; **labour rates** and labour cost per unit.
   - **Summary** with Day, Week and Month; one **Share** button (Excel, PDF, CSV, WhatsApp, print).
@@ -291,8 +402,8 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
 
 ### How norms work
 
-A norm is how much one worker should finish in one hour for an activity (for example 1.2 m² of blockwork per
-man-hour). For each work line the app works out the target (workers × hours × norm) and compares it with the
+A norm is a crew and what it should finish in a day (1 mason + 2 helpers, 10 hours, 20 blocks). The app keeps it as
+quantity per man-hour (20 ÷ 30 man-hours). For each work line the app works out the target (workers × hours × norm) and compares it with the
 quantity done. A norm applies from a date: changing it never changes older reports. Until an activity has a
 norm it shows "Norm pending" and is left out of efficiency. Engineers, managers and executives (the "set norms"
 tick) add activities and norms under More › Productivity norms.
@@ -312,7 +423,7 @@ using the norm in force on the report date. It is never an average of percentage
 
 | Path | What it is |
 | --- | --- |
-| `index.html`, `app.js`, `tools.js`, `glossary.js`, `flow.js`, `lang.js`, `config.js`, `supabase.js`, `sw.js`, `manifest.json`, icons, `vendor/` | The app. Upload these to Netlify. |
+| `index.html`, `app.js`, `tools.js`, `glossary.js`, `flow.js`, `plan.js`, `board.js`, `norms.js`, `live.js`, `lang.js`, `config.js`, `supabase.js`, `sw.js`, `manifest.json`, icons, `vendor/` | The app. Upload these to Netlify. |
 | `vendor/qrcode.js` | QR code maker (MIT licence, Kazuhiko Arase). |
 | `config.js` | Your Supabase project URL and publishable key. The only file you edit. |
 | `lang.js` | Screen words in four languages (Hindi, Urdu, Arabic machine-translated: please have them checked). |
@@ -364,8 +475,8 @@ an ID that was switched off is brought back.
 
 ## Checks
 
-- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (525 checks).
-- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (246 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
+- Database rules, on a throwaway local Postgres: `PGHOST=127.0.0.1 PGUSER=tester PGPASSWORD=tester bash tests/run_db_tests.sh` (694 checks).
+- The real app in Chromium against a real Postgres: `cd tests && npm install && bash run_ui_tests.sh` (255 checks, on a 360 px phone screen and a computer screen, with screenshots when `SHOTS=folder` is set).
 
 ## Planned (not built yet)
 
@@ -376,7 +487,7 @@ an ID that was switched off is brought back.
 
 ## Status
 
-Build 4.6 is ready to field-test. Run `sql/001_setup.sql` again to upgrade a Build 1, 2 or 3 database (it is safe to
+Build 5.6 is ready to field-test. Run `sql/001_setup.sql` again to upgrade an older database (it is safe to
 re-run). It has been checked on a local copy of the database and in phone-sized and computer-sized browsers,
 not yet on a live Supabase project or on real phones. The productivity norms start empty and are agreed per activity, and Hindi, Urdu and
 Arabic need checking by site staff.

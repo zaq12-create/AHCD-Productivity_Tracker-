@@ -3,7 +3,7 @@
    Every read and write goes through a database function (see sql/001_setup.sql),
    so the rules live in one place and each screen needs one request. */
 'use strict';
-const APP_BUILD = '4.6';
+const APP_BUILD = '5.6';
 const CFG = window.WF_CONFIG || {};
 const sb = window.supabase.createClient(CFG.url, CFG.anonKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'wf-auth' }
@@ -17,7 +17,8 @@ const pad = (n) => String(n).padStart(2, '0');
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
   const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16); }));
 const num = (n, d = 0) => (n == null || isNaN(n)) ? '–' : Number(n).toLocaleString('en-US', { maximumFractionDigits: d, minimumFractionDigits: 0 });
-const pct = (e) => (e == null) ? '–' : Math.round(e * 100) + '%';
+const pctN = (e) => Math.round(+(e * 100).toFixed(4));   // the same rounding as the database
+const pct = (e) => (e == null) ? '–' : pctN(e) + '%';
 // Today in the site's time zone, as YYYY-MM-DD.
 function todayStr(offsetDays = 0){
   const d = new Date(Date.now() + offsetDays * 864e5);
@@ -35,12 +36,29 @@ function fmtTime(s){ if(!s) return ''; const d = new Date(s);
   try{ return new Intl.DateTimeFormat('en-GB', { timeZone: CFG.timeZone || 'Asia/Dubai', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(d); }catch(e){ return d.toLocaleString(); } }
 // build 4.5: an activity with no agreed norm says so, instead of a dash
 const noNormHtml = () => '<span class="mute nonorm">' + esc(t('no_norm_set')) + '</span>';
-const effNote = (e, has) => e == null && has ? '<small>' + esc(t('no_norm_set')) + '</small>' : '';
-const expCell = (a) => a.target == null ? noNormHtml() : num(a.target, 1);
-function effClass(e){ if(e == null) return 'b-none'; return e >= 0.95 ? 'b-good' : e >= 0.8 ? 'b-warn' : 'b-bad'; }
+// build 4.8: no efficiency because reports are still incomplete is not the same as no norm
+const effNote = (e, has, inc) => e == null && has ? '<small>' + esc(t(inc ? 'eff_waits' : 'no_norm_set')) + '</small>' : '';
+const noNorm = (a) => a.target == null && a.no_norm !== false;
+const openQty = (a) => +a.open_qty > 0 ? '<br><small class="mute">' + esc(t('open_qty', { n: num(a.open_qty, 1) })) + '</small>' : '';
+const expCell = (a) => a.target == null ? (noNorm(a) ? noNormHtml() : '–') : num(a.target, 1);
+// build 5.5: each company sets its own limits for very good, good and low (%); nothing else in the app holds an efficiency limit
+const EFF_START = [90, 80, 70];
+function effLimits(){ const l = siteSettings().eff_limits || store.get(BKEY, {}).eff_limits; return Array.isArray(l) && l.length === 3 ? l.map(Number) : EFF_START; }
+function effClass(e){ if(e == null) return 'b-none'; const p = pctN(e), l = effLimits(); return p >= l[0] ? 'b-great' : p >= l[1] ? 'b-good' : p >= l[2] ? 'b-warn' : 'b-bad'; }
+const effLow = (e) => e != null && pctN(e) < effLimits()[1];   // under "good": needs attention
+const EFF_WORD = { 'b-great': 'eff_great', 'b-good': 'eff_good', 'b-warn': 'eff_low', 'b-bad': 'eff_vlow', 'b-none': 'no_norm_set' };
+const effWord = (e) => t(EFF_WORD[effClass(e)]);
+// the main figure: the percent and, beside the colour, its word
+const effBig = (e, id) => '<b class="num"' + (id ? ' id="' + id + '"' : '') + '>' + pct(e) + '</b>' + (e == null ? '' : '<i class="ew badge ' + effClass(e) + '">' + esc(effWord(e)) + '</i>');
+function effKeyParts(){ const l = effLimits(), to = (a, b) => a === b ? a + '%' : a + '–' + b + '%';
+  return [['b-great', l[0] + '%+', 'eff_great'], ['b-good', to(l[1], l[0] - 1), 'eff_good'], ['b-warn', to(l[2], l[1] - 1), 'eff_low'], ['b-bad', '0–' + (l[2] - 1) + '%', 'eff_vlow']]; }
+const effKeyText = () => effKeyParts().map((x) => x[1] + ' ' + t(x[2])).join(', ');
+// the small line that says what the colours mean
+const effKey = (more) => '<p class="ekey"><span class="ekeys">' + effKeyParts().map((x) => '<span><i class="c-' + x[0] + '"></i><span class="num">' + x[1] + '</span> ' + esc(t(x[2])) + '</span>').join('') + '<span><i class="c-b-none"></i>' + esc(t('eff_nonorm')) + '</span>' + (more || '') + '</span>' +
+  (state.me && state.me.is_main_admin ? '<button type="button" class="lk noprint" data-limits>' + esc(t('eff_change')) + '</button>' : '') + '</p>';
 function effBadge(e, pending, nonorm){
   if(e == null) return '<span class="badge b-none' + (nonorm ? ' nonorm' : '') + '">' + esc(nonorm ? t('no_norm_set') : pending ? t('norm_pending') : '–') + '</span>';
-  const word = e >= 0.95 ? t('on_target') : e >= 0.8 ? t('slightly_low') : t('low');
+  const word = effWord(e);
   return '<span class="badge ' + effClass(e) + '" title="' + esc(word) + '"><span class="num">' + pct(e) + '</span> · ' + esc(word) + '</span>';
 }
 let toastTimer;
@@ -54,7 +72,12 @@ const store = {
 /* -------------------------------------------------------------- languages */
 const LANGS = [['en', 'English'], ['hi', 'हिन्दी'], ['ur', 'اردو'], ['ar', 'العربية']];
 let lang = store.get('wf-lang', 'en');
+// build 4.7: the QS screen is a site setting, off unless an admin turns it on
+const qsOn = () => !!(state.data && state.data.settings && state.data.settings.qs_screen);
+const QS_PERMS = ['qs_view', 'qs_edit', 'qs_approve'];
+const shownPerms = (list) => (list || []).filter((k) => qsOn() || !QS_PERMS.includes(k.key));
 function t(key, vars){
+  if(window.WF_LANG.en[key + '_noqs'] && !qsOn()) key += '_noqs';   // wording that leaves the QS screen out
   let s = (window.WF_LANG[lang] && window.WF_LANG[lang][key]) || window.WF_LANG.en[key] || key;
   if(vars) for(const k in vars) s = s.split('{' + k + '}').join(vars[k]);
   return s;
@@ -92,9 +115,11 @@ function errText(e){
   return (e && e.hint) || m;
 }
 async function rpc(fn, args){
-  const { data, error } = await sb.rpc(fn, args || {});
-  if(error) throw error;
-  return data;
+  return liveRead(fn, args, async () => {   // build 5.3: open screens keep themselves up to date (live.js)
+    const { data, error } = await sb.rpc(fn, args || {});
+    if(error) throw error;
+    return data;
+  });
 }
 
 /* ------------------------------------------------------- offline queue */
@@ -282,19 +307,25 @@ $('#langBtn').addEventListener('click', () => {
 /* ------------------------------------------------- branding (build 2) */
 // Company logo for the sign-in screen (readable before sign-in), site logo after.
 const BKEY = 'wf-brand';
-function companyLogo(){ const b = store.get(BKEY, {}); return b.logo || 'logo.png'; }
+// build 5.5: only the logo uploaded in Admin is ever shown; until there is one, the company's name in plain text
+function companyLogo(){ return store.get(BKEY, {}).logo || ''; }
+const companyName = () => store.get(BKEY, {}).name || t('app_short');
+function paintLogo(img, src, name){ if(!img) return; let tx = img.nextElementSibling;
+  if(!tx || !tx.classList.contains('logo-t')){ tx = document.createElement('span'); tx.className = 'logo-t'; img.after(tx); }
+  img.hidden = !src; if(src && img.getAttribute('src') !== src) img.src = src; tx.hidden = !!src; tx.textContent = name; }
+const logoHtml = (src) => src ? '<img src="' + esc(src) + '" alt="">' : '<b class="logo-t">' + esc(companyName()) + '</b>';
 function siteSettings(){ return (state.data && state.data.settings) || {}; }
 function applyBranding(){
   const b = store.get(BKEY, {});
-  $('#authLogo').src = companyLogo();
-  $('#authCompany').textContent = b.name || '';
-  const logo = siteSettings().logo || companyLogo();
-  if($('#hLogo').getAttribute('src') !== logo) $('#hLogo').src = logo;
+  paintLogo($('#authLogo'), companyLogo(), companyName());
+  $('#authCompany').textContent = companyLogo() ? b.name || '' : '';
+  paintLogo($('#hLogo'), siteSettings().logo || companyLogo(), companyName());
 }
+if($('#bootLogo') && companyLogo()){ $('#bootLogo').src = companyLogo(); $('#bootLogo').hidden = false; }
 async function refreshBranding(fromBoot){
   try{
     const b = fromBoot || await rpc('public_branding');
-    if(b){ store.set(BKEY, { name: b.name, logo: b.logo || '' }); applyBranding(); }
+    if(b){ store.set(BKEY, { name: b.name, logo: b.logo || '', eff_limits: b.eff_limits }); applyBranding(); }
   }catch(e){ /* keep the copy on this phone */ }
 }
 // Header for printouts: logo, company and project details.
@@ -307,10 +338,10 @@ function headLines(){
 }
 function printHead(title, extra, label){
   const st = siteSettings(), b = store.get(BKEY, {});
-  return '<div class="printhead"><table><tr><td class="ph-logo"><img src="' + esc(st.logo || companyLogo()) + '" alt=""></td>' +
+  return '<div class="printhead"><table><tr><td class="ph-logo">' + logoHtml(st.logo || companyLogo()) + '</td>' +
     '<td><div class="pt">' + esc(title) + '</div>' + headLines().map((l) => '<div class="pl"><b>' + esc(l[0]) + '</b>' + esc(l[1]) + '</div>').join('') +
     (extra ? '<div class="pl"><b>' + esc(label || t('covers')) + '</b>' + extra + '</div>' : '') + '</td>' +
-    (st.logo && b.logo !== st.logo ? '<td style="width:150px;text-align:end"><img src="' + esc(companyLogo()) + '" alt="" style="max-height:40px"></td>' : '') +
+    (st.logo && b.logo && b.logo !== st.logo ? '<td style="width:150px;text-align:end"><img src="' + esc(companyLogo()) + '" alt="" style="max-height:40px"></td>' : '') +
     '</tr></table></div>';
 }
 // Shrink an uploaded logo so it stays light (max 600 x 200, PNG keeps a clear background).
@@ -352,11 +383,13 @@ function clearBell(){
   if(bellData.unread) rpc('read_notifications', { p_ids: null }).then(() => { bellData.unread = 0; }, () => {});
 }
 function startBell(){
+  liveStart();
   refreshBell();
   clearInterval(bellTimer); bellTimer = setInterval(() => { if(document.visibilityState === 'visible' || reminderDue()) refreshBell(); }, 60000);
 }
 document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible') refreshBell(); });
 function noteText(n){
+  if(n.kind === 'over_plan') return '⚠️ ' + t('al_over_plan', { a: n.data.activity + (n.location ? ', ' + n.location : ''), n: num(n.data.hours), m: num(n.data.planned) });
   const who = n.actor_name || '', code = n.report_code || '', loc = n.location || '';
   return t('n_' + n.kind, { who, code, loc });
 }
@@ -367,9 +400,9 @@ $('#bellBtn').addEventListener('click', async () => {
   const AL = { waiting: ['⏳', 'b-warn'], missing: ['📋', 'b-bad'], low_eff: ['📉', 'b-bad'], reminder: ['⏰', 'b-warn'] };
   openModal('<div class="mhead"><h2>' + esc(t('notifications')) + '</h2><button class="close" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
     (alerts.length ? '<div class="alerts">' + alerts.map((a, i) => '<button type="button" class="alert-card ' + AL[a.kind][1] + '" data-al="' + i + '"><span class="pic" aria-hidden="true">' + AL[a.kind][0] + '</span><span>' +
-        esc(t('al_' + a.kind, { n: a.n, names: (a.names || []).slice(0, 4).join(', ') + ((a.names || []).length > 4 ? '…' : '') })) +
+        esc(t('al_' + a.kind, { n: a.n, g: effLimits()[1], names: (a.names || []).slice(0, 4).join(', ') + ((a.names || []).length > 4 ? '…' : '') })) +
         (state.sites.length > 1 ? '<small>' + esc(a.site_name) + '</small>' : '') + '</span></button>').join('') + '</div>' : '') +
-    (items.length ? '<ul class="notes">' + items.map((n) => '<li><button type="button" data-n="' + n.id + '" data-r="' + (n.report_id || '') + '" data-ru="' + (n.rollup_id || '') + '" data-s="' + n.site_id + '"' + (n.read_at ? '' : ' class="unread"') + '>' +
+    (items.length ? '<ul class="notes">' + items.map((n) => '<li><button type="button" data-n="' + n.id + '" data-r="' + (n.report_id || '') + '" data-ru="' + (n.rollup_id || '') + '" data-k="' + esc(n.kind) + '" data-s="' + n.site_id + '"' + (n.read_at ? '' : ' class="unread"') + '>' +
         esc(noteText(n)) + (n.comment ? ': “' + esc(n.comment) + '”' : '') + '<small>' + esc(fmtTime(n.created_at)) + (state.sites.length > 1 ? ' · ' + esc(n.site_name) : '') + '</small></button></li>').join('') + '</ul><p class="hint">' + esc(t('bell_latest5')) + '</p>'
       : (alerts.length ? '' : '<p class="empty">' + esc(t('no_notifications')) + '</p>')),
     (box, close) => {
@@ -381,9 +414,9 @@ $('#bellBtn').addEventListener('click', async () => {
           if(a.site_id !== state.siteId && state.sites.find((x) => x.id === a.site_id)){ state.siteId = a.site_id; store.set('wf-site', state.siteId); await loadSite().catch(() => {}); }
           const today = todayStr();
           if(a.kind === 'waiting') goRegister({ from: addDays(today, -60), to: today, quick: 'todo' });
-          else if(a.kind === 'low_eff') goRegister({ from: a.from, to: a.to, extra: { low_eff: true }, extraLabel: t('low_eff_reports') });
+          else if(a.kind === 'low_eff') goRegister({ from: a.from, to: a.to, extra: { low_eff: true }, extraLabel: t('low_eff_reports', { g: effLimits()[1] }) });
           else if(a.kind === 'reminder') go(can('submit') ? 'new' : 'home');
-          else if(can('loc_dashboard') || can('exec_dashboard')) openDailySummary(today); else go('new');
+          else if(can('loc_dashboard') || can('exec_dashboard')) openSummary('day', today); else go('new');
           return;
         }
         const b = e.target.closest('[data-n]'); if(!b) return;
@@ -393,6 +426,7 @@ $('#bellBtn').addEventListener('click', async () => {
           state.siteId = b.dataset.s; store.set('wf-site', state.siteId); await loadSite().catch(() => {}); state.view = 'reg'; render();
         }
         if(b.dataset.ru) openRollup(b.dataset.ru); else if(b.dataset.r) openReport(b.dataset.r);
+        else if(b.dataset.k === 'over_plan' && (can('exec_dashboard') || can('loc_dashboard'))) go(can('exec_dashboard') ? 'exec' : 'dash');
       });
     }, { anchor: $('#bellBtn') });
 });
@@ -476,7 +510,7 @@ function renderNav(){
   const html = items.map(([k, label]) => '<button type="button" data-v="' + k + '" title="' + esc(label) + '"' + (cur(k) ? ' aria-current="page"' : '') + '>' + ICONS[k] + '<span class="lbl">' + esc(label) + '</span></button>').join('');
   $('#navInner').innerHTML = html; $('#navTop').innerHTML = html;
 }
-['#navInner', '#navTop'].forEach((id) => $(id).addEventListener('click', (e) => { const b = e.target.closest('[data-v]'); if(!b) return; go(b.dataset.v); }));
+['#navInner', '#navTop'].forEach((id) => $(id).addEventListener('click', (e) => { const b = e.target.closest('[data-v]'); if(!b) return; go(b.dataset.v === 'dash' && can('exec_dashboard') ? 'exec' : b.dataset.v); }));
 // The logo and the app name take you Home.
 $('#brandHome').addEventListener('click', (e) => { if(e.target.closest('#siteBtn') || !state.me) return; go('home'); });
 $('#brandHome').addEventListener('keydown', (e) => { if((e.key === 'Enter' || e.key === ' ') && !e.target.closest('#siteBtn') && state.me){ e.preventDefault(); go('home'); } });
@@ -535,8 +569,8 @@ function render(){
   const view = $('#view');
   if(!s || !state.data){ view.innerHTML = '<div class="card empty">' + esc(t('no_site_long')) + '</div>' + moreHtml(); bindMore(view); return; }
   if(state.view === 'dash' && !can('loc_dashboard') && can('exec_dashboard')) state.view = 'exec';
-  ({ home: renderHome, dash: () => renderDashboard('loc'), exec: () => renderDashboard('exec'), new: () => renderEntry(), reg: renderRegister, inbox: renderInbox,
-     more: renderMore, norms: renderNorms, admin: renderAdmin, rollups: renderRollups, team: renderTeam, help: renderHelp, qs: renderQs, stops: renderStops, rates: renderRates, plant: renderPlant }[state.view] || renderHome)();
+  ({ home: renderHome, dash: () => renderDashboard(), exec: () => renderBoard(), new: () => renderEntry(), reg: renderRegister, inbox: renderInbox,
+     more: renderMore, norms: renderNorms, admin: renderAdmin, rollups: renderRollups, team: renderTeam, help: renderHelp, qs: renderQs, stops: renderStops, rates: renderRates, plant: renderPlant, plan: renderPlan }[state.view] || renderHome)();
 }
 
 // Excel library, loaded only when someone exports (keeps the first screen fast).
@@ -571,6 +605,8 @@ function downloadMenu(anchor, pick, extra){
     (box, close) => box.addEventListener('click', (e) => { const b = e.target.closest('[data-k]'); if(!b) return; close();
       if(b.dataset.k === 'wa') return extra.whatsapp(); if(b.dataset.k === 'print') return extra.print(); pick(b.dataset.k); }), { anchor });
 }
+const isEffCol = (c) => [t('k_eff'), t('eff_short')].includes(c) || /^efficiency/i.test(c);
+const PDF_BAND = { 'b-great': [[47, 107, 64], 255], 'b-good': [[220, 239, 224], [36, 87, 58]], 'b-warn': [[248, 230, 200], [116, 74, 13]], 'b-bad': [[248, 222, 222], [143, 47, 47]] };
 // Save a set of tables as Excel (one sheet each), CSV (the first table) or PDF (all tables).
 async function saveTables(name, title, sections, kind){
   sections = sections.filter((x) => x.rows && x.rows.length);
@@ -580,7 +616,7 @@ async function saveTables(name, title, sections, kind){
     const J = await loadPdf();
     const doc = new J.jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
     let y = 36; const W = doc.internal.pageSize.getWidth();
-    try{ const img = await loadImg(st.logo || companyLogo()); const h = 40, w = Math.min(170, img.width * h / img.height); doc.addImage(img, 'PNG', 40, y, w, h); }catch(e){}
+    try{ if(!(st.logo || companyLogo())) throw 0; const img = await loadImg(st.logo || companyLogo()); const h = 40, w = Math.min(170, img.width * h / img.height); doc.addImage(img, 'PNG', 40, y, w, h); }catch(e){ doc.setFontSize(12); doc.setFont(undefined, 'bold'); doc.text(doc.splitTextToSize(companyName(), 175), 40, y + 12); }
     doc.setFontSize(15); doc.setFont(undefined, 'bold'); doc.text(title, 230, y + 12);
     doc.setFontSize(9.5); let ly = y + 28;
     lines.forEach((l) => { doc.setFont(undefined, 'bold'); doc.text(l[0], 230, ly); doc.setFont(undefined, 'normal'); doc.text(String(l[1]), 330, ly); ly += 13; });
@@ -591,9 +627,11 @@ async function saveTables(name, title, sections, kind){
       if(y > 520){ doc.addPage(); y = 40; }
       doc.setFontSize(12); doc.text(sec.title, 40, y + 14);
       window.autoTable(doc, { startY: y + 22, head: [cols], body: sec.rows.map((r) => cols.map((c) => r[c] == null ? '' : String(r[c]))),
-        styles: { fontSize: 7, cellPadding: 3 }, headStyles: { fillColor: [155, 35, 53] }, margin: { left: 40, right: 40 } });
+        styles: { fontSize: 7, cellPadding: 3, lineWidth: 0.4, lineColor: [217, 209, 201] }, headStyles: { fillColor: [155, 35, 53] },
+        didParseCell: (c) => { if(c.section !== 'body' || !isEffCol(cols[c.column.index])) return; const m = /^(\d+)%$/.exec(String(c.cell.raw)), k = m && PDF_BAND[effClass(m[1] / 100)]; if(k){ c.cell.styles.fillColor = k[0]; c.cell.styles.textColor = k[1]; c.cell.styles.fontStyle = 'bold'; } }, margin: { left: 40, right: 40 } });
       y = doc.lastAutoTable.finalY + 16;
     });
+    if(sections.some((x) => Object.keys(x.rows[0]).some(isEffCol))){ if(y > 545){ doc.addPage(); y = 40; } doc.setFontSize(8); doc.setFont(undefined, 'normal'); doc.text(t('k_eff') + ': ' + effKeyText(), 40, y + 4); }
     const n = doc.getNumberOfPages();
     for(let i = 1; i <= n; i++){ doc.setPage(i); doc.setFontSize(8); doc.text(name + ' · ' + i + ' / ' + n, 40, doc.internal.pageSize.getHeight() - 20); }
     return doc.save(name + '.pdf');
@@ -601,7 +639,7 @@ async function saveTables(name, title, sections, kind){
   const X = await loadXlsx();
   const wb = X.utils.book_new();
   (sections.length ? sections : [{ title: 'Sheet', rows: [] }]).forEach((sec) => {
-    const top = [[b.name || ''], [title]].concat(lines.map((l) => [l[0], l[1]])).concat([[]]);
+    const top = [[b.name || ''], [title]].concat(lines.map((l) => [l[0], l[1]])).concat(sec.rows.length && Object.keys(sec.rows[0]).some(isEffCol) ? [[t('k_eff'), effKeyText()]] : []).concat([[]]);
     const ws = X.utils.aoa_to_sheet(top); X.utils.sheet_add_json(ws, sec.rows, { origin: 'A' + (top.length + 1) });
     X.utils.book_append_sheet(wb, ws, sec.title.slice(0, 31));
   });
@@ -632,8 +670,10 @@ function scopeLocations(mode){
   const locs = state.data.locations || [];
   return mode === 'exec' ? locs : locs.filter((l) => l.mine);
 }
-async function renderDashboard(mode){
-  if(!can(mode === 'exec' ? 'exec_dashboard' : 'loc_dashboard')){ go('reg'); return; }
+// My own locations. The whole site is renderBoard() in board.js (build 5.2).
+async function renderDashboard(){
+  const mode = 'loc';
+  if(!can('loc_dashboard')){ go('reg'); return; }
   const key = state.siteId + ':' + mode;
   if(!dashState[mode] || dashState[mode].key !== key) dashState[mode] = { key, range: 'today', locations: [], approved_only: false };
   const f = dashState[mode];
@@ -641,8 +681,8 @@ async function renderDashboard(mode){
   const d = state.data;
   const opt = (arr, sel, lab) => '<option value="">' + esc(t('all')) + '</option>' + arr.map((x) => '<option value="' + x.id + '"' + (x.id === sel ? ' selected' : '') + '>' + esc(lab(x)) + '</option>').join('');
   $('#view').innerHTML =
-    '<div class="row" style="justify-content:space-between;align-items:center;margin:2px 0 10px"><h1 style="font-size:20px">' + esc(mode === 'exec' ? t('exec_dashboard') : t('loc_dashboard')) + '</h1>' +
-      (can('loc_dashboard') && can('exec_dashboard') ? '<div class="seg" id="fMode" role="group" style="min-width:240px"><button type="button" data-m="dash" aria-pressed="' + (mode !== 'exec') + '">' + esc(t('my_locations')) + '</button><button type="button" data-m="exec" aria-pressed="' + (mode === 'exec') + '">' + esc(t('whole_site')) + '</button></div>' : '') + '</div>' +
+    '<div class="row" style="justify-content:space-between;align-items:center;margin:2px 0 10px"><h1 style="font-size:20px">' + esc(t('loc_dashboard')) + '</h1>' +
+      (can('loc_dashboard') && can('exec_dashboard') ? '<div class="seg" id="fMode" role="group" style="min-width:240px"><button type="button" data-m="dash" aria-pressed="true">' + esc(t('my_locations')) + '</button><button type="button" data-m="exec" aria-pressed="false">' + esc(t('whole_site')) + '</button></div>' : '') + '</div>' +
     '<div class="filters" id="dFilters">' +
       '<button type="button" class="fslim" id="fSlim" aria-label="' + esc(t('show_filters')) + '"></button>' +
       '<div class="row">' +
@@ -663,9 +703,9 @@ async function renderDashboard(mode){
       '</div></details>' +
     '</div><div id="dashBody">' + skeleton() + '</div>';
 
-  const reload = () => renderDashboard(mode);
+  const reload = () => renderDashboard();
   slimFilters(f, locs);
-  const fm = $('#fMode'); if(fm) fm.addEventListener('click', (e) => { const b = e.target.closest('[data-m]'); if(b && b.dataset.m !== (mode === 'exec' ? 'exec' : 'dash')) go(b.dataset.m); });
+  const fm = $('#fMode'); if(fm) fm.addEventListener('click', (e) => { const b = e.target.closest('[data-m]'); if(b && b.dataset.m !== 'dash') go(b.dataset.m); });
   $('#fRange').addEventListener('change', (e) => { f.range = e.target.value; if(f.range === 'custom' && !f.from){ f.from = addDays(todayStr(), -6); f.to = todayStr(); } reload(); });
   const fc = $('#fCustom');
   fc.addEventListener('change', () => { f.from = $('#fFrom').value; f.to = $('#fTo').value; if(f.from && f.to && f.from <= f.to) reload(); });
@@ -678,8 +718,8 @@ async function renderDashboard(mode){
   const filt = { from, to, locations: f.locations, trade_id: f.trade_id, activity_id: f.activity_id, agency_id: f.agency_id, shift: f.shift, approved_only: f.approved_only };
   let r;
   try{ r = await rpc('dashboard', { p_site: state.siteId, p_mode: mode, f: filt }); }
-  catch(e){ if(state.view === (mode === 'exec' ? 'exec' : 'dash')) $('#dashBody').innerHTML = '<div class="card empty">' + esc(errText(e)) + '</div>'; return; }
-  if(state.view !== (mode === 'exec' ? 'exec' : 'dash')) return;
+  catch(e){ if(state.view === 'dash') $('#dashBody').innerHTML = '<div class="card empty">' + esc(errText(e)) + '</div>'; return; }
+  if(state.view !== 'dash') return;
   if(r.first_report && f.firstReport !== r.first_report){ f.firstReport = r.first_report; if(f.range === 'ptd'){ reload(); return; } }
   dashState[mode].last = { r, filt };
   $('#dashBody').innerHTML = dashboardHtml(r, filt, mode);
@@ -694,70 +734,71 @@ function barsHtml(rows, valKey, labelKey, alt, right, tap){
 function trendSvg(points){
   const pts = points.filter((p) => p.eff != null);
   if(pts.length < 2) return '<p class="mute">' + esc(t('trend_needs_more')) + '</p>';
-  const W = 600, H = 170, P = 28, ys = pts.map((p) => p.eff * 100), ymax = Math.max(120, ...ys), ymin = Math.min(60, ...ys);
+  const W = 600, H = 170, P = 28, ys = pts.map((p) => p.eff * 100), ymax = Math.max(120, ...ys), ymin = Math.min(60, good - 10, ...ys);
   const x = (i) => P + (W - 2 * P) * i / (pts.length - 1), y = (v) => H - P - (H - 2 * P) * (v - ymin) / (ymax - ymin);
   const line = pts.map((p, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(p.eff * 100).toFixed(1)).join(' ');
-  const col = (e) => e >= 0.95 ? '#3f7d53' : e >= 0.8 ? '#b8792b' : '#a23b3b';
+  const good = effLimits()[1];
   return '<svg class="trend" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + esc(t('eff_trend')) + '">' +
     '<line x1="' + P + '" x2="' + (W - P) + '" y1="' + y(100) + '" y2="' + y(100) + '" stroke="#6b645d" stroke-dasharray="4 4"/>' +
     '<text x="' + (W - P) + '" y="' + (y(100) - 4) + '" font-size="12" text-anchor="end" fill="#6b645d">100%</text>' +
-    '<line x1="' + P + '" x2="' + (W - P) + '" y1="' + y(80) + '" y2="' + y(80) + '" stroke="#e7e1db"/>' +
-    '<text x="' + (W - P) + '" y="' + (y(80) - 4) + '" font-size="12" text-anchor="end" fill="#6b645d">80%</text>' +
+    '<line x1="' + P + '" x2="' + (W - P) + '" y1="' + y(good) + '" y2="' + y(good) + '" stroke="#8cc79a"/>' +
+    '<text x="' + (W - P) + '" y="' + (y(good) + (good > 88 ? 14 : -4)) + '" font-size="12" text-anchor="end" fill="#24573a">' + good + '% ' + esc(t('eff_good')) + '</text>' +
     '<path d="' + line + '" fill="none" stroke="#1c1b1a" stroke-width="2.5"/>' +
-    pts.map((p, i) => '<circle cx="' + x(i).toFixed(1) + '" cy="' + y(p.eff * 100).toFixed(1) + '" r="4.5" fill="' + col(p.eff) + '"><title>' + fmtDate(p.d) + ': ' + pct(p.eff) + '</title></circle>').join('') +
+    pts.map((p, i) => '<circle cx="' + x(i).toFixed(1) + '" cy="' + y(p.eff * 100).toFixed(1) + '" r="5" class="f-' + effClass(p.eff) + '"><title>' + fmtDate(p.d) + ': ' + pct(p.eff) + '</title></circle>').join('') +
     '<text x="' + P + '" y="' + (H - 6) + '" font-size="12" fill="#6b645d">' + fmtDate(pts[0].d) + '</text>' +
     '<text x="' + (W - P) + '" y="' + (H - 6) + '" font-size="12" text-anchor="end" fill="#6b645d">' + fmtDate(pts[pts.length - 1].d) + '</text></svg>';
 }
+// a short result beside a folded title: how many activities, and how many are under "good"
+function actsShort(a){ const n = a.filter((x) => effLow(x.eff)).length; return esc(t('n_acts', { n: num(a.length) }) + (n ? ', ' + t('n_under', { n: num(n), g: effLimits()[1] }) : '')); }
+const goTo = (k) => '<em class="go noprint">' + esc(t(k)) + ' ›</em>';
+const keyLine = () => '<div class="keyline">' + effKey() + '<button type="button" class="lk noprint" data-foldall></button></div>';
+// the plan is one clear button; who may not set it can still open it
+const planBtn = (id) => canSetPlans() ? '<button type="button" class="btn p s fold-act noprint" data-setplan=""' + (id ? ' id="' + id + '"' : '') + '>📐 ' + esc(t('plan_set')) + '</button>'
+  : canSeePlans() ? '<button type="button" class="btn s fold-act noprint" data-setplan=""' + (id ? ' id="' + id + '"' : '') + '>📐 ' + esc(t('plan_open')) + '</button>' : '';
 function dashboardHtml(r, filt, mode){
   const k = r.kpi || {};
   const oneDay = filt.from === filt.to;
   const lostPct = k.manhours ? (+k.lost_hours || 0) / k.manhours : null;
   const rangeTxt = oneDay ? fmtDate(filt.from) : fmtDate(filt.from) + ' – ' + fmtDate(filt.to);
-  let h = printHead(mode === 'exec' ? t('exec_dashboard') : t('loc_dashboard'), esc(rangeTxt)) +
+  let h = printHead(t('loc_dashboard'), esc(rangeTxt)) +
     '<div id="dMissing"></div><p class="mute" style="margin:0 0 8px">' + esc(rangeTxt) + (filt.approved_only ? ' · ' + esc(t('approved_only')) : '') + '</p>';
   const loc1 = (filt.locations || [])[0] || '';
   const reg = (extra) => ({ reg: Object.assign({ from: filt.from, to: filt.to, location: loc1 }, extra || {}) });
   h += '<div class="kpis">' +
-    '<div class="kpi hero tap lv-' + effClass(k.eff) + '"' + tapAttr({ scroll: 'dActs' }, t('k_eff')) + '><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b><small>' + (k.pending_lines ? esc(t('lines_norm_pending', { n: k.pending_lines })) : esc(t('earned_over_spent'))) + '</small></div>' +
-    '<div class="kpi tap"' + tapAttr(reg(), t('k_labour')) + '><span>' + esc(oneDay ? t('k_labour') : t('k_labour_days')) + '</span><b class="num">' + num(k.workers) + '</b></div>' +
-    '<div class="kpi tap"' + tapAttr(reg(), t('k_manhours')) + '><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(k.manhours) + '</b></div>' +
-    '<div class="kpi tap"' + tapAttr(reg(), t('k_reports')) + '><span>' + esc(t('k_reports')) + '</span><b class="num">' + esc(t('n_of_m', { n: num(k.location_days), m: num(k.expected) })) + '</b><small>' + esc(t('reports_count', { n: num(k.reports) })) + (+k.self_approved ? ' · ' + esc(t('self_approved_n', { n: num(k.self_approved) })) : '') + '</small></div>' +
-    '<div class="kpi tap lv-' + (lostPct == null ? 'b-none' : lostPct > 0.1 ? 'b-bad' : lostPct > 0.05 ? 'b-warn' : 'b-good') + '"' + tapAttr({ scroll: 'dIdle' }, t('k_lost')) + '><span>⏸️ ' + esc(t('k_lost')) + '</span><b class="num">' + num(k.lost_hours, 1) + '</b><small>' + esc(t('lost_pct', { n: lostPct == null ? '–' : Math.round(lostPct * 100) + '%' })) + '</small></div>' +
-    ((+k.equip_used || +k.equip_idle) ? '<div class="kpi tap"' + tapAttr({ scroll: 'dEquip' }, t('k_machine')) + '><span>🏗️ ' + esc(t('k_machine')) + '</span><b class="num">' + num(k.equip_used, 1) + '</b><small>' + esc(t('standing_h', { n: num(k.equip_idle, 1) })) + '</small></div>' : '') +
+    '<div class="kpi hero tap lv-' + effClass(k.eff) + '"' + tapAttr({ scroll: 'dActs' }, t('k_eff')) + '><span>' + esc(t('k_eff')) + '</span>' + effBig(k.eff) + '<small>' + (k.pending_lines ? esc(t('lines_norm_pending', { n: k.pending_lines })) : esc(t('of_expected'))) + '</small>' + goTo('go_work') + '</div>' +
+    '<div class="kpi tap"' + tapAttr(reg(), t('k_labour')) + '><span>' + esc(oneDay ? t('k_labour') : t('k_labour_days')) + '</span><b class="num">' + num(k.workers) + '</b>' + goTo('go_reports') + '</div>' +
+    '<div class="kpi tap"' + tapAttr(reg(), t('k_manhours')) + '><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(k.manhours) + '</b>' + goTo('go_reports') + '</div>' +
+    '<div class="kpi tap"' + tapAttr(reg(), t('k_reports')) + '><span>' + esc(t('k_reports')) + '</span><b>' + esc(t('n_of_m', { n: num(k.location_days), m: num(k.expected) })) + '</b><small>' + esc(t('reports_count', { n: num(k.reports) })) + (+k.self_approved ? ' · ' + esc(t('self_approved_n', { n: num(k.self_approved) })) : '') + '</small>' + goTo('go_reports') + '</div>' +
+    '<div class="kpi tap"' + tapAttr({ scroll: 'dIdle' }, t('k_lost')) + '><span>⏸️ ' + esc(t('k_lost')) + '</span><b class="num">' + num(k.lost_hours, 1) + '</b><small>' + esc(t('lost_pct', { n: lostPct == null ? '–' : Math.round(lostPct * 100) + '%' })) + '</small>' + goTo('go_why') + '</div>' +
+    ((+k.equip_used || +k.equip_idle) ? '<div class="kpi tap"' + tapAttr({ scroll: 'dEquip' }, t('k_machine')) + '><span>🏗️ ' + esc(t('k_machine')) + '</span><b class="num">' + num(k.equip_used, 1) + '</b><small>' + esc(t('standing_h', { n: num(k.equip_idle, 1) })) + '</small>' + goTo('go_machines') + '</div>' : '') +
   '</div>';
-  h += '<p class="legend"><span class="sw c-b-good"></span>' + esc(t('lg_good')) + ' <span class="sw c-b-warn"></span>' + esc(t('lg_warn')) + ' <span class="sw c-b-bad"></span>' + esc(t('lg_bad')) + ' <span class="sw c-b-none"></span>' + esc(t('no_norm_set')) + '</p>';
-  if(!oneDay) h += '<div class="card"><h2>' + esc(t('eff_trend')) + ' <small>' + esc(k.weekly ? t('by_week') : t('by_day')) + '</small></h2>' + trendSvg(r.trend || []) + '</div>';
+  h += keyLine();
+  if(!oneDay) h += '<div class="card" data-fold="dTrend"><h2>' + esc(t('eff_trend')) + ' <small>' + esc(k.weekly ? t('by_week') : t('by_day')) + '</small></h2>' + trendSvg(r.trend || []) + '</div>';
   if(r.missing && r.missing.length) h += '<div class="card" style="border-color:var(--amber)"><h2>' + esc(t('missing_reports')) + ' <small>' + esc(fmtDate(r.missing_day)) + '</small></h2><div class="chips">' + r.missing.map((m) => '<span class="badge b-warn" style="font-size:14px">' + esc(m.name) + '</span>').join('') + '</div></div>';
   h += stopsCardHtml(r.stops);
   h += missingPeopleHtml(r.missing_people) + returnedHtml(r.returned);
   h += unaccountedHtml(r.unaccounted, k.manhours);
-  if(mode === 'exec'){
-    h += '<div class="card"><h2>' + esc(t('location_comparison')) + '</h2><div class="scroll"><table><thead><tr><th>' + esc(t('location')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th class="n">' + esc(t('reports')) + '</th><th class="n">' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
-      (r.by_location || []).map((l) => '<tr class="tap"' + tapAttr(reg({ location: l.id }), l.name) + '><td>' + esc(l.name) + '</td><td class="n num">' + num(l.workers) + '</td><td class="n num">' + num(l.manhours) + '</td><td class="n num">' + num(l.reports) + '</td><td class="n">' + effBadge(l.eff) + '</td></tr>').join('') + '</tbody></table></div></div>';
-    h += '<div class="card"><h2>' + esc(t('agency_league')) + '</h2>' + ((r.by_agency || []).length ? '<div class="scroll"><table><thead><tr><th>#</th><th>' + esc(t('agency')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
-      r.by_agency.map((a, i) => '<tr><td class="num">' + (i + 1) + '</td><td>' + esc(a.name) + (a.kind ? ' <span class="mute">(' + esc(t('kind_' + a.kind)) + ')</span>' : '') + '</td><td class="n num">' + num(a.workers) + '</td><td class="n">' + effBadge(a.eff) + '</td></tr>').join('') + '</tbody></table></div>' : '<p class="mute">' + esc(t('no_data')) + '</p>') + '</div>';
-  }
+  h += '<div id="dGoing"></div>';   // build 5.2: the man-hours and the warning, for whoever is ticked for it
   h += '<div class="grid2">' +
-    '<div class="card"><h2>' + esc(t('labour_by_location')) + '</h2>' + barsHtml((r.by_location || []).filter((x) => x.workers > 0 || mode !== 'exec'), 'workers', 'name', false, (x) => num(x.workers), (x) => reg({ location: x.id })) + '</div>' +
-    '<div class="card"><h2>' + esc(t('labour_by_trade')) + '</h2>' + barsHtml(r.by_trade || [], 'workers', 'label', true, null, (x) => x.id ? reg({ extra: { trade_id: x.id }, extraLabel: x.label }) : null) + '</div></div>';
-  h += '<div class="card" id="dActs"><h2>' + esc(t('prod_by_activity')) + ' <small>' + esc(t('worst_first')) + '</small></h2>' + ((r.by_activity || []).length ?
+    '<div class="card" data-fold="dLocs"><h2>' + esc(t('labour_by_location')) + ' <small>' + esc(t('n_locations', { n: (r.by_location || []).length })) + '</small></h2>' + barsHtml((r.by_location || []), 'workers', 'name', false, (x) => num(x.workers), (x) => reg({ location: x.id })) + '</div>' +
+    '<div class="card" data-fold="dTrades"><h2>' + esc(t('labour_by_trade')) + ' <small>' + esc(t('n_trades', { n: (r.by_trade || []).length })) + '</small></h2>' + barsHtml(r.by_trade || [], 'workers', 'label', true, null, (x) => x.id ? reg({ extra: { trade_id: x.id }, extraLabel: x.label }) : null) + '</div></div>';
+  h += '<div class="card" id="dActs" data-fold="dActs"><h2>' + esc(t('prod_by_activity')) + ' <small>' + actsShort(r.by_activity || []) + '</small></h2>' + ((r.by_activity || []).length ?
     '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('target')) + '</th><th class="n">' + esc(t('actual')) + '</th><th class="n">' + esc(t('eff_short')) + '</th></tr></thead><tbody>' +
     r.by_activity.map((a) => '<tr class="tap"' + tapAttr(reg({ extra: { activity_id: a.id }, extraLabel: a.label }), a.label) + '><td>' + esc(a.label) + ' <span class="mute">(' + esc(a.unit) + ')</span></td><td class="n num">' + expCell(a) + '</td><td class="n num">' + num(a.quantity, 1) + '</td><td class="n">' + effBadge(a.eff, false, a.target == null) + '</td></tr>' +
       ((a.contractors || []).length ? '<tr class="subrow"><td colspan="4">👷 ' + a.contractors.map((c) => '<b>' + esc(c.name) + '</b> <span class="num">' + num(c.quantity, 1) + '</span> ' + esc(a.unit) + (c.eff != null ? ' · ' + pct(c.eff) : '')).join(' · ') + '</td></tr>' : '')).join('') +
     '</tbody></table></div><p class="hint">' + esc(t('target_explain')) + '</p>' : '<p class="mute">' + esc(t('no_data')) + '</p>') + '</div>';
-  h += '<div class="card" id="dTargets"></div><div class="card" id="dPlant" hidden></div><div class="card" id="dSplit"></div><div class="card" id="dCost" hidden></div>';   // build 4.0: full width, so a short card never sits beside a tall one
-  if((r.plans || []).length || can('set_norms') || isAdmin()) h += '<div class="card" id="dPlans"><h2>🎯 ' + esc(t('plan_progress')) + helpBtn('h_plans') + '</h2>' + plansHtml(r.plans || [], filt) +
-    (can('set_norms') || isAdmin() ? '<button class="btn s noprint" id="dPlanEdit" style="margin-top:8px">✎ ' + esc(t('plan_targets')) + '</button>' : '') + '</div>';
-  h += '<div class="grid2"><div class="card" id="dIdle"><h2>⏸️ ' + esc(t('lost_by_cause')) + helpBtn('h_lost') + '</h2>' +
+  h += '<div class="card" id="dTargets" data-fold="dTargets"></div><div class="card" id="dPlant" data-fold="dPlant" hidden></div><div class="card" id="dSplit" data-fold="dSplit"></div><div class="card" id="dCost" data-fold="dCost" hidden></div>';   // build 4.0: full width, so a short card never sits beside a tall one
+  if(canSeePlans()) h += '<div class="card" id="dPlans" data-fold="dPlans"><h2>🎯 ' + esc(t('plan_progress')) + helpBtn('h_plans') + ' <small>' + esc(t('n_acts', { n: (r.plans || []).length })) + '</small>' + planBtn('dPlanEdit') + '</h2>' + plansHtml(r.plans || [], filt) + '</div>';
+  h += '<div class="grid2"><div class="card" id="dIdle" data-fold="dIdle"><h2>⏸️ ' + esc(t('lost_by_cause')) + helpBtn('h_lost') + ' <small>' + num(k.lost_hours, 1) + ' ' + esc(t('manhrs')) + '</small></h2>' +
       barsHtml((r.idle || []).map((x) => Object.assign({}, x, { label: pic('idle', x.key) + ' ' + x.label })), 'hours', 'label', true, (x) => num(x.hours, 1) + ' ' + t('h_short') + ' · ' + num(x.workers),
         (x) => reg({ extra: { idle: true, idle_reason_id: x.id || null }, extraLabel: x.label })) +
       // build 4.5: which trade of which contractor stood idle, for each cause
       ((r.idle || []).some((x) => (x.who || []).length) ? '<div class="idlewho">' + r.idle.map((x) => '<p><b>' + esc(x.label) + ':</b> ' + (x.who || []).map((y) => esc(y.contractor) + (y.trade ? ' · ' + esc(y.trade) : '') + ' <span class="num">' + num(y.hours, 1) + '</span> ' + esc(t('manhrs'))).join('; ') + '</p>').join('') + '</div>' : '') + '</div>' +
-    '<div class="card" id="dEquip"><h2>🏗️ ' + esc(t('machine_hours')) + '</h2><p class="hint" style="margin-top:-4px">' + esc(t('machine_hours_note')) + '</p>' +
+    '<div class="card" id="dEquip" data-fold="dEquip"><h2>🏗️ ' + esc(t('machine_hours')) + ' <small>' + num(k.equip_used, 1) + ' ' + esc(t('h_short')) + '</small></h2><p class="hint" style="margin-top:-4px">' + esc(t('machine_hours_note')) + '</p>' +
       ((r.equipment || []).length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('equipment')) + '</th><th class="n">' + esc(t('hours_working')) + '</th><th class="n">' + esc(t('hours_standing')) + '</th><th>' + esc(t('use_pct')) + '</th></tr></thead><tbody>' +
         r.equipment.map((q) => { const u = (+q.used + +q.idle) ? q.used / (+q.used + +q.idle) : null;
           return '<tr class="tap"' + tapAttr(reg({ extra: { equipment_id: q.id }, extraLabel: q.label }), q.label) + '><td>' + picSpan('equipment', q.key) + esc(q.label) + '</td><td class="n num">' + num(q.used, 1) + '</td><td class="n num">' + num(q.idle, 1) + '</td><td>' +
-            (u == null ? '–' : '<span class="badge ' + (u >= 0.85 ? 'b-good' : u >= 0.6 ? 'b-warn' : 'b-bad') + '">' + pct(u) + '</span>') + '</td></tr>'; }).join('') + '</tbody></table></div>'
+            (u == null ? '–' : '<b class="num">' + pct(u) + '</b>') + '</td></tr>'; }).join('') + '</tbody></table></div>'
         : '<p class="mute">' + esc(t('no_machines')) + '</p>') + '</div></div>';
   h += '<div class="row noprint" style="margin-bottom:20px">' +
     '<button class="btn grow" id="dDl">📤 ' + esc(t('share')) + '</button><button class="btn grow" id="dDaily">📋 ' + esc(t('summary')) + '</button>' +
@@ -768,7 +809,7 @@ function dashboardHtml(r, filt, mode){
 function unaccountedHtml(u, total){
   if(!u || !(+u.manhours > 0.05)) return '';
   const p = total ? Math.round(100 * u.manhours / total) + '%' : '–';
-  return '<div class="card" id="dUnacc" style="border-color:var(--amber)"><h2>❓ ' + esc(t('unacc_title')) + helpBtn('h_unacc') + '</h2>' +
+  return '<div class="card" id="dUnacc" data-fold="dUnacc" style="border-color:var(--amber)"><h2>❓ ' + esc(t('unacc_title')) + helpBtn('h_unacc') + ' <small>' + num(u.manhours, 1) + ' ' + esc(t('manhrs')) + ' (' + p + ')</small></h2>' +
     '<p style="margin:0 0 8px">' + esc(t('unacc_line', { n: num(u.manhours, 1), p })) + '</p>' +
     '<div class="scroll"><table><thead><tr><th>' + esc(t('foreman_col')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th class="n">' + esc(t('unacc_booked')) + '</th><th class="n">' + esc(t('unacc_idle')) + '</th><th class="n">' + esc(t('unacc_col')) + '</th></tr></thead><tbody>' +
     (u.by_author || []).map((a) => '<tr><td>' + esc(a.name) + ' <span class="mute">(' + esc(t('reports_count', { n: num(a.reports) })) + ')</span></td><td class="n num">' + num(a.manhours, 1) + '</td><td class="n num">' + num(a.booked, 1) + '</td><td class="n num">' + num(a.idle, 1) + '</td><td class="n num"><b>' + num(a.unaccounted, 1) + '</b></td></tr>').join('') +
@@ -787,8 +828,8 @@ function whatsappText(r, filt){
   if(r.missing && r.missing.length) lines.push(t('missing_reports') + ': ' + r.missing.map((m) => m.name).join(', '));
   (r.stops || []).forEach((x) => lines.push('⛔ ' + stopLine(x)));
   if(r.unaccounted && +r.unaccounted.manhours > 0.05) lines.push(t('unacc_title') + ': ' + num(r.unaccounted.manhours, 1));
-  const low = (r.by_activity || []).filter((a) => a.eff != null && a.eff < 0.8).slice(0, 3);
-  if(low.length) lines.push(t('low') + ': ' + low.map((a) => a.label + ' ' + pct(a.eff)).join(', '));
+  const low = (r.by_activity || []).filter((a) => effLow(a.eff)).slice(0, 3);
+  if(low.length) lines.push(t('eff_under', { n: effLimits()[1] }) + ': ' + low.map((a) => a.label + ' ' + pct(a.eff)).join(', '));
   return lines.join('\n');
 }
 async function copyText(txt){
@@ -808,62 +849,12 @@ async function exportData(mode, filt, kind){
 function bindDashActions(r, filt, mode){
   const on = (id, fn) => { const b = $('#' + id); if(b) b.addEventListener('click', fn); };
   on('dDl', (e) => downloadMenu(e.currentTarget, (k) => exportData(mode, filt, k), can('export') ? { whatsapp: () => copyText(whatsappText(r, filt)), print: () => window.print() } : { noFiles: true, print: () => window.print() }));
-  on('dDaily', () => openDailySummary(filt.to === filt.from ? filt.from : addDays(todayStr(), -1)));
-  on('dPlanEdit', () => openPlans(() => renderDashboard(mode)));
+  on('dDaily', () => openSummary('day', filt.to === filt.from ? filt.from : addDays(todayStr(), -1)));
+  
   on('dAll', () => openPortfolio());
   showMissingBanner(r); loadDashExtras(r, filt, mode);
 }
 
-/* ------------------------------------------------- planned quantities (build 3) */
-function plansHtml(plans, filt){
-  if(!plans.length) return '<p class="mute">' + esc(t('no_plans')) + '</p>';
-  const today = todayStr();
-  return '<div class="plans">' + plans.map((p) => {
-    const late = p.finish_date && p.forecast && p.forecast > p.finish_date, done = p.complete;
-    const cls = done ? 'b-good' : late ? 'b-bad' : !p.forecast ? 'b-warn' : 'b-good';
-    const w = Math.min(100, 100 * (+p.pct || 0));
-    const act = (state.data.activities || []).find((a) => a.id === p.activity_id);
-    return '<div class="plan tap"' + tapAttr({ reg: { from: addDays(today, -60), to: today, location: p.location_id || '', extra: { activity_id: p.activity_id }, extraLabel: p.activity } }, p.activity) + '>' +
-      '<div class="plan-h">' + picSpan('activity', act && act.key) + '<b>' + esc(p.activity) + '</b><span class="mute">' + esc(p.location || t('whole_site')) + '</span><span class="badge ' + cls + '"><span class="num">' + pct(p.pct) + '</span></span></div>' +
-      '<div class="trk big"><i class="c-' + cls + '" style="width:' + w.toFixed(1) + '%"></i></div>' +
-      '<div class="plan-f mute"><span><b class="num">' + num(p.done, 1) + '</b> / <span class="num">' + num(p.planned, 1) + '</span> ' + esc(p.unit) + ' ' + esc(t('checked_word')) + (+p.pending ? ' · <span class="num">' + num(p.pending, 1) + '</span> ' + esc(t('pending_check')) : '') + '</span>' +
-        '<span>' + esc(t('per_day', { n: num(p.per_day, 1), u: p.unit })) + '</span>' +
-        '<span>' + (done ? '✓ ' + esc(t('plan_done')) : p.forecast ? esc(t('forecast')) + ' <b class="num">' + esc(fmtDate(p.forecast)) + '</b>' : esc(t('no_pace'))) +
-        (p.finish_date ? ' · ' + esc(t('planned_finish')) + ' <span class="num">' + esc(fmtDate(p.finish_date)) + '</span>' + (late ? ' <b class="err-t">' + esc(t('behind', { n: dayDiff(p.finish_date, p.forecast) })) + '</b>' : '') : '') + '</span></div></div>';
-  }).join('') + '</div>';
-}
-async function openPlans(after){
-  let list = [];
-  try{ list = await rpc('plans', { p_site: state.siteId }); }catch(e){ toast(errText(e)); return; }
-  const d = state.data;
-  const form = (p) => '<div class="card" style="margin:0 0 10px"><div class="row">' +
-      '<div style="flex:2 1 200px"><label class="f" for="pAct">' + esc(t('activity')) + '</label><select id="pAct">' + d.activities.map((a) => '<option value="' + a.id + '"' + (p && p.activity_id === a.id ? ' selected' : '') + '>' + pic('activity', a.key) + ' ' + esc(L(a.labels, a.key)) + ' (' + esc(a.unit) + ')</option>').join('') + '</select></div>' +
-      '<div style="flex:1 1 150px"><label class="f" for="pLoc">' + esc(t('location')) + '</label><select id="pLoc">' + (isAdmin() || can('all_locations') ? '<option value="">' + esc(t('whole_site')) + '</option>' : '') + d.locations.filter((l) => l.mine).map((l) => '<option value="' + l.id + '"' + (p && p.location_id === l.id ? ' selected' : '') + '>' + esc(l.name) + '</option>').join('') + '</select></div>' +
-      '<div style="flex:1 1 120px"><label class="f" for="pQty">' + esc(t('planned_qty')) + '</label><div class="qty"><input id="pQty" inputmode="decimal" value="' + esc(p ? p.planned : '') + '"><button type="button" class="btn s calc" id="pCalc" aria-label="' + esc(t('calculator')) + '">🧮</button></div></div>' +
-      '<div style="flex:1 1 140px"><label class="f" for="pStart">' + esc(t('count_from')) + '</label><input type="date" id="pStart" value="' + esc(p && p.start_date || '') + '"></div>' +
-      '<div style="flex:1 1 140px"><label class="f" for="pEnd">' + esc(t('planned_finish')) + '</label><input type="date" id="pEnd" value="' + esc(p && p.finish_date || '') + '"></div></div>' +
-      '<p class="err" id="pErr" role="alert"></p><div class="row"><button class="btn p grow" id="pSave" data-id="' + (p ? p.id : '') + '">' + esc(t('save')) + '</button>' +
-      (p ? '<button class="btn d" id="pDel" data-id="' + p.id + '">' + esc(t('remove')) + '</button>' : '') + '</div></div>';
-  const body = () => '<div id="pForm">' + form(null) + '</div>' + (list.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th>' + esc(t('location')) + '</th><th class="n">' + esc(t('planned_qty')) + '</th><th class="n">%</th><th></th></tr></thead><tbody>' +
-      list.map((p) => '<tr><td>' + esc(p.activity) + '</td><td>' + esc(p.location || t('whole_site')) + '</td><td class="n num">' + num(p.planned, 1) + ' ' + esc(p.unit) + '</td><td class="n num">' + pct(p.pct) + '</td><td><button class="btn s" data-edit="' + p.id + '">' + esc(t('edit')) + '</button></td></tr>').join('') +
-      '</tbody></table></div>' : '');
-  openModal('<div class="mhead"><h2>🎯 ' + esc(t('plan_targets')) + '</h2><button class="close" data-close aria-label="' + esc(t('close')) + '">×</button></div>' + planTabs('plans', after) + '<p class="hint">' + esc(t('h_plans')) + '</p><div id="pBody">' + body() + '</div>',
-    (box, close) => {
-      box.addEventListener('click', async (e) => {
-        if(e.target.closest('#pCalc')){ const a = d.activities.find((x) => x.id === $('#pAct', box).value); openCalc(a && a.unit, $('#pQty', box).value, (v) => { $('#pQty', box).value = v; }); return; }
-        const ed = e.target.closest('[data-edit]');
-        if(ed){ $('#pForm', box).innerHTML = form(list.find((p) => p.id === ed.dataset.edit)); $('#pForm', box).scrollIntoView({ block: 'start' }); return; }
-        const sv = e.target.closest('#pSave'), dl = e.target.closest('#pDel');
-        if(!sv && !dl) return;
-        try{
-          if(dl){ if(!await confirmBox(t('remove_plan_q'), t('remove'))) return; await rpc('admin_delete_plan', { p_site: state.siteId, p_id: dl.dataset.id }); }
-          else await rpc('admin_save_plan', { p_site: state.siteId, p: { id: sv.dataset.id || null, activity_id: $('#pAct', box).value, location_id: $('#pLoc', box).value || null,
-            planned_qty: evalSum($('#pQty', box).value), start_date: $('#pStart', box).value || null, finish_date: $('#pEnd', box).value || null } });
-          toast(t('saved')); list = await rpc('plans', { p_site: state.siteId }); $('#pBody', box).innerHTML = body(); if(after) after();
-        }catch(x){ const er = $('#pErr', box); if(er) er.textContent = errText(x); }
-      });
-    });
-}
 // Checkers see, each morning, which of their locations sent nothing yesterday.
 // build 3.5: only when the dashboard does not already list missing places, so there is one list on the screen.
 async function showMissingBanner(r){
@@ -880,7 +871,7 @@ async function showMissingBanner(r){
 function contractorTableHtml(list, period){
   if(!(list || []).length) return '';
   const tw = list.reduce((a, x) => a + (+x.workers || 0), 0), tm = list.reduce((a, x) => a + (+x.manhours || 0), 0);
-  return '<h3 style="margin:12px 0 6px">' + esc(t('agencies')) + helpBtn('h_contractor_table') + '</h3><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('agency')) + '</th><th>' + esc(t('by_trade_short')) + '</th><th class="n">' + esc(t(period ? 'worker_days' : 'workers')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th>' + esc(t('work_done_short')) + '</th></tr></thead><tbody>' +
+  return '<h3 data-f="contractors">' + esc(t('agencies')) + helpBtn('h_contractor_table') + cnt(list.length) + '</h3><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('agency')) + '</th><th>' + esc(t('by_trade_short')) + '</th><th class="n">' + esc(t(period ? 'worker_days' : 'workers')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th>' + esc(t('work_done_short')) + '</th></tr></thead><tbody>' +
     list.map((x) => '<tr><td><b>' + esc(x.name) + '</b>' + (x.kind ? '<br><span class="mute">' + esc(t('kind_' + x.kind)) + '</span>' : '') + '<br><span class="mute">' + esc(t('reports_count', { n: num(x.reports) })) + '</span></td>' +
       '<td>' + (x.trades || []).map((y) => esc(y.label) + ' <b class="num">' + num(y.workers) + '</b>').join('<br>') + '</td>' +
       '<td class="n num"><b>' + num(x.workers) + '</b></td><td class="n num">' + num(x.manhours, 1) + '</td>' +
@@ -902,7 +893,7 @@ function missingPeopleHtml(list){
 /* ------------------------------------------------ daily summary (build 2) */
 async function openDailySummary(day){
   const { box, close: dsClose } = openModal('<div class="mhead noprint"><h2>' + esc(t('summary')) + '</h2><button class="close" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
-    '<div class="row noprint" style="margin-bottom:10px;align-items:flex-end">' + summarySeg('day') + '<div class="grow"><label class="f" for="dsDate">' + esc(t('date')) + '</label><input type="date" id="dsDate" value="' + esc(day) + '" max="' + todayStr() + '"></div>' +
+    summaryTabs('full') + '<div class="row noprint" style="margin-bottom:10px;align-items:flex-end">' + summarySeg('day') + '<div class="grow"><label class="f" for="dsDate">' + esc(t('date')) + '</label><input type="date" id="dsDate" value="' + esc(day) + '" max="' + todayStr() + '"></div>' +
     '<button class="btn" id="dsDl">📤 ' + esc(t('share')) + '</button><button class="btn p" id="dsPrint">🖨 ' + esc(t('print_pdf')) + '</button></div><div id="dsBody"><p class="empty">' + esc(t('loading')) + '</p></div>', null, { noFocus: true });
   box.parentNode.classList.add('wide');
   let last = null;
@@ -914,7 +905,7 @@ async function openDailySummary(day){
     $('#dsBody', box).classList.add('onepage');
     $('#dsBody', box).innerHTML = printHead(t('daily_summary') + ' · ' + fmtDate(d), esc(t(r.scope === 'site' ? 'all_locations' : 'my_locations'))) +
       '<h2 class="noprint" style="font-size:17px;margin:0 0 8px">' + esc(fmtDate(d)) + '</h2>' +
-      '<div class="kpis"><div class="kpi hero"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b>' + effNote(k.eff, +k.reports) + '</div>' +
+      '<div class="kpis"><div class="kpi hero lv-' + effClass(k.eff) + '"><span>' + esc(t('k_eff')) + '</span>' + effBig(k.eff) + effNote(k.eff, +k.reports, +k.incomplete) + '</div>' +
       '<div class="kpi"><span>' + esc(t('k_labour')) + '</span><b class="num">' + num(k.workers) + '</b></div>' +
       '<div class="kpi"><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(k.manhours, 1) + '</b></div>' +
       '<div class="kpi"><span>' + esc(t('reports')) + '</span><b class="num">' + num(k.reports) + '</b><small>' + esc(t('approved_n', { n: num(k.approved) })) + (k.late ? ' · ' + esc(t('late_n', { n: num(k.late) })) : '') + '</small></div>' +
@@ -922,16 +913,18 @@ async function openDailySummary(day){
       (r.missing && r.missing.length ? '<div class="banner"><b>' + esc(t('missing_reports')) + ':</b> ' + esc(r.missing.join(', ')) + '</div>' : '') +
       missingPeopleHtml(r.missing_people) + returnedHtml(r.returned) +
       (r.stops || []).map((x) => '<div class="banner stopban">⛔ ' + esc(stopLine(x)) + '</div>').join('') +
-      '<h3 style="margin:12px 0 6px">' + esc(t('by_location')) + '</h3><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('location')) + '</th><th class="wide">' + esc(t('reports')) + '</th><th>' + esc(t('workers')) + '</th><th class="wide">' + esc(t('k_manhours')) + '</th><th class="wide">' + esc(t('k_idle')) + '</th><th>' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
-        r.by_location.map((l) => '<tr><td>' + esc(l.name) + '</td><td class="num wide">' + num(l.reports) + '</td><td class="num">' + num(l.workers) + '</td><td class="num wide">' + num(l.manhours, 1) + '</td><td class="num wide">' + num(l.idle) + '</td><td>' + (l.eff == null && +l.reports ? noNormHtml() : pct(l.eff)) + '</td></tr>').join('') + '</tbody></table></div>' +
-      (r.by_trade.length ? '<h3 style="margin:12px 0 6px">' + esc(t('labour_by_trade')) + '</h3><p>' + r.by_trade.map((x) => esc(x.label) + ' <b class="num">' + num(x.workers) + '</b>').join(' · ') + ' · ' + esc(t('total')) + ' <b class="num">' + num(k.workers) + '</b> ' + esc(t('workers').toLowerCase()) + '</p>' : '') +
+      effKey() + '<h3 data-f="places">' + esc(t('by_location')) + cnt(r.by_location.length) + '</h3><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('location')) + '</th><th class="wide">' + esc(t('reports')) + '</th><th>' + esc(t('workers')) + '</th><th class="wide">' + esc(t('k_manhours')) + '</th><th class="wide">' + esc(t('k_idle')) + '</th><th>' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
+        r.by_location.map((l) => '<tr><td>' + esc(l.name) + '</td><td class="num wide">' + num(l.reports) + '</td><td class="num">' + num(l.workers) + '</td><td class="num wide">' + num(l.manhours, 1) + '</td><td class="num wide">' + num(l.idle) + '</td><td>' + (l.eff == null && +l.reports && !+l.incomplete ? noNormHtml() : effCell(l.eff) || '–') + '</td></tr>').join('') + '</tbody></table></div>' +
+      (r.by_trade.length ? '<h3 data-f="trades">' + esc(t('labour_by_trade')) + cnt(r.by_trade.length) + '</h3><p>' + r.by_trade.map((x) => esc(x.label) + ' <b class="num">' + num(x.workers) + '</b>').join(' · ') + ' · ' + esc(t('total')) + ' <b class="num">' + num(k.workers) + '</b> ' + esc(t('workers').toLowerCase()) + '</p>' : '') +
       contractorTableHtml(r.by_contractor) +
-      '<h3 style="margin:12px 0 6px">' + esc(t('reports')) + '</h3>' + (r.reports.length ? '<div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('report_no')) + '</th><th>' + esc(t('location')) + '</th><th class="wide">' + esc(t('floor_zone')) + '</th><th class="wide">' + esc(t('shift')) + '</th><th class="wide">' + esc(t('by')) + '</th><th>' + esc(t('agency')) + '</th><th>' + esc(t('workers')) + '</th><th>' + esc(t('k_eff')) + '</th><th class="wide">' + esc(t('k_idle')) + '</th><th>' + esc(t('status')) + '</th></tr></thead><tbody>' +
-        r.reports.map((x) => '<tr class="tap"' + tapAttr({ report: x.id }, x.code) + '><td class="num">' + esc(x.code || '') + '</td><td>' + esc(x.location) + '</td><td class="wide">' + esc(x.floor) + '</td><td class="wide">' + esc(t(x.shift)) + '</td><td class="wide">' + esc(x.author) + '</td><td>' + esc(x.contractor || '—') + '</td><td class="num">' + num(x.workers) + '</td><td>' + effCell(x.eff, x.pending) + '</td><td class="wide">' + (x.idle ? num(x.idle) + (x.idle_reason ? ' – ' + esc(x.idle_reason) : '') : '') + '</td><td>' + (ST_ICON[x.status] || '') + ' ' + esc(t('st_' + x.status)) + (x.late ? ' · ' + esc(t('late')) : '') + '</td></tr>').join('') + '</tbody></table></div>'
+      '<h3 data-f="reports">' + esc(t('reports')) + cnt(r.reports.length) + '</h3>' + (r.reports.length ? '<div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('report_no')) + '</th><th>' + esc(t('location')) + '</th><th class="wide">' + esc(t('floor_zone')) + '</th><th class="wide">' + esc(t('shift')) + '</th><th class="wide">' + esc(t('by')) + '</th><th>' + esc(t('agency')) + '</th><th>' + esc(t('workers')) + '</th><th>' + esc(t('k_eff')) + '</th><th class="wide">' + esc(t('k_idle')) + '</th><th>' + esc(t('status')) + '</th></tr></thead><tbody>' +
+        r.reports.map((x) => '<tr class="tap"' + tapAttr({ report: x.id }, x.code) + '><td class="num">' + esc(x.code || '') + '</td><td>' + esc(x.location) + '</td><td class="wide">' + esc(x.floor) + '</td><td class="wide">' + esc(t(x.shift)) + '</td><td class="wide">' + esc(x.author) + '</td><td>' + esc(x.contractor || '—') + '</td><td class="num">' + num(x.workers) + '</td><td>' + effCell(x.eff, x.pending) + '</td><td class="wide">' + (x.idle ? num(x.idle) + (x.idle_reason ? ' – ' + esc(x.idle_reason) : '') : '') + '</td><td>' + (ST_ICON[x.status] || '') + ' ' + esc(t('st_' + x.status)) + gapBadge(x.gaps) + (x.late ? ' · ' + esc(t('late')) : '') + '</td></tr>').join('') + '</tbody></table></div>'
         : '<p class="mute">' + esc(t('no_data')) + '</p>') +
       madeLineHtml(r.made);
+    boxUp($('#dsBody', box), 'ds');
   };
   $('#dsDate', box).addEventListener('change', draw);
+  bindSummaryTabs(box, () => { const d = $('#dsDate', box).value || todayStr(); dsClose(); openLabourReport('day', d); });
   $('#sumSeg', box).addEventListener('click', (e) => { const b = e.target.closest('[data-k]'); if(!b || b.dataset.k === 'day') return; const d = $('#dsDate', box).value || todayStr(); dsClose(); openPeriodSummary(b.dataset.k, d); });
   $('#dsDl', box).addEventListener('click', (e) => downloadMenu(e.currentTarget, async (k) => {
     if(!last) return; const d = $('#dsDate', box).value, k0 = last.totals || {};
@@ -968,12 +961,77 @@ function handleTap(el){
   if(o.plant) return openPlantReport(o.plant);
   if(o.qs){ qsState.tab = { quantities: 'qty', manhours: 'mh', delays: 'delays' }[o.qs] || 'qty'; if(o.month) qsState.month = o.month; return go('qs'); }
   if(o.reg) return goRegister(o.reg);
-  if(o.dash){ const m = state.view === 'exec' ? 'exec' : 'dash'; const f = dashState[m === 'exec' ? 'exec' : 'loc']; if(f){ Object.assign(f, o.dash); renderDashboard(m === 'exec' ? 'exec' : 'loc'); window.scrollTo(0, 0); } return; }
+  if(o.dash){ const f = dashState.loc; if(f){ Object.assign(f, o.dash); renderDashboard(); window.scrollTo(0, 0); } return; }
   if(o.go) return go(o.go);
-  if(o.scroll){ const t2 = document.getElementById(o.scroll); if(t2) t2.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+  if(o.scroll){ const t2 = document.getElementById(o.scroll); unfold(t2); if(t2) t2.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
 }
-document.addEventListener('click', (e) => { const el = e.target.closest('[data-tap]'); if(el && !e.target.closest('a,input,select,textarea')) handleTap(el); });
-document.addEventListener('keydown', (e) => { if(e.key !== 'Enter' && e.key !== ' ') return; const el = e.target.closest && e.target.closest('[data-tap]'); if(el){ e.preventDefault(); handleTap(el); } });
+document.addEventListener('click', (e) => { const el = e.target.closest('[data-tap]'); if(el && !e.target.closest('a,input,select,textarea,button')) handleTap(el); });
+document.addEventListener('keydown', (e) => { if(e.key !== 'Enter' && e.key !== ' ') return; const el = e.target.closest && e.target.closest('[data-tap]'); if(el && !e.target.closest('button')){ e.preventDefault(); handleTap(el); } });
+
+/* ------------------------------------- parts that fold away (build 5.5)
+   Any box with data-fold="its name" gets an arrow in its title and starts folded (data-unfolded: starts open). What a person
+   opens or closes is remembered on this phone. Folding is for the screen only: a print always has everything. */
+const foldStore = () => 'wf-folds:' + (state.me ? state.me.id : '');
+const cnt = (n) => ' <small class="num">(' + num(n) + ')</small>';
+const FOLD_H = ':scope>h2,:scope>.fh';
+function foldSet(c, open, keep){
+  c.classList.toggle('shut', !open);
+  const b = c.querySelector(':scope>h2>.fold-b,:scope>.fh>.fold-b'); if(b) b.setAttribute('aria-expanded', open);
+  if(keep) store.set(foldStore(), Object.assign(store.get(foldStore(), {}), { [c.dataset.fold]: open }));
+}
+function foldFix(){
+  let seen;
+  $$('[data-fold]').forEach((c) => {
+    const h = c.querySelector(FOLD_H); if(!h || h.querySelector(':scope>.fold-b')) return;
+    seen = seen || store.get(foldStore(), {});
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'fold-b noprint'; b.setAttribute('aria-label', (h.dataset.name || h.textContent).replace(/\?/g, ' ').trim());
+    const was = c.dataset.fold in seen ? seen[c.dataset.fold] : 'unfolded' in c.dataset;
+    h.prepend(b); foldSet(c, was);
+  });
+  $$('[data-foldall]').forEach(foldAllText);
+}
+function unfold(el){ for(let c = el && el.closest('[data-fold]'); c; c = c.parentElement && c.parentElement.closest('[data-fold]')) if(c.classList.contains('shut')) foldSet(c, true, true); }
+const foldParts = (b) => $$('[data-fold]', b.closest('#dashBody,.box') || document).filter((c) => !c.matches('.fbox') && !c.parentElement.closest('[data-fold]') && c.querySelector(FOLD_H));
+function foldAllText(b){ const s = t(foldParts(b).some((c) => c.classList.contains('shut')) ? 'open_all' : 'close_all'); if(b.textContent !== s) b.textContent = s; }
+document.addEventListener('click', (e) => {
+  const all = e.target.closest('[data-foldall]');
+  if(all){ const p = foldParts(all), open = p.some((c) => c.classList.contains('shut')); p.forEach((c) => foldSet(c, open, true)); foldAllText(all); return; }
+  const h = e.target.closest('[data-fold]>h2,[data-fold]>.fh'); if(!h) return;
+  if(e.target.closest('a,input,select,label,button:not(.fold-b)')) return;
+  const c = h.parentElement; foldSet(c, c.classList.contains('shut'), true); $$('[data-foldall]').forEach(foldAllText);
+});
+new MutationObserver(foldFix).observe(document.body, { childList: true, subtree: true });
+// A report page: every <h3 data-f="name"> and what follows it becomes one bordered box that folds.
+function boxUp(root, id){
+  $$(':scope>h3[data-f]', root).forEach((h) => {
+    const box = document.createElement('section'), h2 = document.createElement('h2'); box.className = 'card rsec'; box.dataset.fold = id + ':' + h.dataset.f; if('unfolded' in h.dataset) box.dataset.unfolded = '';
+    h.before(box); while(h.firstChild) h2.appendChild(h.firstChild); box.appendChild(h2);
+    let n = h.nextSibling; h.remove();
+    while(n && !(n.nodeType === 1 && n.matches('h3[data-f],.madeline,.ru-sec,.card,.kpis,.row,.ekey'))){ const nx = n.nextSibling; box.appendChild(n); n = nx; }
+  });
+}
+
+/* --------------------------- the company's own efficiency limits (build 5.5) */
+function limitsForm(){
+  const l = effLimits(), row = (i, c, k) => '<div class="lim"><i class="c-' + c + '"></i><label for="lim' + i + '">' + esc(t('eff_from', { w: t(k) })) + '</label><input id="lim' + i + '" type="number" inputmode="numeric" min="1" max="200" step="1" value="' + l[i] + '"><span>%</span></div>';
+  openModal(modalHead(esc(t('eff_limits'))) + '<p class="mute" style="margin:0 0 8px">' + esc(t('eff_limits_help')) + '</p>' + row(0, 'b-great', 'eff_great') + row(1, 'b-good', 'eff_good') + row(2, 'b-warn', 'eff_low') +
+    '<div class="lim"><i class="c-b-bad"></i><b>' + esc(t('eff_rest')) + '</b></div><p class="err" id="limErr" role="alert"></p><button class="btn p block" id="limSave">' + esc(t('save')) + '</button>', (box, close) => {
+    $('#limSave', box).addEventListener('click', async (e) => {
+      const v = [0, 1, 2].map((i) => +$('#lim' + i, box).value), er = $('#limErr', box), btn = e.currentTarget; er.textContent = '';
+      if(!(v.every((x) => Number.isInteger(x)) && v[0] <= 200 && v[0] > v[1] && v[1] > v[2] && v[2] >= 1)){ er.textContent = t('e_BAD_LIMITS'); return; }
+      btn.disabled = true;
+      try{
+        await rpc('admin_save_company', { p: { eff_limits: v } });
+        store.set(BKEY, Object.assign(store.get(BKEY, {}), { eff_limits: v }));
+        if(state.data && state.data.settings){ state.data.settings.eff_limits = v; const c = store.get(CKEY, {}); if(c.site){ c.site[state.siteId] = state.data; store.set(CKEY, c); } }
+        close(); toast(t('saved')); render();
+      }catch(x){ er.textContent = errText(x); btn.disabled = false; }
+    });
+  });
+}
+document.addEventListener('click', (e) => { if(e.target.closest('[data-limits]')) limitsForm();
+  const p = e.target.closest('[data-setplan]'); if(!p) return;
+  if(p.dataset.setplan) planForm(p.dataset.setplan, () => { if(state.view === 'exec') renderBoard(true); else render(); }); else { planState.tab = canSetPlans() ? 'set' : 'see'; go('plan'); } });
 
 /* ================================================================ HOME */
 async function renderHome(){
@@ -981,7 +1039,9 @@ async function renderHome(){
   const hour = +new Intl.DateTimeFormat('en-GB', { timeZone: CFG.timeZone || 'Asia/Dubai', hour: 'numeric', hourCycle: 'h23' }).format(new Date());
   const hello = t(hour < 12 ? 'good_morning' : hour < 17 ? 'good_afternoon' : 'good_evening', { n: (state.me.full_name || '').split(' ')[0] });
   $('#view').innerHTML = '<div class="home">' +
-    '<section class="home-hero"><div class="home-hello"><h1>' + esc(hello) + '</h1><p class="mute"><bdi>' + esc(fmtDate(today)) + '</bdi> · <bdi>' + esc(site().name) + '</bdi>' + (st.project_code ? ' · <bdi>' + esc(st.project_code) + '</bdi>' : '') + '</p><div id="hWx"></div></div>' +
+    '<section class="home-hero"><div class="home-hello"><h1>' + esc(hello) + '</h1><p class="mute"><bdi>' + esc(fmtDate(today)) + '</bdi> · <bdi>' + esc(site().name) + '</bdi>' + (st.project_code ? ' · <bdi>' + esc(st.project_code) + '</bdi>' : '') + '</p><div id="hWx"></div>' +
+      // build 4.8: the one page a manager or engineer opens every day
+      (can('loc_dashboard') || can('exec_dashboard') ? '<button class="btn p" id="hReport" style="margin-top:10px">📋 ' + esc(t('company_report')) + '</button>' : '') + '</div>' +
     (can('submit') ? '<button class="bigbtn" id="hNew"><span class="pic" aria-hidden="true">📝</span><span><b>' + esc(t('new_report')) + '</b><small>' + esc(t('new_report_sub')) + '</small></span></button>'
       // build 4.0: whoever does not write reports gets today's site figures beside the greeting, so the top row is not half empty
       : (can('loc_dashboard') || can('exec_dashboard') ? '<div class="card site-today tap" id="hSite"' + tapAttr({ go: 'dash' }, t('today_on_site')) + '><h2>📊 ' + esc(t('today_on_site')) + '</h2><div class="kpis" id="hSiteK">' + skeleton() + '</div></div>' : '')) + '</section>' +
@@ -990,6 +1050,7 @@ async function renderHome(){
     '<div id="hStops"></div><div id="hPlant"></div><div class="home-cols"><div class="home-main"><div id="hTargets"></div><div id="hToday"></div><div id="hRecent" class="desk-only"></div></div>' +
     '<div class="home-side"><div id="hAnn"></div>' + (can('submit') ? '<div id="hWeek"></div>' : '') + '<div id="hTip"></div></div></div></div>';
   homeWeather(st); homeAnn(); homeStops(); homePlant(); homeSite();
+  const hr = $('#hReport'); if(hr) hr.addEventListener('click', () => openSummary());
   const nb = $('#hNew'); if(nb) nb.addEventListener('click', () => { saveDraftIfUsed(); entry = null; go('new'); });
   bindDrafts();
   const qb = $('#queued'); if(qb) qb.addEventListener('click', (e) => { const b = e.target.closest('[data-qedit]'); if(b) editQueued(b.dataset.qedit); });
@@ -1002,7 +1063,7 @@ async function renderHome(){
     writer ? null : rpc('my_approvals', { p_site: state.siteId }).catch(() => null), writer ? null : lr({ from: today, to: today })]);
   if(state.view !== 'home' || !$('#hTiles')) return;
   // Computer only: the latest reports on this site, so the wide screen has something useful beside the tiles.
-  if(recent && $('#hRecent')) $('#hRecent').innerHTML = '<div class="card"><div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px"><h2 style="margin:0">🕘 ' + esc(t('latest_reports')) + '</h2><button class="btn s" data-go="reg">' + esc(t('see_all')) + '</button></div>' +
+  if(recent && $('#hRecent')) $('#hRecent').innerHTML = '<div class="card" data-fold="hRecent"><h2>🕘 ' + esc(t('latest_reports')) + cnt(recent.rows.length) + '<button class="btn s fold-act" data-go="reg">' + esc(t('see_all')) + '</button></h2>' +
     (recent.rows.length ? recent.rows.map((r) => '<div class="hrow tap"' + tapAttr({ report: r.id }, r.report_code) + '><b class="num">' + esc(r.report_code || '') + '</b> <span class="mute num">' + esc(fmtDate(r.report_date)) + '</span> · ' + esc(r.location) + (r.floor ? ' · ' + esc(r.floor) : '') + ' · <span class="num">' + num(r.workers) + '</span> ' + esc(t('workers')) + ' ' + effBadge(r.eff, r.norm_pending) + ' ' + statusBadge(r.status) + '</div>').join('')
       : '<p class="mute" style="margin:0">' + esc(t('no_data')) + '</p>') + '</div>';
   if(can('submit')) homeWeek();
@@ -1024,10 +1085,12 @@ async function renderHome(){
 function apprTiles(a){
   if(!a) return '';
   const out = [];
-  if(+a.rollups || can('send_back')) out.push('<div class="htile tap ' + (+a.rollups ? 'b-warn' : 'b-good') + '"' + tapAttr({ go: 'rollups' }, t('appr_rollups')) + '><span class="pic" aria-hidden="true">🗂</span><b class="num">' + num(+a.rollups || 0) + '</b><span>' + esc(t('appr_rollups')) + '</span></div>');
-  if(+a.qs || can('qs_approve')) out.push('<div class="htile tap ' + (+a.qs ? 'b-warn' : 'b-good') + '"' + tapAttr({ go: 'qs' }, t('appr_qs')) + '><span class="pic" aria-hidden="true">📐</span><b class="num">' + num(+a.qs || 0) + '</b><span>' + esc(t('appr_qs')) + '</span></div>');
+  // build 4.9: engineers' reports approved today; manager reports to accept only while older ones wait
+  if(can('send_back')) out.push('<div class="htile tap ' + (+a.ready ? 'b-good' : 'b-none') + '"' + tapAttr({ go: inboxMode() ? 'inbox' : 'rollups' }, t('area_ok_today')) + '><span class="pic" aria-hidden="true">🧩</span><b class="num">' + num(+a.ready || 0) + '</b><span>' + esc(t('area_ok_today')) + '</span></div>');
+  if(+a.rollups) out.push('<div class="htile tap ' + (+a.rollups ? 'b-warn' : 'b-good') + '"' + tapAttr({ go: 'rollups' }, t('appr_rollups')) + '><span class="pic" aria-hidden="true">🗂</span><b class="num">' + num(+a.rollups || 0) + '</b><span>' + esc(t('appr_rollups')) + '</span></div>');
+  if(qsOn() && (+a.qs || can('qs_approve'))) out.push('<div class="htile tap ' + (+a.qs ? 'b-warn' : 'b-good') + '"' + tapAttr({ go: 'qs' }, t('appr_qs')) + '><span class="pic" aria-hidden="true">📐</span><b class="num">' + num(+a.qs || 0) + '</b><span>' + esc(t('appr_qs')) + '</span></div>');
   if(+a.norms) out.push('<div class="htile tap b-warn"' + tapAttr({ go: 'norms' }, t('appr_norms')) + '><span class="pic" aria-hidden="true">📏</span><b class="num">' + num(+a.norms) + '</b><span>' + esc(t('appr_norms')) + '</span></div>');
-  return out.slice(0, 2).join('');
+  return out.slice(0, 3).join('');
 }
 // build 4.0: today's site figures on Home for people who do not write reports
 async function homeSite(){
@@ -1039,7 +1102,7 @@ async function homeSite(){
   const k = r.kpi || {};
   el.innerHTML = '<div class="kpi"><span>' + esc(t('workers')) + '</span><b class="num">' + num(k.workers) + '</b></div>' +
     '<div class="kpi"><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(k.manhours, 0) + '</b></div>' +
-    '<div class="kpi"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b></div>' +
+    '<div class="kpi hero lv-' + effClass(k.eff) + '"><span>' + esc(t('k_eff')) + '</span>' + effBig(k.eff) + '</div>' +
     '<div class="kpi"><span>' + esc(t('places_reported')) + '</span><b class="num">' + num(k.location_days) + (k.expected ? ' / ' + num(k.expected) : '') + '</b><small>' + esc(t('n_reports', { n: num(k.reports) })) + '</small></div>';
   const card = $('#hSite'); if(card) card.dataset.tap = JSON.stringify({ go: mode === 'exec' ? 'exec' : 'dash' });
 }
@@ -1050,7 +1113,7 @@ async function homeWeek(){
   if(wk && (wk.reports || wk.prev_eff != null)){
     const up = wk.eff != null && wk.prev_eff != null ? (wk.eff - wk.prev_eff) : null;
     const trend = up == null ? '' : Math.abs(up) < 0.01 ? '➡️ ' + t('same_as_last_week') : (up > 0 ? '⬆️ ' : '⬇️ ') + t('vs_last_week', { n: (up > 0 ? '+' : '') + Math.round(up * 100) + '%' });
-    const star = wk.eff == null ? '⏳' : wk.eff >= 0.95 ? '⭐' : wk.eff >= 0.8 ? '👍' : '⚠️';
+    const star = wk.eff == null ? '⏳' : { 'b-great': '⭐', 'b-good': '👍' }[effClass(wk.eff)] || '⚠️';
     $('#hWeek').innerHTML = '<div class="card week ' + effClass(wk.eff) + '"><div class="week-big"><span class="pic" aria-hidden="true">' + star + '</span>' +
       '<div><small>' + esc(t('my_week')) + (wk.from ? ' · ' + esc(fmtDate(wk.from)) + ' – ' + esc(fmtDate(wk.to)) : '') + '</small><b class="num">' + pct(wk.eff) + '</b>' + (trend ? '<span>' + esc(trend) + '</span>' : '') + '</div></div>' +
       '<p style="margin:8px 0 0">' + esc(t('my_week_line', { r: wk.reports, d: wk.days, w: wk.workers })) +
@@ -1307,7 +1370,7 @@ function crewTradeList(e){
   return Object.entries(e.labour || {}).filter(([id, v]) => +v > 0 && !plant.has(id));
 }
 const lateUsed = (x) => x && (+x.workers > 0 || +x.hours > 0 || x.trade_id);
-function lateLines(e){ return (e.late || []).filter((x) => +x.workers > 0 && +x.hours > 0 && x.trade_id); }
+function lateLines(e){ const l = e.labour || {}; return (e.late || []).filter((x) => +x.workers > 0 && +x.hours > 0 && x.trade_id && +l[x.trade_id] > 0); }
 function lateOptions(e, x){
   const tr = (id) => (state.data.trades || []).find((y) => y.id === id) || {};
   const list = crewTradeList(e);
@@ -1354,7 +1417,7 @@ function calcEntry(e){
     onWork += men; workMh += men * h;
     const target = rate ? men * h * rate : null;
     if(rate && target){ earned += q / rate; spent += men * h; } else if(a) pending++;
-    return { a, target, eff: target ? q / target : null, h };
+    return { a, target, eff: target && q ? q / target : null, h };
   });
   const idleMh = (e.idle || []).reduce((s, x) => s + (+x.workers || 0) * (+x.hours || 0), 0);
   // build 4.0: part of the crew stayed longer; their extra hours are overtime
@@ -1377,12 +1440,13 @@ function renderEntry(){
   const step = (n, icon, title, help) => '<h2 class="lhead"><span class="stepno">' + n + '</span><span class="pic" aria-hidden="true">' + icon + '</span> ' + esc(title) + helpBtn(help) + '</h2>';
   $('#view').innerHTML =
     '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px">' +
-      '<h1 style="font-size:20px">' + esc(e.mode === 'edit' ? t('edit_report') : t('new_report')) + '</h1>' +
+      '<h1 style="font-size:20px">' + esc(e.complete ? t('complete_report') : e.mode === 'edit' ? t('edit_report') : t('new_report')) + '</h1>' +
       (e.mode === 'new' ? '<div class="row"><button class="btn s" id="eCopy">⎘ ' + esc(t('copy_yesterday')) + '</button><button class="btn s" id="eClear">' + esc(t('start_over')) + '</button></div>'
                         : '<button class="btn s" id="eCancel">' + esc(t('cancel_edit')) + '</button>') + '</div>' +
     draftsHtml(dKey(e)) +
     (e.mode === 'new' && e.report_date && e.report_date < todayStr() ? '<div class="card" id="eOldDate" style="border-color:var(--amber)">📅 ' + esc(t('draft_old_date', { d: fmtDate(e.report_date) })) + '</div>' : '') +
     '<div id="eGroupBox"></div>' +
+    (e.complete ? '<div class="banner" id="eComplete">✏️ ' + esc(t('completing', { n: e.author_name || '' })) + '</div>' : '') +
     (e.return_comment ? '<div class="card" style="border-color:var(--rose)"><b>' + esc(t('returned_because')) + '</b><p style="margin:4px 0 0">' + esc(e.return_comment) + '</p></div>' : '') +
     '<div class="entry-cols">' +
     '<div class="card c-where">' + step(1, '📍', t('step_where'), 'h_where') +
@@ -1399,7 +1463,7 @@ function renderEntry(){
           d.agencies.map((a) => '<option value="' + a.id + '"' + (a.id === e.agency_id ? ' selected' : '') + '>' + esc(a.name) + '</option>').join('') + '</select></div></div>' +
       (e.mode === 'new' ? '<button type="button" class="btn s" id="eGroupAdd" style="margin:2px 0 8px">➕ ' + esc(t('group_add')) + '</button>' : '') +
       '<div id="eWx"></div><div id="eTargets"></div>' +
-      '<p class="hint">' + esc(t('reported_by')) + ': <b>' + esc(state.me.full_name) + '</b> (' + esc(roleName(state.me.role)) + ')</p></div>' +
+      '<p class="hint">' + esc(t('reported_by')) + ': <b>' + esc(e.complete ? e.author_name : state.me.full_name) + '</b>' + (e.complete ? '' : ' (' + esc(roleName(state.me.role)) + ')') + '</p></div>' +
 
     '<div class="card c-labour">' + step(2, '👷', t('step_labour'), 'h_labour') +
       '<div class="row" style="margin-bottom:8px">' +
@@ -1433,10 +1497,11 @@ function renderEntry(){
       '<div class="row" style="margin-top:8px"><label class="btn s">📷 ' + esc(t('add_photo')) + '<input type="file" accept="image/*" capture="environment" id="ePhotoIn" hidden multiple></label>' +
       '<label class="btn s">📎 ' + esc(t('add_file')) + '<input type="file" accept="' + FILE_TYPES + '" id="eFileIn" hidden multiple></label></div>' +
       '<p class="hint">' + esc(t('files_help', { n: MAX_FILES, mb: MAX_FILE_MB })) + '</p></div>' +
-    entrySignHtml() +
+    (e.complete ? '' : entrySignHtml()) +
     '</div>' +
+    '<div id="eGaps" aria-live="polite"></div>' +
     '<p class="err" id="eErr" role="alert"></p>' +
-    '<div class="sumbar"><div><div class="st" id="eSum"></div><button class="btn p" id="eSubmit">' + esc(e.mode === 'edit' ? t('send_changes') : groupMembers(e).length > 1 ? t('group_send', { n: groupMembers(e).length }) : t('submit')) + '</button></div></div>';
+    '<div class="sumbar"><div><div class="st" id="eSum"></div><button class="btn p" id="eSubmit">' + esc(e.complete ? t('complete_save') : e.mode === 'edit' ? t('send_changes') : groupMembers(e).length > 1 ? t('group_send', { n: groupMembers(e).length }) : t('submit')) + '</button></div></div>';
   drawGroupStrip(); bindEntry(); drawFloor(); drawWork(); drawIdle(); drawEquip(); drawPhotos(); drawBreak(); updateSum(); drawWeather(); drawEntrySign(); loadEntryTargets();
 }
 // The floor list of the chosen location, plus "New floor / zone".
@@ -1478,38 +1543,71 @@ async function drawWeather(){
    - a work line's hours are automatic unless typed (w.mH): the report's hours, less the idle time and plus the extra
      time of the trades on it, shared over their workers, so every paid man-hour is booked exactly once;
    - an idle line covers one or more trades (x.trades = { trade: workers }); a ticked trade is the whole trade unless
-     the number is typed (x.mt[trade]). Counts are kept within the crew. */
+     the number is typed (x.mt[trade]). Counts are kept within the crew.
+   build 5.3: a typed number is kept as typed (w.tt, x.tt) and a tick as ticked (x.pick), apart from the figure used, so
+   clearing a crew box to type a new number, or lowering it for a moment, no longer loses them. People on no work line
+   take the idle time first (10 in the crew, 8 working, 2 idle all day = nobody missing). */
 function crewMap(e){ return Object.fromEntries(crewTradeList(e).map(([id, v]) => [id, +v || 0])); }
 const sumVals = (o) => Object.values(o || {}).reduce((a, b) => a + (+b || 0), 0);
+function keepTyped(x){ if(!x.tt) x.tt = {}; Object.keys(x.mt).forEach((id) => { if(x.mt[id] && x.tt[id] == null) x.tt[id] = Math.max(0, parseInt(x.trades[id], 10) || 0); }); }
+// a report opened again to be corrected: a number that is just what the form would fill in itself follows the crew again
+function followCrew(e, crew){
+  Object.keys(crew).forEach((id) => {
+    (e.idle || []).forEach((x) => { if(x.mt[id] && x.tt[id] === crew[id]){ delete x.mt[id]; delete x.tt[id]; } });
+    const at = e.work.findIndex((w) => w.mt[id] && w.tt[id] > 0);
+    if(at < 0 || e.work.reduce((a, w) => a + (w.mt[id] ? w.tt[id] : 0), 0) !== crew[id]) return;
+    e.work.forEach((w, i) => { if(i === at){ delete w.mt[id]; delete w.tt[id]; } else if(i < at){ w.mt[id] = true; w.tt[id] = 0; } });
+  });
+}
+// a number typed for one trade on a work line; the number the form would have filled in anyway stays automatic
+function typeCount(e, w, id, v){
+  delete w.mt[id]; delete w.tt[id]; autoFill(e);
+  if((+w.trades[id] || 0) !== v){ w.mt[id] = true; w.tt[id] = v; }
+}
+function forgetTrade(e, id){
+  [...e.work, ...e.idle].forEach((x) => { ['mt', 'tt', 'pick', 'trades'].forEach((k) => { if(x[k]) delete x[k][id]; }); });
+  e.late = (e.late || []).filter((x) => x.trade_id !== id);
+}
 function autoFill(e){
   if(!e || !state.data) return;
   const crew = crewMap(e), ids = Object.keys(crew), hrs = (+e.normal_hours || 0) + (+e.ot_hours || 0);
   (e.idle || []).forEach((x) => {
     if(!x.trades || typeof x.trades !== 'object') x.trades = {};
     if(!x.mt) x.mt = {};
-    if(ids.length === 1 && !Object.keys(x.trades).length && !x.untick) x.trades[ids[0]] = crew[ids[0]];
-    Object.keys(x.trades).forEach((id) => {
-      if(!(id in crew)){ delete x.trades[id]; delete x.mt[id]; return; }
-      x.trades[id] = x.mt[id] ? Math.min(Math.max(0, parseInt(x.trades[id], 10) || 0), crew[id]) : crew[id];
-    });
+    if(!x.pick) x.pick = Object.fromEntries(Object.keys(x.trades).map((id) => [id, true]));
+    keepTyped(x);
+    if(ids.length === 1 && !Object.keys(x.pick).length && !x.untick) x.pick[ids[0]] = true;
+    x.trades = {};
+    ids.forEach((id) => { if(x.pick[id]) x.trades[id] = x.mt[id] ? Math.min(x.tt[id], crew[id]) : crew[id]; });
     x.workers = sumVals(x.trades) || '';
   });
-  (e.work || []).forEach((w) => { if(!w.trades || typeof w.trades !== 'object') w.trades = {}; if(!w.mt) w.mt = {};
-    Object.keys(w.trades).forEach((id) => { if(!(id in crew)){ delete w.trades[id]; delete w.mt[id]; } }); });
+  (e.work || []).forEach((w) => { if(!w.trades || typeof w.trades !== 'object') w.trades = {}; if(!w.mt) w.mt = {}; keepTyped(w); });
+  if(e.checkAutoHours) followCrew(e, crew);
+  e.work.forEach((w) => { w.trades = {}; });
   ids.forEach((id) => {
     let left = crew[id];
-    e.work.forEach((w) => { if(w.mt[id]){ const v = Math.min(Math.max(0, parseInt(w.trades[id], 10) || 0), Math.max(0, left)); w.trades[id] = v; left -= v; } });
+    e.work.forEach((w) => { if(w.mt[id]){ const v = Math.min(w.tt[id], Math.max(0, left)); w.trades[id] = v; left -= v; } });
     let given = false;
     e.work.forEach((w) => { if(!w.mt[id]){ w.trades[id] = given ? 0 : Math.max(0, left); given = true; } });
   });
   e.work.forEach((w) => { Object.keys(w.trades).forEach((id) => { if(!(+w.trades[id] > 0) && !w.mt[id]) delete w.trades[id]; }); w.workers = sumVals(w.trades) || ''; });
-  const idleT = {}, lateT = {};
-  (e.idle || []).forEach((x) => Object.entries(x.trades).forEach(([id, n]) => { idleT[id] = (idleT[id] || 0) + (+n || 0) * (+x.hours || 0); }));
-  lateLines(e).forEach((x) => { lateT[x.trade_id] = (lateT[x.trade_id] || 0) + (x.dir === 'less' ? -1 : 1) * x.workers * x.hours; });
+  // what the idle, longer and shorter time leaves for the people on the work lines, per trade
+  const off = {};
+  ids.forEach((id) => {
+    const on = e.work.reduce((a, w) => a + (+w.trades[id] || 0), 0), free = Math.max(0, crew[id] - on);
+    let more = 0, extra = 0, less = 0, cap = free * hrs;
+    const ls = lateLines(e).filter((x) => x.trade_id === id);
+    ls.forEach((x) => { if(x.dir !== 'less'){ const k = Math.min(+x.workers, on); more += k * x.hours; extra += (x.workers - k) * x.hours; } });
+    cap += free ? extra : 0; if(!free) more += extra;
+    const take = (n, h) => { const k = Math.min(Math.min(n, free) * h, cap); cap -= k; less += n * h - k; };
+    (e.idle || []).forEach((x) => take(+x.trades[id] || 0, +x.hours || 0));
+    ls.forEach((x) => { if(x.dir === 'less') take(+x.workers, +x.hours); });
+    off[id] = on ? (more - less) / on : 0;
+  });
   e.work.forEach((w) => {
     const n = +w.workers || 0;
     // build 4.6: each trade on the line keeps its own hours (its idle and longer or shorter time spread over that trade only)
-    const th = {}; ids.forEach((id) => { if(+w.trades[id] > 0) th[id] = hrs + ((lateT[id] || 0) - (idleT[id] || 0)) / (crew[id] || 1); });
+    const th = {}; ids.forEach((id) => { if(+w.trades[id] > 0) th[id] = Math.max(0, hrs + off[id]); });
     const auto = n ? Object.entries(th).reduce((a, [id, h]) => a + (+w.trades[id] || 0) * h, 0) / n : hrs;
     w.autoH = Math.round(auto * 10000) / 10000;
     if(e.checkAutoHours && w.mH && Math.abs(+w.hours - w.autoH) < 0.06) w.mH = false;
@@ -1660,9 +1758,10 @@ function updateSum(){
   { const ew = $('#eWork'); if(ew && entry && ew.dataset.sig !== crewTradeList(entry).map((x) => x[0]).join(',') && !ew.contains(document.activeElement)) drawWork(); }
   refreshEntryValues();
   { const tab = entry && $('#eGroup [data-gk="' + dKey(entry) + '"] .num'); if(tab) tab.textContent = '(' + menOf(entry) + ')'; }
-  const c = calcEntry(entry);
+  const c = calcEntry(entry), gaps = entryGaps(entry), waits = gaps.some((g) => !SOFT_GAPS.has(g.code));
+  drawGaps();
   $('#eSum').innerHTML = '<b class="num">' + num(c.workers) + '</b> ' + esc(t('workers')) + ' · <b class="num">' + num(c.mh, 1) + '</b> ' + esc(t('manhrs')) + '<br>' +
-    (c.eff != null ? effBadge(c.eff) : '<span class="mute">' + esc(entry.work.length ? (c.pending ? t('norm_pending') : t('enter_quantities')) : t('no_work_yet')) + '</span>');
+    (c.eff != null && !waits ? effBadge(c.eff) : c.eff != null ? '<span class="mute">' + esc(t('eff_waits')) + '</span>' : '<span class="mute">' + esc(entry.work.length ? (c.pending ? t('norm_pending') : t('enter_quantities')) : t('no_work_yet')) + '</span>');
   $$('#eWork .work').forEach((el, i) => { const live = $('[data-live]', el); if(live) live.innerHTML = workLine(c.lines[i]); });
   $$('#eIdleLines .work').forEach((el, i) => { const live = $('[data-live]', el); if(live && entry.idle[i]) live.innerHTML = idleLine(entry.idle[i]); });
   const cr = $('#eCrew'); if(cr) cr.innerHTML = crewHtml(c);
@@ -1670,9 +1769,9 @@ function updateSum(){
 function bindEntry(){
   const e = entry, d = state.data;
   const changed = () => { saveDraft(); updateSum(); };
-  $('#eDate').addEventListener('change', (ev) => { e.report_date = ev.target.value; if(e.report_date !== todayStr()) e.weather = null; drawBreak(); drawWeather(); changed(); });
+  $('#eDate').addEventListener('change', (ev) => { e.report_date = ev.target.value; if(e.report_date !== todayStr()) e.weather = null; drawBreak(); drawWeather(); changed(); loadEntryTargets(); });
   $('#eShift').addEventListener('click', (ev) => { const b = ev.target.closest('[data-v]'); if(!b) return; e.shift = b.dataset.v; $$('#eShift button').forEach((x) => x.setAttribute('aria-pressed', x === b)); drawBreak(); changed(); });
-  const loc = $('#eLoc'); if(loc) loc.addEventListener('change', (ev) => { e.location_id = ev.target.value; e.floor = ''; e.floorNew = false; drawFloor(); changed(); });
+  const loc = $('#eLoc'); if(loc) loc.addEventListener('change', (ev) => { e.location_id = ev.target.value; e.floor = ''; e.floorNew = false; drawFloor(); changed(); loadEntryTargets(); });
   $('#eAg').addEventListener('change', (ev) => { e.agency_id = ev.target.value; saveDraft(); drawGroupStrip(); });
   $('#eNh').addEventListener('input', (ev) => { e.normal_hours = ev.target.value; changed(); });
   $('#eOt').addEventListener('input', (ev) => { e.ot_hours = ev.target.value; changed(); });
@@ -1715,7 +1814,7 @@ function bindEntry(){
   });
   $('#eTrades').addEventListener('click', (ev) => {
     const x = ev.target.closest('[data-rmtrade]');
-    if(x){ const id = x.dataset.rmtrade; shown.delete(id); delete e.labour[id]; drawTrades(); rememberTrades(); changed(); return; }
+    if(x){ const id = x.dataset.rmtrade; shown.delete(id); delete e.labour[id]; forgetTrade(e, id); drawTrades(); rememberTrades(); changed(); drawLate(); return; }
     const b = ev.target.closest('button[data-d]'); if(!b) return;
     const st = b.closest('[data-trade]'), inp = $('input', st), v = Math.max(0, (+inp.value || 0) + (+b.dataset.d));
     inp.value = v || ''; e.labour[st.dataset.trade] = v; st.closest('.tr').classList.toggle('on', v > 0); rememberTrades(); changed();
@@ -1730,9 +1829,9 @@ function bindEntry(){
     const box = ev.target.closest('[data-i]'); if(!box) return;
     const w = e.work[+box.dataset.i];
     if(ev.target.dataset.wt){ const id = ev.target.dataset.wt;
-      w.trades = Object.assign({}, w.trades, { [id]: Math.max(0, parseInt(ev.target.value, 10) || 0) }); w.mt = Object.assign({}, w.mt, { [id]: true }); changed(); return; }
+      typeCount(e, w, id, Math.max(0, parseInt(ev.target.value, 10) || 0)); changed(); return; }
     const k = ev.target.dataset.k; if(!k) return;
-    if(k === 'workers'){ const ids = Object.keys(crewMap(e)); if(ids.length === 1){ w.trades = { [ids[0]]: Math.max(0, parseInt(ev.target.value, 10) || 0) }; w.mt = { [ids[0]]: true }; } else w.workers = ev.target.value; changed(); return; }
+    if(k === 'workers'){ const ids = Object.keys(crewMap(e)); if(ids.length === 1) typeCount(e, w, ids[0], Math.max(0, parseInt(ev.target.value, 10) || 0)); else w.workers = ev.target.value; changed(); return; }
     if(k === 'hours'){ w.hours = ev.target.value; w.mH = ev.target.value !== ''; const rs = $('[data-hreset]', box); if(rs) rs.hidden = !w.mH; ev.target.classList.toggle('autov', !w.mH); changed(); return; }
     w[k] = ev.target.value;
     if(k === 'activity_id') drawWork();
@@ -1745,8 +1844,10 @@ function bindEntry(){
     if(cb){ const i = +cb.closest('[data-i]').dataset.i, w = e.work[i], a = actById(w.activity_id);
       openCalc(a && a.unit, w.quantity, (v) => { w.quantity = v; saveDraft(); drawWork(); updateSum(); }); return; }
     const b = ev.target.closest('[data-del]'); if(!b) return; e.work.splice(+b.closest('[data-i]').dataset.i, 1); saveDraft(); drawWork(); updateSum(); });
-  // idle lines and machines
-  $('#eAddIdle').addEventListener('click', () => pickTiles(t('pick_idle'), state.data.idle_reasons, 'idle', (id) => {
+  // build 5.3: once a box is left it shows the number the report uses (12 typed for a crew of 10 becomes 10)
+  ['#eWork', '#eIdleLines'].forEach((k) => $(k).addEventListener('focusout', () => setTimeout(() => { if(entry === e && $('#eWork')) refreshEntryValues(); }, 0)));
+  // idle lines and machines. build 5.1: rework is not idle time: the engineer marks it when he checks the report
+  $('#eAddIdle').addEventListener('click', () => pickTiles(t('pick_idle'), state.data.idle_reasons.filter((x) => x.key !== 'rework'), 'idle', (id) => {
     e.idle.push({ reason_id: id, workers: '', hours: '', note: '', trades: {}, mt: {} }); saveDraft(); drawIdle(); updateSum();
     const ins = $$('#eIdleLines [data-k=hours]'); if(ins.length) ins[ins.length - 1].focus(); }));
   $('#eAddEquip').addEventListener('click', () => pickTiles(t('pick_equipment'), state.data.equipment || [], 'equipment', (id) => {
@@ -1761,18 +1862,18 @@ function bindEntry(){
   $('#eIdleLines').addEventListener('input', (ev) => {
     const box = ev.target.closest('[data-i]'); if(!box) return; const x = e.idle[+box.dataset.i]; if(!x) return;
     if(ev.target.dataset.itick){ const id = ev.target.dataset.itick;
-      if(ev.target.checked){ x.trades = Object.assign({}, x.trades, { [id]: crewMap(e)[id] || 0 }); x.mt = Object.assign({}, x.mt); delete x.mt[id]; delete x.untick; }
-      else { x.trades = Object.assign({}, x.trades); delete x.trades[id]; if(!Object.keys(x.trades).length) x.untick = true; }
+      if(ev.target.checked){ x.pick[id] = true; delete x.mt[id]; delete x.tt[id]; delete x.untick; }
+      else { delete x.pick[id]; delete x.mt[id]; delete x.tt[id]; if(!Object.keys(x.pick).length) x.untick = true; }
       ev.target.closest('.it').classList.toggle('on', ev.target.checked); saveDraft(); updateSum(); return; }
     if(ev.target.dataset.it){ const id = ev.target.dataset.it;
-      x.trades = Object.assign({}, x.trades, { [id]: Math.max(0, parseInt(ev.target.value, 10) || 0) }); x.mt = Object.assign({}, x.mt, { [id]: true }); saveDraft(); updateSum(); return; }
+      const v = Math.max(0, parseInt(ev.target.value, 10) || 0); if(v === crewMap(e)[id]){ delete x.mt[id]; delete x.tt[id]; } else { x.mt[id] = true; x.tt[id] = v; } saveDraft(); updateSum(); return; }
     lineInput(() => e.idle)(ev);
   });
   $('#eIdleLines').addEventListener('click', lineDel(() => e.idle, drawIdle));
   $('#eEquip').addEventListener('input', lineInput(() => e.equipment));
   $('#eEquip').addEventListener('click', lineDel(() => e.equipment, drawEquip));
 
-  $('#eRem').addEventListener('input', (ev) => { e.remarks = ev.target.value; saveDraft(); });
+  $('#eRem').addEventListener('input', (ev) => { e.remarks = ev.target.value; saveDraft(); drawGaps(); });
   $('#ePhotoIn').addEventListener('change', async (ev) => {
     for(const f of ev.target.files){ if((e.photos || []).length >= MAX_FILES){ toast(t('max_photos', { n: MAX_FILES })); break; } try{ e.photos.push(await shrinkPhoto(f)); }catch(x){ toast(t('photo_failed')); } }
     ev.target.value = ''; saveDraft(); drawPhotos();
@@ -1809,6 +1910,68 @@ async function copyYesterday(){
     saveDraft(); renderEntry(); toast(t('copied_from', { d: fmtDate(p.report_date) }));
   }catch(e){ toast(errText(e)); }
 }
+/* build 4.8: a foreman can always send. entryGaps lists what is missing or does not add up (the database works out the
+   same list); it is shown above Send, and the engineer completes it before he approves. The full checks still stop a
+   report nobody else would complete: the engineer's or manager's own, and one an engineer is completing. */
+const SOFT_GAPS = new Set(['photo', 'remark', 'idle_other']);   // these do not touch the figures
+const strictEntry = (e) => !!e.complete || can('manager_report') || can('area_report');
+function entryGaps(e){
+  autoFill(e);
+  const c = calcEntry(e), out = [], crew = Object.fromEntries(crewTradeList(e)), ls = lateLines(e);
+  const add = (code, err, x) => out.push(Object.assign({ code, err }, x));
+  // who worked longer or shorter
+  const per = {}, late = (e.late || []).filter(lateUsed);
+  late.forEach((x) => { per[x.trade_id] = (per[x.trade_id] || 0) + (+x.workers || 0); });
+  const badLate = late.some((x) => { const h = (x.dir === 'less' ? -1 : 1) * +x.hours;
+    return !x.trade_id || !(+crew[x.trade_id] > 0) || !(+x.workers >= 1) || !(+x.hours >= 0.5) || +x.hours > 12 || c.hrs + h > 24 || c.hrs + h < 0.5; }) || Object.entries(per).some(([id, n]) => n > +crew[id]);
+  const dayMax = badLate ? c.hrs : c.maxH;   // a wrong longer line is not counted
+  e.work.forEach((w, i) => {
+    if(!w.activity_id) return;
+    const x = { activity_id: w.activity_id, line: i + 1 };
+    if(!(+w.quantity > 0)) add('quantity', t('e_WORK_LINE_INCOMPLETE'), x);
+    if(!(+w.workers > 0)) add('workers', t('e_WORK_LINE_INCOMPLETE'), x);
+    else if(w.hours !== '' && w.hours != null && (+w.hours < 0.5 || +w.hours > dayMax)) add('hours', t('e_WORK_HOURS'), x);
+    if(+w.workers > 0 && multiTrade(e) && (lineTradesSum(w) !== +w.workers || Object.entries(w.trades || {}).some(([id, n]) => +n > 0 && !(+n <= +crew[id])))) add('trades', t('e_WORK_TRADES'), x);
+  });
+  if(badLate) add('late', t('e_BAD_LATE'));
+  e.idle.forEach((x, i) => {
+    if(!Object.values(x.trades || {}).some((n) => +n > 0)) add('idle', t('e_IDLE_TRADE'), { line: i + 1, reason_id: x.reason_id });
+    else if(!(+x.hours >= 0.25) || +x.hours > dayMax) add('idle', t('e_IDLE_LINE_INCOMPLETE'), { line: i + 1, reason_id: x.reason_id });
+  });
+  // the sums, once every line is right by itself
+  if(!out.some((g) => g.code !== 'quantity')){
+    const over = multiTrade(e) && Object.keys(crew).some((id) => {
+      const mh = e.work.reduce((a, w) => a + (+(w.trades || {})[id] || 0) * ((w.th || {})[id] != null ? +w.th[id] : +w.hours > 0 ? +w.hours : c.hrs), 0)
+        + e.idle.reduce((a, x) => a + (+(x.trades || {})[id] || 0) * (+x.hours || 0), 0);
+      return mh > +crew[id] * c.hrs + ls.filter((x) => x.trade_id === id).reduce((a, x) => a + (x.dir === 'less' ? -1 : 1) * x.workers * x.hours, 0) + 0.01;
+    });
+    if(c.workMh + c.idleMh > c.mh + 0.01) add('hours_over', t(c.workMh > c.mh + 0.01 ? 'e_TOO_MANY_ON_WORK' : 'e_TOO_MANY_HOURS'), { n: num(c.workMh + c.idleMh - c.mh, 1) });
+    else if(over) add('trade_hours', t('e_WORK_TRADES_HOURS'));
+    else if(c.gap > 0.05) add('hours_short', t('e_UNBOOKED_HOURS_N', { n: num(c.gap, 1) }), { n: num(c.gap, 1) });
+  }
+  if(e.idle.some((x) => { const r = reasonById(x.reason_id); return r && r.key === 'other' && (x.note || '').trim().length < 3; })) add('idle_other', t('e_IDLE_OTHER_NEEDED'));
+  if(e.equipment.some((x) => (+x.hours_used || 0) + (+x.hours_idle || 0) > 24 || !(+x.units >= 1) || +x.units > 50)) add('equip', t('e_EQUIP_HOURS'));
+  const st = siteSettings();
+  if(st.idle_remark_pct && c.mh && c.idleMh * 100 / c.mh > st.idle_remark_pct && (e.remarks || '').trim().length < 3) add('remark', t('e_REMARKS_NEEDED_IDLE'));
+  if(st.photos_required && !(e.photos || []).length && !e.has_files) add('photo', t('e_PHOTO_NEEDED'));
+  return out;
+}
+// One gap in words, for the form, the report and the follow-up list.
+function gapText(g){
+  const a = g.activity_id && actById(g.activity_id), r = g.reason_id && reasonById(g.reason_id);
+  return t('gap_' + g.code, { a: a ? L(a.labels, a.key) : t('activity'), n: g.n == null ? '' : num(g.n, 1) }) + (g.code === 'idle' && r ? ' (' + L(r.labels, r.key) + ')' : '');
+}
+const gapList = (gaps) => '<ul class="gaps">' + [...new Set(gaps.map(gapText))].map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul>';
+function drawGaps(){
+  const el = $('#eGaps'); if(!el || !entry) return;
+  const e = entry, group = e.mode === 'new' ? groupMembers(e) : [e];
+  const list = group.filter((x) => menOf(x) > 0).map((x) => [x, entryGaps(x)]).filter(([, g]) => g.length);
+  if(!list.length){ el.innerHTML = ''; return; }
+  const strict = strictEntry(e);
+  el.innerHTML = '<div class="banner" id="eGapBox"><b>' + (strict ? '✏️ ' + esc(t('gaps_strict')) : '✓ ' + esc(t('gaps_can_send'))) + '</b>' + (strict ? '' : '<br>' + esc(t('gaps_engineer'))) +
+    list.map(([x, g]) => (group.length > 1 ? '<p style="margin:6px 0 0"><b>' + esc(agName(x)) + '</b></p>' : '') + gapList(g)).join('') + '</div>';
+}
+// What stops a report from being sent at all.
 function entryProblems(e){
   autoFill(e);
   const c = calcEntry(e);
@@ -1816,53 +1979,26 @@ function entryProblems(e){
   if(!e.report_date) return t('v_date');
   if(c.hrs <= 0) return t('v_hours');
   if(c.workers < 1) return t('e_NO_WORKERS');
-  if(e.work.some((w) => !w.activity_id || !(+w.quantity > 0) || !(+w.workers > 0))) return t('e_WORK_LINE_INCOMPLETE');
-  if(e.work.some((w) => w.hours !== '' && w.hours != null && (+w.hours < 0.5 || +w.hours > c.maxH))) return t('e_WORK_HOURS');
-  if(multiTrade(e)){
-    const crew = Object.fromEntries(crewTradeList(e));
-    if(e.work.some((w) => !lineTradesSum(w) || lineTradesSum(w) !== +w.workers || Object.entries(w.trades || {}).some(([id, n]) => +n > 0 && !(+n <= +crew[id])))) return t('e_WORK_TRADES');
-    const one = Object.keys(crew).length === 1 ? Object.keys(crew)[0] : null, ls = lateLines(e);
-    for(const id of Object.keys(crew)){
-      const mh = e.work.reduce((a, w) => a + (+(w.trades || {})[id] || 0) * ((w.th || {})[id] != null ? +w.th[id] : +w.hours > 0 ? +w.hours : c.hrs), 0)
-        + e.idle.reduce((a, x) => a + (+(x.trades || {})[id] || 0) * (+x.hours || 0), 0);
-      const has = +crew[id] * c.hrs + ls.filter((x) => x.trade_id === id).reduce((a, x) => a + (x.dir === 'less' ? -1 : 1) * x.workers * x.hours, 0);
-      if(mh > has + 0.01) return t('e_WORK_TRADES_HOURS');
-    }
-  }
-  { const crew = Object.fromEntries(crewTradeList(e)), per = {};
-    for(const x of (e.late || []).filter(lateUsed)){
-      const h = (x.dir === 'less' ? -1 : 1) * +x.hours;
-      if(!x.trade_id || !(+crew[x.trade_id] > 0) || !(+x.workers >= 1) || !(+x.hours >= 0.5) || +x.hours > 12 || c.hrs + h > 24 || c.hrs + h < 0.5) return t('e_BAD_LATE');
-      per[x.trade_id] = (per[x.trade_id] || 0) + +x.workers;
-    }
-    if(Object.entries(per).some(([id, n]) => n > +crew[id])) return t('e_BAD_LATE'); }
-  if(c.workMh > c.mh + 0.01) return t('e_TOO_MANY_ON_WORK');
-
-  if(e.idle.some((x) => !Object.values(x.trades || {}).some((n) => +n > 0))) return t('e_IDLE_TRADE');
-  if(e.idle.some((x) => !(+x.workers > 0) || !(+x.hours >= 0.25) || +x.hours > c.maxH)) return t('e_IDLE_LINE_INCOMPLETE');
-  if(e.idle.some((x) => { const r = reasonById(x.reason_id); return r && r.key === 'other' && (x.note || '').trim().length < 3; })) return t('e_IDLE_OTHER_NEEDED');
-  if(c.workMh + c.idleMh > c.mh + 0.01) return t('e_TOO_MANY_HOURS');
-  if(c.gap > 0.05) return t('e_UNBOOKED_HOURS_N', { n: num(c.gap, 1) });
-  if(e.equipment.some((x) => (+x.hours_used || 0) + (+x.hours_idle || 0) > 24 || !(+x.units >= 1))) return t('e_EQUIP_HOURS');
-  const st = siteSettings();
-  if(st.idle_remark_pct && c.mh && c.idleMh * 100 / c.mh > st.idle_remark_pct && (e.remarks || '').trim().length < 3) return t('e_REMARKS_NEEDED_IDLE');
-  if(st.photos_required && !(e.photos || []).length && !e.has_files) return t('e_PHOTO_NEEDED');
-  if(!e.signature) return t('v_sign');
+  if(e.work.some((w) => !w.activity_id)) return t('v_activity');
+  if(strictEntry(e)){ const g = entryGaps(e)[0]; if(g) return g.err; }
+  if(!e.complete && !e.signature) return t('v_sign');
   return '';
 }
 function entryPayload(e){
   autoFill(e);
   const p = { client_id: e.client_id, id: e.id, site_id: state.siteId, report_date: e.report_date, shift: e.shift, location_id: e.location_id,
     floor: (e.floor || '').trim(), agency_id: e.agency_id || null, normal_hours: +e.normal_hours || 0, ot_hours: +e.ot_hours || 0,
-    late: lateLines(e).map((x) => ({ trade_id: x.trade_id, workers: +x.workers, hours: (x.dir === 'less' ? -1 : 1) * +x.hours })),
+    complete: e.complete ? true : undefined,
+    late: (e.late || []).filter(lateUsed).map((x) => ({ trade_id: x.trade_id || null, workers: Math.trunc(+x.workers) || 0, hours: (x.dir === 'less' ? -1 : 1) * (+x.hours || 0) })),
     remarks: e.remarks || '', attachments: (e.photos || []).length, signature: e.signature || '',
     labour: Object.entries(e.labour).filter(([, v]) => +v > 0).map(([trade_id, workers]) => ({ trade_id, workers: +workers })),
     work: e.work.map((w) => { const crew = Object.fromEntries(crewTradeList(e)), multi = Object.keys(crew).length > 1;
-      return { activity_id: w.activity_id, quantity: +w.quantity, workers: +w.workers, hours: +w.hours > 0 ? Math.round(+w.hours * 10000) / 10000 : null,
+      return { activity_id: w.activity_id, quantity: +w.quantity > 0 ? +w.quantity : null, workers: Math.trunc(+w.workers) || 0, hours: +w.hours > 0 ? Math.round(+w.hours * 10000) / 10000 : null,
         trades: multi ? Object.entries(w.trades || {}).filter(([id, n]) => +n > 0 && crew[id]).map(([trade_id, n]) => ({ trade_id, workers: +n, hours: (w.th || {})[trade_id] != null ? w.th[trade_id] : undefined })) : [] }; }),
     // build 4.6: one idle line for several trades goes as one line per trade (same cause, hours and note)
-    idle: e.idle.flatMap((x) => Object.entries(x.trades || {}).filter(([, n]) => +n > 0).map(([trade_id, n]) => ({ reason_id: x.reason_id || null, trade_id, workers: +n, hours: Math.round(+x.hours * 100) / 100, note: (x.note || '').trim() }))),
-    equipment: e.equipment.map((x) => ({ equipment_id: x.equipment_id, units: +x.units || 1, hours_used: +x.hours_used || 0, hours_idle: +x.hours_idle || 0 })) };
+    idle: e.idle.flatMap((x) => { const l = Object.entries(x.trades || {}).filter(([, n]) => +n > 0), base = { reason_id: x.reason_id || null, hours: Math.round((+x.hours || 0) * 100) / 100, note: (x.note || '').trim() };
+      return l.length ? l.map(([trade_id, n]) => Object.assign({ trade_id, workers: +n }, base)) : [Object.assign({ trade_id: null, workers: 0 }, base)]; }),   // build 4.8: no trade picked yet: still sent
+    equipment: e.equipment.map((x) => ({ equipment_id: x.equipment_id, units: Math.trunc(+x.units) || 1, hours_used: +x.hours_used || 0, hours_idle: +x.hours_idle || 0 })) };
   // build 3.7: the plant team counts plant trades and machines on this site
   if(siteSettings().plant_team){ const pt = new Set((state.data.trades || []).filter((x) => x.plant).map((x) => x.id)); p.labour = p.labour.filter((l) => !pt.has(l.trade_id)); p.equipment = []; }
   if(e.weather) p.weather = e.weather;
@@ -1870,7 +2006,7 @@ function entryPayload(e){
 }
 function showEntryProblem(e, problem, prefix){
   const err = $('#eErr'); err.textContent = (prefix ? prefix + ' ' : '') + problem;
-  (problem === t('v_sign') && $('.c-sign') ? $('.c-sign') : calcEntry(e).gap > 0.05 && $('#eCrew') ? $('#eCrew') : err).scrollIntoView({ block: 'center' });
+  (problem === t('v_sign') && $('.c-sign') ? $('.c-sign') : strictEntry(e) && calcEntry(e).gap > 0.05 && $('#eCrew') ? $('#eCrew') : err).scrollIntoView({ block: 'center' });
 }
 async function submitEntry(){
   const e = entry, err = $('#eErr'); err.textContent = '';
@@ -1908,14 +2044,14 @@ async function submitEntry(){
       }catch(x){ /* the warning is a help only */ }
     }
     // one report per contractor, sent one after the other; a section is taken off the form once it is sent
-    const codes = []; let allSent = true, cur = null;
+    const codes = []; let allSent = true, cur = null, left = 0, doneId = null;
     for(const x of group){
       cur = x;
       const pl = x === e ? payload : entryPayload(x);
       let sent = false;
       if(state.online){
         try{
-          const res = await rpc('save_report', { p: pl }); if(res.report_code) codes.push(res.report_code);
+          const res = await rpc('save_report', { p: pl }); if(res.report_code) codes.push(res.report_code); left += (res.gaps || []).length; if(x.complete) doneId = res.id;
           try{ await uploadPhotos(res.id, state.siteId, x.photos || []); }catch(y){ toast(t('photos_later')); }
           sent = true;
         }catch(y){
@@ -1929,8 +2065,8 @@ async function submitEntry(){
     if(loc && payload.floor && !(loc.floors || []).some((f) => f.toLowerCase() === payload.floor.toLowerCase())) loc.floors = (loc.floors || []).concat(payload.floor);
     store.set('wf-last-entry:' + state.siteId, { location_id: e.location_id, agency_id: e.agency_id, normal_hours: e.normal_hours, ot_hours: e.ot_hours });
     entry = null;
-    toast(!allSent ? t('saved_offline') : group.length > 1 ? t('group_sent', { n: group.length, codes: codes.join(', ') }) : codes.length ? t('sent_code', { code: codes[0] }) : t('sent'), 4000);
-    go('reg');
+    toast(!allSent ? t('saved_offline') : doneId ? t('completed_ok') : (group.length > 1 ? t('group_sent', { n: group.length, codes: codes.join(', ') }) : codes.length ? t('sent_code', { code: codes[0] }) : t('sent')) + (left ? '. ' + t('sent_gaps', { n: left }) : ''), left ? 6000 : 4000);
+    go('reg'); if(doneId) openReport(doneId);   // build 4.8: back to the report, now ready to check off
   }catch(x){
     // the sections already sent are off the form; the one that failed is shown with the reason
     const left = group.filter((y) => drafts()[dKey(y)]);
@@ -1950,12 +2086,13 @@ function regFilters(){
 const ST_ICON = { submitted: '📨', verified: '☑️', approved: '✅', returned: '↩️' };
 // build 4.6: in tables, status is one icon and efficiency one coloured figure; the legend under the table says what they mean
 const statusIcon = (s) => '<span class="st-ic" title="' + esc(t('st_' + s)) + '" aria-label="' + esc(t('st_' + s)) + '">' + (ST_ICON[s] || '') + '</span>';
-const effCell = (e, pending) => e == null ? (pending ? '<span class="badge b-none" title="' + esc(t('no_norm_set')) + '">–</span>' : '') : '<span class="eff-c ' + effClass(e) + '" title="' + esc(e >= 0.95 ? t('on_target') : e >= 0.8 ? t('slightly_low') : t('low')) + '">' + pct(e) + '</span>';
+const effCell = (e, pending) => e == null ? (pending ? '<span class="badge b-none" title="' + esc(t('no_norm_set')) + '">–</span>' : '') : '<span class="eff-c ' + effClass(e) + '" title="' + esc(effWord(e)) + '">' + pct(e) + '</span>';
 function tableLegend(withStatus){
-  return '<p class="tlegend"><span><span class="eff-c b-good">95%</span> ' + esc(t('on_target')) + ' (95%+)</span><span><span class="eff-c b-warn">88%</span> ' + esc(t('slightly_low')) + ' (80–94%)</span><span><span class="eff-c b-bad">70%</span> ' + esc(t('low')) + ' (&lt;80%)</span>' +
-    '<span><span class="badge b-none">–</span> ' + esc(t('no_norm_set')) + '</span>' +
-    (withStatus ? Object.keys(ST_ICON).map((k) => '<span>' + ST_ICON[k] + ' ' + esc(t('st_' + k)) + '</span>').join('') : '') + '</p>';
+  if(withStatus === 'st') return '<p class="ekey"><span class="ekeys">' + Object.keys(ST_ICON).map((k) => '<span>' + ST_ICON[k] + ' ' + esc(t('st_' + k)) + '</span>').join('') + '</span></p>';   // the colours are already on the page
+  return effKey(withStatus ? Object.keys(ST_ICON).map((k) => '<span>' + ST_ICON[k] + ' ' + esc(t('st_' + k)) + '</span>').join('') : '');
 }
+// build 4.8: a report sent with something missing
+const gapBadge = (n) => +n > 0 ? ' <span class="badge b-warn" data-gaps title="' + esc(t('gaps_n', { n })) + '">✏️ ' + num(n) + '</span>' : '';
 const statusBadge = (s, big) => '<span class="badge st-' + esc(s) + (big ? ' big' : '') + '"><span class="sti" aria-hidden="true">' + (ST_ICON[s] || '') + '</span> ' + esc(t('st_' + s)) + '</span>';
 function flowBar(s){
   const steps = ['submitted', 'verified', 'approved'], i = steps.indexOf(s);
@@ -1971,9 +2108,9 @@ async function renderRegister(append){
         '<div class="row" style="gap:8px">' + (inboxMode() ? '<button class="btn s" data-go="inbox">← ' + esc(t('reports_for_me')) + '</button>' : '') + (canRollups() && !inboxMode() ? '<button class="btn s" data-go="rollups">🧩 ' + esc(t('combined_reports')) + '</button>' : '') +
         (can('loc_dashboard') || can('exec_dashboard') ? '<button class="btn s" id="rDaily">📋 ' + esc(t('summary')) + '</button>' : '') +
         (can('export') ? '<button class="btn s" id="rXlsx">⬇ ' + esc(t('download')) + '</button>' : '') + '</div></div>' +
-      '<div class="filters">' +
+      '<div class="filters fbox" data-fold="regFilters"><h2>' + esc(t('filters')) + ' <small>' + esc([t({ today: 'today', yesterday: 'yesterday', week: 'this_week', month: 'this_month', last30: 'last_30', ptd: 'ptd', custom: 'custom' }[f.range]), (visible.find((l) => l.id === f.location) || {}).name, f.status && t('st_' + f.status), f.who && roleName(f.who), f.q].filter(Boolean).join(', ')) + '</small></h2>' +
         '<div class="row">' +
-          '<div class="grow"><label class="f" for="rQuick">' + esc(t('show')) + '</label><select id="rQuick">' + [['', t('all_reports')], ['todo', t('waiting_on_me')], ['mine', t('mine')], ['returned', t('st_returned')]]
+          '<div class="grow"><label class="f" for="rQuick">' + esc(t('show')) + '</label><select id="rQuick">' + [['', t('all_reports')], ['todo', t('waiting_on_me')], ['mine', t('mine')], ['returned', t('st_returned')]].concat(can('verify') || can('approve') ? [['gaps', t('to_complete')]] : [])
             .map(([k, n]) => '<option value="' + k + '"' + (f.quick === k ? ' selected' : '') + '>' + esc(n) + '</option>').join('') + '</select></div>' +
           '<div class="grow"><label class="f" for="rRange">' + esc(t('dates')) + '</label><select id="rRange">' + [['today', t('today')], ['yesterday', t('yesterday')], ['week', t('this_week')], ['month', t('this_month')], ['last30', t('last_30')], ['ptd', t('ptd')]]
             .concat(f.range === 'custom' ? [['custom', fmtDate(f.from) + (f.to && f.to !== f.from ? ' – ' + fmtDate(f.to) : '')]] : [])
@@ -2017,14 +2154,14 @@ async function renderRegister(append){
     $('#rBody').addEventListener('keydown', (e) => { if(e.key === 'Enter'){ const tr = e.target.closest('tr[data-id]'); if(tr) openReport(tr.dataset.id); } });
     const qb = $('#queued'); if(qb) qb.addEventListener('click', (e) => { const b = e.target.closest('[data-qedit]'); if(!b) return; editQueued(b.dataset.qedit); });
     const x = $('#rXlsx'); if(x) x.addEventListener('click', () => downloadMenu(x, (k) => { const fl = regQuery(f); exportData('loc', { from: fl.from, to: fl.to, locations: fl.locations }, k); }));
-    const rd = $('#rDaily'); if(rd) rd.addEventListener('click', () => openDailySummary(todayStr()));
+    const rd = $('#rDaily'); if(rd) rd.addEventListener('click', () => openSummary());
   }
   const fl = regQuery(f);
   let res;
   try{ res = await rpc('list_reports', { p_site: state.siteId, f: fl, p_offset: f.offset, p_limit: 50 }); }
   catch(e){ $('#rBody').innerHTML = '<tr><td colspan="13" class="empty">' + esc(errText(e)) + '</td></tr>'; return; }
   if(state.view !== 'reg') return;
-  const rows = res.rows.map((r) => '<tr tabindex="0" data-id="' + r.id + '">' + (isAdmin() ? '<td class="sel desk-only"><input type="checkbox" aria-label="' + esc(t('select')) + ' ' + esc(r.report_code || '') + '"></td>' : '') + '<td class="num"><b>' + esc(r.report_code || '–') + '</b></td><td class="num">' + esc(fmtDate(r.report_date)) + '</td><td>' + esc(r.location) + '<span class="phone-only" style="font-size:12px">' + (r.agency ? '👷 ' + esc(r.agency) + '<br>' : '') + whoTag('crew', r.author_role) + '</span></td><td>' + esc(r.floor) + (r.files ? ' <span class="mute" title="' + esc(t('photos_files')) + '">📎' + r.files + '</span>' : '') + '</td><td class="n num">' + num(r.workers) + '</td><td><span class="desk-only">' + effCell(r.eff, r.norm_pending) + '</span><span class="phone-only">' + effBadge(r.eff, r.norm_pending) + '</span></td><td><span class="desk-only">' + statusIcon(r.status) + '</span><span class="phone-only">' + statusBadge(r.status, true) + '</span>' + (r.late ? ' <span class="badge b-warn">' + esc(t('late')) + '</span>' : '') + (r.return_note ? '<br><small class="sent-back-sig">↩️ ' + esc(r.return_note) + '</small>' : '') + '</td>' +
+  const rows = res.rows.map((r) => '<tr tabindex="0" data-id="' + r.id + '">' + (isAdmin() ? '<td class="sel desk-only"><input type="checkbox" aria-label="' + esc(t('select')) + ' ' + esc(r.report_code || '') + '"></td>' : '') + '<td class="num"><b>' + esc(r.report_code || '–') + '</b></td><td class="num">' + esc(fmtDate(r.report_date)) + '</td><td>' + esc(r.location) + '<span class="phone-only" style="font-size:12px">' + (r.agency ? '👷 ' + esc(r.agency) + '<br>' : '') + whoTag('crew', r.author_role) + '</span></td><td>' + esc(r.floor) + (r.files ? ' <span class="mute" title="' + esc(t('photos_files')) + '">📎' + r.files + '</span>' : '') + '</td><td class="n num">' + num(r.workers) + '</td><td><span class="desk-only">' + effCell(r.eff, r.norm_pending) + '</span><span class="phone-only">' + effBadge(r.eff, r.norm_pending) + '</span></td><td><span class="desk-only">' + statusIcon(r.status) + '</span><span class="phone-only">' + statusBadge(r.status, true) + '</span>' + gapBadge(r.gaps) + (r.late ? ' <span class="badge b-warn">' + esc(t('late')) + '</span>' : '') + (r.return_note ? '<br><small class="sent-back-sig">↩️ ' + esc(r.return_note) + '</small>' : '') + '</td>' +
     '<td class="wide">' + esc(t(r.shift)) + '</td><td class="n num wide">' + num(r.manhours, 1) + '</td><td class="n num wide">' + (r.lost ? num(r.lost, 1) : '') + '</td><td class="wide">' + esc(r.agency || '') + '</td><td class="wide">' + esc(r.author_name) + '<br>' + whoTag('crew', r.author_role) + '</td></tr>').join('');
   if(append) $('#rBody').insertAdjacentHTML('beforeend', rows);
   else $('#rBody').innerHTML = rows || '<tr><td colspan="13" class="empty">' + esc(t('no_reports')) + '</td></tr>';
@@ -2040,6 +2177,7 @@ function regQuery(f){
   if(f.quick === 'mine') q.mine = true;
   if(f.quick === 'returned') q.status = 'returned';
   if(f.quick === 'todo') q.todo = true;
+  if(f.quick === 'gaps') q.gaps = true;
   return q;
 }
 function queuedHtml(){
@@ -2058,28 +2196,32 @@ function editQueued(clientId){
   entry = normEntry({ client_id: p.client_id, id: p.id, site_id: state.siteId, report_date: p.report_date, shift: p.shift, location_id: p.location_id, floor: p.floor,
     agency_id: p.agency_id || '', normal_hours: p.normal_hours, ot_hours: p.ot_hours, late: Array.isArray(p.late) ? p.late.map((x) => ({ trade_id: x.trade_id, dir: +x.hours < 0 ? 'less' : 'more', workers: x.workers, hours: Math.abs(x.hours) })) : undefined,
     late_workers: p.late_workers || '', late_hours: p.late_hours ? Math.abs(p.late_hours) : '', late_dir: +p.late_hours < 0 ? 'less' : 'more', late_trade_id: p.late_trade_id || '', remarks: p.remarks, weather: p.weather || null,
-    idle: p.idle ? p.idle.map((x) => Object.assign({}, x, { reason_id: x.reason_id || '' })) : undefined,
+    idle: p.idle ? p.idle.map((x) => Object.assign({}, x, { reason_id: x.reason_id || '', hours: x.hours || '' })) : undefined,
     idle_workers: p.idle_workers, idle_reason_id: p.idle_reason_id || '', idle_other: p.idle_other || '',
     equipment: (p.equipment || []).map((x) => Object.assign({}, x)),
     labour: Object.fromEntries(p.labour.map((l) => [l.trade_id, l.workers])), work: p.work.map((w) => Object.assign({}, w, { hours: w.hours ?? '' })),
-    photos: item.photos || [], signature: p.signature || '', mode: p.id ? 'edit' : 'new' });
+    checkAutoHours: true, photos: item.photos || [], signature: p.signature || '', complete: p.complete || undefined, mode: p.id ? 'edit' : 'new' });
   setQueue(queue().filter((x) => x.payload.client_id !== clientId));
   saveDraft(); go('new');
 }
 /* --------------------------------------------------------- report detail */
-async function openReport(id){
+async function openReport(id, toWork){
   let d;
   const m = openModal('<p class="empty">' + esc(t('loading')) + '</p>', null, { noFocus: true });
   try{ d = await rpc('get_report', { p_report: id }); }catch(e){ m.box.innerHTML = '<div class="mhead"><h2></h2><button class="close" data-close>×</button></div><p class="err">' + esc(errText(e)) + '</p>'; return; }
   const r = d.report, can_ = d.can || {};
   const hrs = (+r.normal_hours) + (+r.ot_hours);
-  const STEP = { submit: t('ev_submit'), edit: t('ev_edit'), resubmit: t('ev_resubmit'), verify: t('ev_verify'), approve: t('ev_approve'), verify_approve: t('ev_verify_approve'), return: t('ev_return'), reopen: t('ev_reopen') };
+  const STEP = { submit: t('ev_submit'), edit: t('ev_edit'), resubmit: t('ev_resubmit'), verify: t('ev_verify'), approve: t('ev_approve'), verify_approve: t('ev_verify_approve'), return: t('ev_return'), reopen: t('ev_reopen'), complete: t('ev_complete') };
+  const gaps = r.gaps || [];
   m.box.innerHTML =
     printHead(t('daily_report') + (r.report_code ? ' ' + r.report_code : ''), esc(r.location + (r.floor ? ' · ' + r.floor : '') + ' · ' + fmtDate(r.report_date) + ' · ' + t(r.shift)), t('location')) +
     '<div class="mhead"><h2>' + (r.report_code ? '<span class="num" style="color:var(--red)">' + esc(r.report_code) + '</span> ' : '') + esc(r.location) + (r.floor ? ' · ' + esc(r.floor) : '') + '</h2><button class="close noprint" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
     '<p style="margin:-4px 0 6px">' + esc(fmtDate(r.report_date)) + ' · ' + esc(t(r.shift)) + ' · ' + statusBadge(r.status) + (r.self_approved ? ' <span class="badge b-good" title="' + esc(t('h_self_approved')) + '">' + esc(t('self_approved')) + '</span>' : '') + (r.late ? ' <span class="badge b-warn">' + esc(t('late')) + '</span>' : '') + '</p>' + flowBar(r.status) +
     '<p class="contractor-line">👷 ' + esc(t('agency')) + ': <b>' + esc(r.agency || t('no_contractor')) + '</b></p>' +
     '<p class="mute">' + esc(t('reported_by')) + ': <b>' + esc(r.author_name) + '</b></p>' +
+    // build 4.8: what the foreman could not give, and one button to complete it
+    (gaps.length ? '<div class="banner" id="dGaps"><b>✏️ ' + esc(t(can_.complete ? 'gaps_for_you' : 'gaps_for_engineer')) + '</b>' + gapList(gaps) + (r.incomplete ? '<small class="mute">' + esc(t('gaps_eff_note')) + '</small>' : '') +
+      (can_.complete ? '<div class="noprint" style="margin-top:8px"><button class="btn p" data-act="complete">✏️ ' + esc(t('complete_report')) + '</button></div>' : '') + '</div>' : '') +
     // build 4.0: another report for the same place, day and floor claims the same activity
     sentBackBanner(d.events, r.status) +
     ((d.same_work || []).length ? '<div class="banner" style="border-color:var(--rose)">⚠️ <b>' + esc(t('same_work_h')) + '</b> ' +
@@ -2087,24 +2229,24 @@ async function openReport(id){
       '<br><span class="mute">' + esc(t('same_work_help')) + '</span></div>' : '') +
     (r.weather ? wxHtml(r.weather, true) : '') +
     '<div class="kpis">' +
-      '<div class="kpi hero"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(d.eff) + '</b>' + effNote(d.eff, (d.work || []).length) + '</div>' +
+      '<div class="kpi hero lv-' + effClass(d.eff) + '"><span>' + esc(t('k_eff')) + '</span>' + effBig(d.eff) + effNote(d.eff, (d.work || []).length, r.incomplete) + '</div>' +
       '<div class="kpi"><span>' + esc(t('workers')) + '</span><b class="num">' + num(r.workers) + '</b></div>' +
       '<div class="kpi"><span>' + esc(t('hours')) + '</span><b class="num">' + num(r.normal_hours, 1) + (+r.ot_hours ? ' + ' + num(r.ot_hours, 1) : '') + '</b><small>' + esc(t('normal_plus_ot')) + '</small>' +
         (d.late || []).map((x) => '<small>' + esc(num(x.workers) + ' ' + L(x.labels, x.key) + ' ' + (+x.hours < 0 ? '−' : '+') + num(Math.abs(x.hours), 1) + ' h') + '</small>').join('') + '</div>' +
       '<div class="kpi"><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(r.paid_mh != null ? +r.paid_mh : r.workers * hrs, 1) + '</b>' +
-        ((d.late || []).length ? '<small>' + esc(num(r.workers) + ' × ' + num(hrs, 1) + ' ' + t('late_plus_extra', { n: (() => { const m = d.late.reduce((a, x) => a + x.workers * x.hours, 0); return (m < 0 ? '−' : '+') + num(Math.abs(m), 1); })() })) + '</small>' : '') + '</div></div>' +
-    '<div class="card"><h2>' + esc(t('step_labour')) + '</h2><table><tbody>' + d.labour.map((l) => '<tr><td>' + picSpan('trade', l.key) + esc(L(l.labels, l.key)) + '</td><td class="n num">' + num(l.workers) + '</td></tr>').join('') + '</tbody></table></div>' +
-    '<div class="card"><h2>' + esc(t('step_work')) + '</h2>' + (d.work.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('quantity')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('hours')) + '</th>' + (seesNorms() ? '<th class="n">' + esc(t('target')) + '</th>' : '') + '<th>' + esc(t('eff_short')) + '</th></tr></thead><tbody>' +
-      d.work.map((w) => '<tr><td>' + picSpan('activity', w.key) + esc(L(w.labels, w.key)) + ((w.trades || []).length ? '<br><small class="mute">' + w.trades.map((y) => esc(num(y.workers) + ' ' + L(y.labels, y.key))).join(' · ') + '</small>' : '') + '</td><td class="n num">' + num(w.quantity, 2) + ' ' + esc(w.unit) + '</td><td class="n num">' + num(w.workers) + '</td><td class="n num">' + num(w.hours, 1) + '</td>' + (seesNorms() ? '<td class="n num">' + (w.target == null ? '–' : num(w.target, 1)) + '</td>' : '') + '<td>' + effBadge(w.eff, w.rate == null) + '</td></tr>').join('') +
-      '</tbody></table></div>' : '<p class="mute">' + esc(t('no_work_yet')) + '</p>') + '</div>' +
-    '<div class="card"><h2>⏸️ ' + esc(t('step_idle_b3')) + '</h2>' + ((d.idle || []).length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('idle_cause')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('hours')) + '</th><th class="n">' + esc(t('lost_mh_short')) + '</th></tr></thead><tbody>' +
+        ((d.late || []).length ? '<small>' + esc(num(r.workers) + ' × ' + num(hrs, 1) + ' ' + t('late_plus_extra', { n: (() => { const m = d.late.reduce((a, x) => a + x.workers * x.hours, 0); return (m < 0 ? '−' : '+') + num(Math.abs(m), 1); })() })) + '</small>' : '') + '</div></div>' + effKey() +
+    '<div class="card" data-fold="rLab"><h2>' + esc(t('step_labour')) + ' <small>' + num(r.workers) + ' ' + esc(t('workers')) + '</small></h2><table><tbody>' + d.labour.map((l) => '<tr><td>' + picSpan('trade', l.key) + esc(L(l.labels, l.key)) + '</td><td class="n num">' + num(l.workers) + '</td></tr>').join('') + '</tbody></table></div>' +
+    '<div class="card" id="dWork" data-fold="rWork" data-unfolded><h2>' + esc(t('step_work')) + ' <small>' + actsShort(d.work) + '</small></h2>' + (d.work.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('quantity')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('hours')) + '</th>' + (seesNorms() ? '<th class="n">' + esc(t('target')) + '</th>' : '') + '<th>' + esc(t('eff_short')) + '</th></tr></thead><tbody>' +
+      d.work.map((w) => '<tr><td>' + picSpan('activity', w.key) + esc(L(w.labels, w.key)) + ((w.trades || []).length ? '<br><small class="mute">' + w.trades.map((y) => esc(num(y.workers) + ' ' + L(y.labels, y.key))).join(' · ') + '</small>' : '') + '</td><td class="n num">' + (w.quantity == null ? '<span class="badge b-warn">?</span>' : num(w.quantity, 2)) + ' ' + esc(w.unit) + '</td><td class="n num">' + num(w.workers) + '</td><td class="n num">' + num(w.hours, 1) + '</td>' + (seesNorms() ? '<td class="n num">' + (w.target == null ? '–' : num(w.target, 1)) + '</td>' : '') + '<td>' + effBadge(w.eff, w.rate == null) + '</td></tr>').join('') +
+      '</tbody></table></div>' + d.work.map((w) => normMixRow(w, d.labour) + reworkRow(w, can_.rework)).join('') : '<p class="mute">' + esc(t('no_work_yet')) + '</p>') + '</div>' +
+    '<div class="card" data-fold="rIdle"><h2>⏸️ ' + esc(t('step_idle_b3')) + ' <small>' + num((d.idle || []).reduce((n, x) => n + +x.lost, 0), 1) + ' ' + esc(t('manhrs')) + '</small></h2>' + ((d.idle || []).length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('idle_cause')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('hours')) + '</th><th class="n">' + esc(t('lost_mh_short')) + '</th></tr></thead><tbody>' +
         d.idle.map((x) => '<tr><td>' + picSpan('idle', x.key) + esc(x.key ? L(x.labels, x.key) : t('idle_no_reason')) + (x.trade_key ? '<br><b>' + esc(L(x.trade_labels, x.trade_key)) + '</b>' : '') + (x.note ? '<br><span class="mute">' + esc(x.note) + '</span>' : '') + '</td><td class="n num">' + num(x.workers) + '</td><td class="n num">' + num(x.hours, 1) + '</td><td class="n num"><b>' + num(x.lost, 1) + '</b></td></tr>').join('') +
         '</tbody></table></div>' : '<p class="mute" style="margin:0">' + esc(t('no_idle')) + '</p>') + '</div>' +
-    ((d.equipment || []).length ? '<div class="card"><h2>🏗️ ' + esc(t('step_equipment')) + '</h2><div class="scroll"><table><thead><tr><th>' + esc(t('equipment')) + '</th><th class="n">' + esc(t('units')) + '</th><th class="n">' + esc(t('hours_working')) + '</th><th class="n">' + esc(t('hours_standing')) + '</th></tr></thead><tbody>' +
+    ((d.equipment || []).length ? '<div class="card" data-fold="rEquip"><h2>🏗️ ' + esc(t('step_equipment')) + cnt(d.equipment.length) + '</h2><div class="scroll"><table><thead><tr><th>' + esc(t('equipment')) + '</th><th class="n">' + esc(t('units')) + '</th><th class="n">' + esc(t('hours_working')) + '</th><th class="n">' + esc(t('hours_standing')) + '</th></tr></thead><tbody>' +
         d.equipment.map((x) => '<tr><td>' + picSpan('equipment', x.key) + esc(L(x.labels, x.key)) + '</td><td class="n num">' + num(x.units) + '</td><td class="n num">' + num(x.hours_used, 1) + '</td><td class="n num">' + num(x.hours_idle, 1) + '</td></tr>').join('') + '</tbody></table></div></div>' : '') +
-    '<div class="card"><h2>📝 ' + esc(t('step_notes')) + '</h2>' + (r.remarks ? '<p style="white-space:pre-wrap;margin:0">' + esc(r.remarks) + '</p>' : '<p class="mute" style="margin:0">' + esc(t('no_remarks')) + '</p>') +
+    '<div class="card" data-fold="rNotes"><h2>📝 ' + esc(t('step_notes')) + ((d.photos || []).length ? ' <small>📎 ' + num(d.photos.length) + '</small>' : '') + '</h2>' + (r.remarks ? '<p style="white-space:pre-wrap;margin:0">' + esc(r.remarks) + '</p>' : '<p class="mute" style="margin:0">' + esc(t('no_remarks')) + '</p>') +
       '<div class="photos" id="dPhotos" style="margin-top:8px"></div><div class="files" id="dFiles"></div></div>' +
-    '<div class="card signoffs"><h2>' + esc(t('signoffs')) + '</h2><div class="scroll"><table><thead><tr><th>' + esc(t('step')) + '</th><th>' + esc(t('name')) + '</th><th>' + esc(t('signature')) + '</th><th>' + esc(t('date_time')) + '</th><th>' + esc(t('comment')) + '</th></tr></thead><tbody>' +
+    '<div class="card signoffs" data-fold="rSign"><h2>' + esc(t('signoffs')) + cnt(d.events.length) + '</h2><div class="scroll"><table><thead><tr><th>' + esc(t('step')) + '</th><th>' + esc(t('name')) + '</th><th>' + esc(t('signature')) + '</th><th>' + esc(t('date_time')) + '</th><th>' + esc(t('comment')) + '</th></tr></thead><tbody>' +
       d.events.map((ev) => '<tr><td><b>' + esc(STEP[ev.action] || ev.action) + '</b></td><td>' + esc(ev.name) + '<br><span class="mute">' + esc(roleName(ev.role)) + '</span></td><td>' + sigCell(ev) + '</td><td class="num">' + esc(fmtTime(ev.at)) + '</td><td>' + esc(ev.comment) + '</td></tr>').join('') +
       '</tbody></table></div></div>' +
     '<div class="card" id="dCom"></div>' +
@@ -2120,6 +2262,7 @@ async function openReport(id){
       '<button class="btn grow" data-act="print">🖨 ' + esc(t('print_pdf')) + '</button>' +
       (isAdmin() ? '<button class="btn d grow" data-act="delete">🗑 ' + esc(t('delete')) + '</button>' : '') + '</div>';
   drawComments($('#dCom', m.box), { report_id: r.id });
+  if(toWork) $('#dWork', m.box).scrollIntoView({ block: 'center' });   // build 5.1: back where the rework was marked
   // photos: private, so each gets a short-lived link
   // files: listed straight away, each opens through its own short-lived link
   const files = d.photos.filter((p) => !/^image\//.test(p.mime || 'image/jpeg'));
@@ -2132,6 +2275,8 @@ async function openReport(id){
     const fb = e.target.closest('[data-open]');
     if(fb){ const w = window.open('', '_blank'); const { data } = await sb.storage.from('report-photos').createSignedUrl(fb.dataset.open, 600).catch(() => ({}));
       if(data && data.signedUrl){ if(w) w.location = data.signedUrl; else location.href = data.signedUrl; } else { if(w) w.close(); toast(t('e_OFFLINE')); } return; }
+    const rw = e.target.closest('[data-rework]');
+    if(rw){ reworkForm(r, d.work.find((w) => w.work_id === rw.dataset.rework), () => { m.close(); openReport(r.id, true); }); return; }
     const b = e.target.closest('[data-act]'); if(!b) return;
     const a = b.dataset.act;
     if(a === 'print'){ document.body.classList.add('printing-modal'); window.print(); setTimeout(() => document.body.classList.remove('printing-modal'), 500); return; }
@@ -2147,25 +2292,92 @@ async function openReport(id){
         normal_hours: r.normal_hours, ot_hours: r.ot_hours, weather: r.weather || null, agency_id: '' });
       entry.site_id = state.siteId; saveDraft(); m.close(); go('new'); toast(t('another_contractor_toast')); return;
     }
-    if(a === 'edit'){
+    if(a === 'edit' || a === 'complete'){
+      // build 4.8: with gaps, the lines come back just as they were sent, right or wrong
+      const raw = gaps.length && r.sent_as ? r.sent_as : null, dl = raw ? raw.late || [] : d.late || [], di = raw ? raw.idle || [] : d.idle || [], de = raw ? raw.equipment || [] : d.equipment || [];
+      const dw = raw ? (raw.work || []).map((w) => Object.assign({}, w, { own_hours: w.hours })) : d.work;
       const ret = [...d.events].reverse().find((ev) => ev.action === 'return' || ev.action === 'reopen');
       entry = { client_id: r.client_id, id: r.id, site_id: state.siteId, report_date: r.report_date, shift: r.shift, location_id: r.location_id, floor: r.floor,
         agency_id: r.agency_id || '', normal_hours: r.normal_hours, ot_hours: r.ot_hours, weather: r.weather || null,
-        late: (d.late || []).map((x) => ({ trade_id: x.trade_id, dir: +x.hours < 0 ? 'less' : 'more', workers: x.workers, hours: Math.abs(x.hours) })),
+        late: dl.map((x) => ({ trade_id: x.trade_id || '', dir: +x.hours < 0 ? 'less' : 'more', workers: x.workers, hours: Math.abs(x.hours) })),
+        complete: a === 'complete' || undefined, author_name: r.author_name,
         // build 4.6: lines with the same cause, hours and note come back as one line with their trades
-        idle: (d.idle || []).reduce((a, x) => { const k = (x.reason_id || '') + '|' + x.hours + '|' + (x.note || ''), f = a.find((y) => y.k === k);
+        idle: di.reduce((a, x) => { const k = (x.reason_id || '') + '|' + x.hours + '|' + (x.note || ''), f = a.find((y) => y.k === k);
           if(f && x.trade_id && !(x.trade_id in f.trades)){ f.trades[x.trade_id] = x.workers; f.mt[x.trade_id] = true; }
-          else a.push({ k, reason_id: x.reason_id || '', hours: x.hours, note: x.note || '', trades: x.trade_id ? { [x.trade_id]: x.workers } : {}, mt: x.trade_id ? { [x.trade_id]: true } : {}, workers: x.workers });
+          else a.push({ k, reason_id: x.reason_id || '', hours: x.hours || '', note: x.note || '', trades: x.trade_id ? { [x.trade_id]: x.workers } : {}, mt: x.trade_id ? { [x.trade_id]: true } : {}, workers: x.workers });
           return a; }, []).map((x) => { delete x.k; return x; }),
         checkAutoHours: true,
-        equipment: (d.equipment || []).map((x) => ({ equipment_id: x.equipment_id, units: x.units, hours_used: x.hours_used, hours_idle: x.hours_idle })),
+        equipment: de.map((x) => ({ equipment_id: x.equipment_id, units: x.units, hours_used: x.hours_used, hours_idle: x.hours_idle })),
         has_files: d.photos.length > 0, remarks: r.remarks, labour: Object.fromEntries(d.labour.map((l) => [l.trade_id, l.workers])),
-        work: d.work.map((w) => ({ activity_id: w.activity_id, quantity: w.quantity, workers: w.workers, hours: w.own_hours ?? '', trades: Object.fromEntries((w.trades || []).map((y) => [y.trade_id, y.workers])) })), photos: [], mode: 'edit',
+        work: dw.map((w) => ({ activity_id: w.activity_id, quantity: w.quantity ?? '', workers: w.workers || '', hours: w.own_hours ?? '', trades: Object.fromEntries((w.trades || []).map((y) => [y.trade_id, y.workers])) })), photos: [], mode: 'edit',
         return_comment: r.status === 'returned' && ret ? ret.name + ': ' + ret.comment : '' };
       saveDraft(); m.close(); go('new'); return;
     }
     signOff(r, a, () => { m.close(); openReport(r.id); if(state.view === 'reg') renderRegister(); });
   });
+}
+
+/* ------------------------------------------------------ build 5.1: rework */
+// The foreman only logs the work. Whoever checks the report says how much of a line was rework, and of which earlier work.
+const RW_REASONS = ['poor', 'damaged', 'drawing', 'other'];
+const rwFirst = (f) => [fmtDate(f.date), f.floor, f.author].filter(Boolean).join(' · ');
+function reworkRow(w, mayMark){
+  const k = w.rework, u = ' ' + w.unit, name = picSpan('activity', w.key) + esc(L(w.labels, w.key));
+  if(k && seesNorms()) return '<div class="rwbox"><b>' + name + '<br>🔁 ' + esc(t('rw_line', { n: num(k.qty, 2) + u, m: num(w.quantity, 2) + u })) + '</b>' + (k.reason ? ' · ' + esc(t('rw_r_' + k.reason)) : '') +
+    '<p>' + esc(!k.of ? t('rw_old') : k.first ? t('rw_first', { x: rwFirst(k.first) }) : t('rw_first_gone')) + ' <span class="mute">· ' + esc(t('rw_by', { n: k.by || '' })) + '</span></p>' +
+    (mayMark ? '<button type="button" class="btn s noprint" data-rework="' + w.work_id + '">✎ ' + esc(t('rw_change')) + '</button>' : '') + '</div>';
+  if(k || !mayMark || !(+w.quantity > 0)) return '';
+  return '<div class="rwask noprint' + (w.rework_hint ? ' rwhint' : '') + '"><span>' + name + ' · ' + esc(num(w.quantity, 2) + u) + (w.rework_hint ? '<br><b>' + esc(t('rw_hint')) + '</b>' : '') + '</span>' +
+    '<button type="button" class="btn s" data-rework="' + w.work_id + '">🔁 ' + esc(t('rw_mark')) + '</button></div>';
+}
+async function reworkForm(r, w, done){
+  if(!w) return;
+  const k = w.rework, v = { qty: String(k ? +k.qty : +w.quantity), of: k ? k.of : undefined, first: k ? k.first : null, reason: k ? k.reason : null };
+  let list = null, step = k ? 'form' : 'pick', busy = false;
+  const m = openModal('', null, { noFocus: true });
+  const head = (s) => '<div class="mhead"><h2>' + esc(s) + '</h2><button class="close" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
+    '<p class="mute" style="margin:-4px 0 10px">' + picSpan('activity', w.key) + esc(L(w.labels, w.key)) + ' · ' + esc(num(w.quantity, 2) + ' ' + w.unit) + '</p>';
+  function pick(){
+    step = 'pick';
+    m.box.innerHTML = head(t('rw_which')) + (list ? '<div class="rwlist">' + list.map((x) => '<button type="button" class="rwpick" data-of="' + x.id + '"><span><b>' + esc(fmtDate(x.date)) + (x.floor ? ' · ' + esc(x.floor) : '') + '</b><b class="num">' + num(x.quantity, 2) + ' ' + esc(w.unit) + '</b></span>' +
+        '<small>' + esc(x.author) + (+x.redone ? ' · ' + esc(t('rw_already', { n: num(x.redone, 2) + ' ' + w.unit })) : '') + '</small></button>').join('') +
+        (list.length ? '' : '<p class="mute">' + esc(t('rw_none')) + '</p>') + '<button type="button" class="btn ghost" data-of="">' + esc(t('rw_old')) + '</button></div>' : '<p class="empty">' + esc(t('loading')) + '</p>');
+  }
+  function note(){
+    const q = parseFloat(v.qty), el = $('#rwNote', m.box), mh = w.workers * w.hours, u = ' ' + w.unit;
+    const bad = !(q > 0) || q > +w.quantity, over = !bad && v.first && q > +v.first.quantity;
+    el.className = bad || over ? 'err' : 'hint';
+    el.textContent = !(q > 0) ? t('rw_need_qty') : bad ? t('rw_too_much', { n: num(w.quantity, 2) + u }) : over ? t('rw_over_first', { n: num(v.first.quantity, 2) + u }) :
+      t('rw_hours', { n: num(mh * q / w.quantity, 1), m: num(mh, 1) }) + (q < +w.quantity ? ' ' + t('rw_rest', { n: num(w.quantity - q, 2) + u }) : '');
+    $('#rwSave', m.box).disabled = bad || busy;
+  }
+  function form(){
+    step = 'form';
+    m.box.innerHTML = head(t('rw_title')) +
+      '<div class="rwbox"><b>' + esc(v.of ? v.first ? t('rw_first', { x: rwFirst(v.first) }) : t('rw_first_gone') : t('rw_old')) + '</b><br><button type="button" class="btn s" id="rwBack">' + esc(t('rw_other')) + '</button></div>' +
+      '<label class="f" for="rwQty" style="margin-top:12px">' + esc(t('rw_how_much', { n: num(w.quantity, 2) + ' ' + w.unit })) + '</label><input type="number" inputmode="decimal" min="0" step="any" id="rwQty" value="' + esc(v.qty) + '"><p id="rwNote" role="status"></p>' +
+      '<label class="f" style="margin-top:12px">' + esc(t('rw_why')) + ' <span class="mute">(' + esc(t('optional')) + ')</span></label><div class="rwwhy">' +
+        RW_REASONS.map((x) => '<button type="button" class="chip" data-why="' + x + '" aria-pressed="' + (v.reason === x) + '">' + esc(t('rw_r_' + x)) + '</button>').join('') + '</div>' +
+      '<p class="err" id="rwErr" role="alert"></p><div class="row"><button type="button" class="btn p grow" id="rwSave">' + esc(t('save')) + '</button>' + (k ? '<button type="button" class="btn d grow" id="rwClear">' + esc(t('rw_not')) + '</button>' : '') + '</div>';
+    $('#rwQty', m.box).addEventListener('input', (e) => { v.qty = e.target.value; note(); });
+    note();
+  }
+  async function save(qty){
+    if(busy) return; busy = true;
+    try{ await rpc('mark_rework', { p_work: w.work_id, p: { qty, of: v.of || null, reason: v.reason || null } }); m.close(); toast(t('saved')); done(); }
+    catch(e){ busy = false; const el = $('#rwErr', m.box); if(el) el.textContent = errText(e); note(); }
+  }
+  m.box.addEventListener('click', (e) => {
+    const o = e.target.closest('[data-of]'), y = e.target.closest('[data-why]');
+    if(o){ v.of = o.dataset.of || null; v.first = list && list.find((x) => x.id === v.of) || null; form(); return; }
+    if(y){ v.reason = v.reason === y.dataset.why ? null : y.dataset.why; $$('[data-why]', m.box).forEach((x) => x.setAttribute('aria-pressed', x.dataset.why === v.reason)); return; }
+    if(e.target.closest('#rwBack')) pick();
+    else if(e.target.closest('#rwSave')) save(parseFloat(v.qty));
+    else if(e.target.closest('#rwClear')) save(0);
+  });
+  if(step === 'form') form(); else pick();
+  try{ list = await rpc('rework_choices', { p_work: w.work_id }); if(step === 'pick') pick(); }
+  catch(e){ m.box.innerHTML = head(t('rw_which')) + '<p class="err">' + esc(errText(e)) + '</p>'; }
 }
 
 /* ------------------------------------------------------ signed sign-off */
@@ -2215,109 +2427,6 @@ function sigPad(canvas, onChange){
     data(){ const c = document.createElement('canvas'); c.width = canvas.width / ratio; c.height = canvas.height / ratio; const x = c.getContext('2d');
       x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(canvas, 0, 0, c.width, c.height); return c.toDataURL('image/png'); }
   };
-}
-
-/* ================================================================ NORMS */
-let normsSeq = 0;
-async function renderNorms(){
-  const my = ++normsSeq;
-  if(!canNorms()){ go('more'); return; }
-  $('#view').innerHTML = '<button class="btn s noprint" id="nBack" style="margin-bottom:10px">← ' + esc(t('back')) + '</button>' +
-    '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px"><h1 style="font-size:20px">' + esc(t('norms')) + helpBtn('h_norms') + '</h1><button class="btn p" id="nAdd">+ ' + esc(t('add_activity_norm')) + '</button></div>' +
-    '<p class="mute" style="margin-top:0">' + esc(t('norms_help39')) + '</p>' +
-    '<input type="search" id="nFind" placeholder="' + esc(t('find_activity')) + '" style="margin-bottom:10px"><div id="nBody"><p class="empty">' + esc(t('loading')) + '</p></div>';
-  $('#nBack').addEventListener('click', () => go('more'));
-  $('#nAdd').addEventListener('click', addActivityForm);
-  $('#nFind').addEventListener('input', (e) => { const q = e.target.value.trim().toLowerCase(); $$('#nBody [data-a]').forEach((c) => { c.hidden = q && !c.dataset.name.includes(q); }); });
-  let sugg = [], np = { items: [], approver: false };
-  try{ await loadSite(); [sugg, np] = await Promise.all([rpc('suggested_norms', { p_site: state.siteId, p_days: 28 }), rpc('norm_proposals', { p_site: state.siteId })]); }catch(e){ toast(errText(e)); }
-  if(state.view !== 'norms' || my !== normsSeq) return;
-  const sMap = Object.fromEntries((sugg || []).map((s) => [s.activity_id, s]));
-  const open = Object.fromEntries((np.items || []).filter((x) => x.status === 'open').map((x) => [x.activity_id, x]));
-  const appr = !!np.approver;
-  // under review first, then waiting for a norm, then the rest
-  const rank = (a) => open[a.id] ? 0 : a.rate ? 2 : 1;
-  const acts = state.data.activities.slice().sort((x, y) => rank(x) - rank(y));
-  const who = (x) => esc(x.by) + (x.role ? ' <span class="mute">(' + esc(roleName(x.role)) + ')</span>' : '');
-  $('#nBody').innerHTML = (appr && Object.keys(open).length ? '<div class="banner warn">⏳ ' + esc(t('norms_waiting_you', { n: Object.keys(open).length })) + '</div>' : '') + acts.map((a) => {
-    const cur = (a.norms || [])[0], s = sMap[a.id], o = open[a.id];
-    return '<div class="card" data-a="' + a.id + '" data-name="' + esc(L(a.labels, a.key).toLowerCase()) + '"' + (o ? ' data-p="' + o.id + '"' : '') + '><h2>' + picSpan('activity', a.key) + esc(L(a.labels, a.key)) + ' <small>' + esc(t('per_manhour', { u: a.unit })) + '</small></h2>' +
-      '<p class="hint" style="margin:0 0 6px">' + esc(t('norm_what', { u: a.unit })) + (a.rate ? ' ' + esc(normExample(+a.rate, a.unit)) : '') + '</p>' +
-      '<p style="margin:0 0 6px">' + (a.rate ? esc(t('approved_norm')) + ': <b class="num">' + num(a.rate, 3) + '</b>' + (cur ? ' <span class="mute">' + esc(t('from')) + ' ' + esc(fmtDate(cur.from)) + ' · ' + esc(cur.by || '') + '</span>' : '')
-                                         : '<span class="badge b-warn">' + esc(t('norm_pending')) + '</span> <span class="mute">' + esc(t('norm_pending_eff')) + '</span>') + '</p>' +
-      '<p class="mute" style="margin:0 0 8px">' + (a.reference_rate ? esc(t('reference_figure')) + ': <span class="num">' + num(a.reference_rate, 3) + '</span>' : '') +
-        (s ? ' · ' + esc(t('norm_actual_28')) + ': <b class="num">' + num(s.median, 3) + '</b> ' + esc(t('from_n_lines', { n: s.lines })) : '') + '</p>' +
-      (o ? '<div class="nrev"><p style="margin:0 0 4px"><span class="badge b-warn">⏳ ' + esc(t(o.kind === 'new' ? 'norm_proposed' : 'norm_under_review')) + '</span> <b class="num">' + num(o.rate, 3) + '</b></p>' +
-          '<p style="margin:0 0 4px">' + who(o) + ': ' + esc(o.reason) + ' <span class="mute num">' + esc(fmtTime(o.at)) + '</span></p>' +
-          (o.thread || []).map((x) => '<p style="margin:0 0 4px">' + who(x) + ': <b class="num">' + (x.rate != null ? num(x.rate, 3) : '') + '</b> ' + esc(x.note || '') + ' <span class="mute num">' + esc(fmtTime(x.at)) + '</span></p>').join('') +
-          '<p class="hint">' + esc(t('norm_old_stays')) + '</p>' +
-          '<div class="row"><div class="grow"><label class="f">' + esc(t('your_figure')) + '</label><input type="number" inputmode="decimal" min="0" step="any" data-k="rate" value="' + esc(o.rate) + '"></div>' +
-            (appr ? '<div class="grow"><label class="f">' + esc(t('applies_from')) + '</label><input type="date" data-k="from" value="' + todayStr() + '"></div>' : '') +
-            '<div class="grow" style="flex-basis:220px"><label class="f">' + esc(t('reason')) + '</label><input data-k="note" maxlength="300" placeholder="' + esc(t('norm_reason_eg')) + '"></div></div>' +
-          '<div class="row" style="margin-top:8px">' + (appr ? '<button class="btn p" data-act="approve">✓ ' + esc(t('norm_approve')) + '</button>' : '') +
-            '<button class="btn" data-act="counter">↔ ' + esc(t('norm_counter')) + '</button>' +
-            (appr || o.by_id === np.me ? '<button class="btn s" data-act="withdraw">' + esc(t('norm_withdraw')) + '</button>' : '') + '</div></div>'
-        : '<div class="row"><div class="grow"><label class="f">' + esc(t(appr ? 'new_norm' : a.rate ? 'norm_ask_review' : 'norm_propose')) + ': ' + esc(t('norm_input', { u: a.unit })) + '</label><input type="number" inputmode="decimal" min="0" step="any" data-k="rate" data-u="' + esc(a.unit) + '" value="" placeholder="' + esc(a.rate || a.reference_rate || '') + '"><p class="hint" data-ex style="margin:4px 0 0"></p></div>' +
-            (appr ? '<div class="grow"><label class="f">' + esc(t('applies_from')) + '</label><input type="date" data-k="from" value="' + todayStr() + '"></div>' : '') +
-            '<div class="grow" style="flex-basis:220px"><label class="f">' + esc(t('reason')) + '</label><input data-k="note" maxlength="300" placeholder="' + esc(t('norm_reason_eg')) + '"></div>' +
-            '<button class="btn p" data-act="propose">' + esc(t(appr ? 'norm_set' : a.rate ? 'norm_send_review' : 'norm_send_proposal')) + '</button></div>') +
-      ((a.norms || []).length ? '<details class="more"><summary>' + esc(t('history')) + ' (' + a.norms.length + ')</summary><table><tbody>' +
-        a.norms.map((n) => '<tr><td class="num">' + esc(fmtDate(n.from)) + '</td><td class="n num">' + num(n.rate, 3) + '</td><td>' + esc(n.by || '') + '</td><td>' + esc(n.note || '') + '</td></tr>').join('') + '</tbody></table></details>' : '') +
-      '</div>';
-  }).join('');
-  $('#nBody').addEventListener('input', (e) => { const i = e.target.closest('input[data-k=rate][data-u]'); if(!i) return;
-    const ex = i.parentNode.querySelector('[data-ex]'); if(ex) ex.textContent = normExample(+i.value, i.dataset.u); });
-  $('#nBody').addEventListener('click', async (e) => {
-    const b = e.target.closest('[data-act]'); if(!b) return;
-    const box = b.closest('[data-a]'), val = (k) => { const i = $('[data-k=' + k + ']', box); return i ? i.value.trim() : ''; }, act = b.dataset.act;
-    if(act !== 'withdraw' && !(+val('rate') > 0)){ toast(t('e_BAD_RATE')); return; }
-    b.disabled = true;
-    try{
-      if(act === 'propose') await rpc('propose_norm', { p_site: state.siteId, p: { activity_id: box.dataset.a, rate: +val('rate'), reason: val('note'), from: val('from') || null } });
-      else await rpc('respond_norm', { p_id: box.dataset.p, p: { action: act, rate: act === 'withdraw' ? null : +val('rate'), note: val('note'), from: val('from') || null } });
-      toast(t('saved')); renderNorms();
-    }catch(x){ toast(errText(x)); b.disabled = false; }
-  });
-}
-// build 4.6: what a norm means, in numbers anyone can check
-function normExample(rate, u){
-  if(!(rate > 0)) return '';
-  return t('norm_example', { q: num(5 * 10 * rate, 1), u, mh: num(1 / rate, 2) });
-}
-// build 3.9: the norms screen is for whoever proposes or approves norms
-function canNorms(){ return !!site() && (can('set_norms') || can('approve_norms') || isAdmin()); }
-
-// build 4.6: units come from the site's list (Admin > Site settings > Units)
-const DEFAULT_UNITS = ['m²', 'm³', 'm', 'kg', 't', 'no', 'set', 'bag'];
-function siteUnits(){ const u = siteSettings().units; return Array.isArray(u) && u.length ? u : DEFAULT_UNITS; }
-function unitOptions(cur){ const list = siteUnits().slice(); if(cur && !list.includes(cur)) list.push(cur);
-  return (cur ? '' : '<option value="">' + esc(t('choose')) + '</option>') + list.map((u) => '<option' + (u === cur ? ' selected' : '') + '>' + esc(u) + '</option>').join(''); }
-// A new activity for this site, with its first norm, in one step (engineers and managers, not only admins).
-function addActivityForm(){
-  openModal('<div class="mhead"><h2>+ ' + esc(t('add_activity_norm')) + '</h2><button class="close" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
-    '<label class="f" for="aaEn">' + esc(t('activity_name')) + ' (English) *</label><input id="aaEn" maxlength="60" placeholder="' + esc(t('activity_name_eg')) + '">' +
-    '<p class="hint" style="margin:4px 0 0">' + esc(t('auto_translate_hint')) + '</p>' +
-    LANGS.filter(([k]) => k !== 'en').map(([k, n]) => '<label class="f" for="aa_' + k + '" style="margin-top:6px">' + esc(n) + '</label><input id="aa_' + k + '" dir="' + (k === 'hi' ? 'ltr' : 'rtl') + '">').join('') +
-    '<div class="row" style="margin-top:8px"><div class="grow"><label class="f" for="aaUnit">' + esc(t('unit')) + ' *' + helpBtn('h_units') + '</label><select id="aaUnit">' + unitOptions('') + '</select></div>' +
-      '<div class="grow"><label class="f" for="aaTrade">' + esc(t('main_trade')) + '</label><select id="aaTrade"><option value="">–</option>' + state.data.trades.map((tr) => '<option value="' + esc(tr.key) + '">' + pic('trade', tr.key) + ' ' + esc(L(tr.labels, tr.key)) + '</option>').join('') + '</select></div></div>' +
-    '<div class="row" style="margin-top:8px"><div class="grow"><label class="f" for="aaRate">' + esc(t('norm_input', { u: t('unit').toLowerCase() })) + '</label><input id="aaRate" type="number" inputmode="decimal" min="0" step="any" placeholder="' + esc(t('can_add_later')) + '"><p class="hint" id="aaEx" style="margin:4px 0 0"></p></div>' +
-      '<div class="grow"><label class="f" for="aaFrom">' + esc(t('applies_from')) + '</label><input id="aaFrom" type="date" value="' + todayStr() + '"></div></div>' +
-    '<p class="hint">' + esc(t('add_activity_help')) + '</p><p class="err" id="aaErr" role="alert"></p><button class="btn p block" id="aaSave">' + esc(t('save')) + '</button>',
-    (box, close) => {
-      glossBind($('#aaEn', box), { hi: $('#aa_hi', box), ur: $('#aa_ur', box), ar: $('#aa_ar', box) });
-      const ex = () => { $('#aaEx', box).textContent = normExample(+$('#aaRate', box).value, $('#aaUnit', box).value || t('unit').toLowerCase()); };
-      $('#aaRate', box).addEventListener('input', ex); $('#aaUnit', box).addEventListener('change', ex);
-      $('#aaSave', box).addEventListener('click', async () => {
-        const unit = $('#aaUnit', box).value;
-        if(!unit){ $('#aaErr', box).textContent = t('pick_unit'); return; }
-        const labels = { en: $('#aaEn', box).value.trim() }; LANGS.forEach(([k]) => { const i = $('#aa_' + k, box); if(i && i.value.trim()) labels[k] = i.value.trim(); });
-        try{
-          if(labels.en.length < 2) throw new Error('NAME_NEEDED');
-          await rpc('add_activity', { p_site: state.siteId, p: { labels, unit, main_trade_key: $('#aaTrade', box).value, rate: $('#aaRate', box).value, from: $('#aaFrom', box).value } });
-          close(); toast(t('saved')); renderNorms();
-        }catch(x){ $('#aaErr', box).textContent = errText(x); }
-      });
-    });
 }
 
 /* ------------------------------------------------- password before deleting */
@@ -2401,7 +2510,8 @@ function moreHtml(){
       (state.sites.length > 1 ? '<button class="btn grow" id="mSite">' + esc(t('choose_site')) + '</button>' : '') + '</div></div>' +
     '<div class="card"><div class="row">' + '<button class="btn grow" data-go="help">❔ ' + esc(t('help_page')) + '</button>' +
       (s && (can('manage_team') || isAdmin()) ? '<button class="btn grow" data-go="team">👥 ' + esc(t('my_people')) + '</button>' : '') +
-      (s && (can('set_targets') || can('set_norms') || isAdmin()) ? '<button class="btn grow" id="mTargets">🎯 ' + esc(t('plan_targets')) + '</button>' : '') +
+      (s && canSeePlans() ? '<button class="btn grow" id="mPlan">📐 ' + esc(t('planned_quantities')) + '</button>' : '') +
+      (s && (can('set_targets') || isAdmin()) ? '<button class="btn grow" id="mTargets">🎯 ' + esc(t('plan_targets')) + '</button>' : '') +
       (s && (can('loc_dashboard') || can('exec_dashboard')) ? '<button class="btn grow" id="mPeriod">📋 ' + esc(t('summary')) + '</button>' : '') +
       (s && canQs() ? '<button class="btn grow" data-go="qs">📐 ' + esc(t('qs_screen')) + '</button>' : '') +
       (s ? '<button class="btn grow" data-go="stops">⛔ ' + esc(t('stopped_days')) + '</button>' : '') +
@@ -2417,8 +2527,9 @@ function moreHtml(){
 }
 function bindMore(root){
   const ms = $('#mSite', root); if(ms) ms.addEventListener('click', () => $('#siteBtn').click());
-  const mt = $('#mTargets', root); if(mt) mt.addEventListener('click', () => (can('set_targets') || isAdmin()) ? openTargets() : openPlans());
-  const mp = $('#mPeriod', root); if(mp) mp.addEventListener('click', () => openDailySummary(todayStr()));
+  const mt = $('#mTargets', root); if(mt) mt.addEventListener('click', () => openTargets());
+  const mq = $('#mPlan', root); if(mq) mq.addEventListener('click', () => { planState.tab = 'set'; go('plan'); });
+  const mp = $('#mPeriod', root); if(mp) mp.addEventListener('click', () => openSummary());
   const ma = $('#mAll', root); if(ma) ma.addEventListener('click', () => openPortfolio());
   $('#mLang', root).addEventListener('change', (e) => setLang(e.target.value));
   $('#mSun', root).addEventListener('change', (e) => { document.documentElement.classList.toggle('sun', e.target.checked); store.set('wf-sun', e.target.checked); $('#sunBtn').setAttribute('aria-pressed', e.target.checked); });
@@ -2549,7 +2660,10 @@ function adminSettings(el){
     group(t('sg_rules'), t('sg_rules_sub'),
       '<label class="chk"><input type="checkbox" id="ssPhotos"' + (S.photos_required ? ' checked' : '') + '> ' + esc(t('rule_photos')) + helpBtn('h_s_photos') + '</label>' +
       '<div style="max-width:320px"><label class="f" for="ssIdle">' + esc(t('rule_idle')) + helpBtn('h_s_idle') + '</label><input id="ssIdle" type="number" inputmode="numeric" min="1" max="100" placeholder="' + esc(t('off')) + '" value="' + esc(S.idle_remark_pct ?? '') + '"></div>' +
-      '<p class="hint">' + esc(t('rules_help')) + '</p>') +
+      '<div style="max-width:320px"><label class="f" for="ssOver">' + esc(t('rule_over')) + '</label><input id="ssOver" type="number" inputmode="numeric" min="1" max="100" placeholder="' + esc(t('off')) + '" value="' + esc(S.over_plan_pct ?? '') + '"></div>' +
+      '<p class="hint">' + esc(t('rules_help')) + '</p>' +
+      '<label class="chk"><input type="checkbox" id="ssQs"' + (S.qs_screen ? ' checked' : '') + '> ' + esc(t('rule_qs_screen')) + '</label><p class="hint" style="margin:0">' + esc(t('rule_qs_screen_help')) + '</p>' +
+        '<label class="chk"><input type="checkbox" id="ssAllLab"' + (S.report_all_labour ? ' checked' : '') + '> ' + esc(t('rule_all_labour')) + '</label><p class="hint" style="margin:0">' + esc(t('rule_all_labour_help')) + '</p>') +
     group('🌡️ ' + t('sg_weather'), t('sg_weather_sub'),
       '<div class="row">' + inp('ssLat', 'latitude', t('latitude'), '25.69', 12, 'h_s_position') + inp('ssLon', 'longitude', t('longitude'), '55.78', 12, 'h_s_position') + '</div>' +
       '<p class="hint">' + esc(t('position_help')) + '</p>' +
@@ -2559,7 +2673,7 @@ function adminSettings(el){
       '<p class="hint">' + esc(t('default_language_help')) + '</p>') +
     '<p class="err" id="ssErr" role="alert"></p><button class="btn p block" id="ssSave">' + esc(t('save_settings')) + '</button>' +
     (S.updated_at ? '<p class="hint">' + esc(t('last_changed', { n: S.updated_by || '', d: fmtDate(S.updated_at) + ' ' + fmtTime(S.updated_at) })) + '</p>' : '');
-  const showLogo = () => { $('#ssLogo', el).src = logo || companyLogo(); $('#ssLogoDel', el).hidden = !logo; };
+  const showLogo = () => { paintLogo($('#ssLogo', el), logo || companyLogo(), companyName()); $('#ssLogoDel', el).hidden = !logo; };
   const showPrefix = () => { const p = ($('#ssPrefix', el).value.trim() || S.code || '').toUpperCase(), l = (adminData.locations[0] || {}).code || 'TA';
     $('#ssPrefixEg', el).textContent = t('prefix_example', { code: p + '-' + l + '-0001' }); };
   showLogo(); showPrefix();
@@ -2570,6 +2684,8 @@ function adminSettings(el){
   $('#ssSave', el).addEventListener('click', async () => {
     const err = $('#ssErr', el); err.textContent = '';
     const p = { logo, photos_required: $('#ssPhotos', el).checked, idle_remark_pct: $('#ssIdle', el).value.trim(), default_language: $('#ssLang', el).value, midday_break: $('#ssBreak', el).checked, plant_team: $('#ssPlant', el).checked };
+    p.over_plan_pct = $('#ssOver', el).value.trim();
+    p.qs_screen = $('#ssQs', el).checked; p.report_all_labour = $('#ssAllLab', el).checked;
     if($('#ssLevel', el)) p.reports_by_level = $('#ssLevel', el).checked;
     if($('#ssUnits', el)){ const u = [...new Set($('#ssUnits', el).value.split(',').map((x) => x.trim()).filter(Boolean))];
       if(!u.length || u.length > 40 || u.some((x) => x.length > 12)){ err.textContent = t('units_bad'); return; } p.units = u; }
@@ -2621,7 +2737,7 @@ function personForm(p){
     '<label class="row" style="align-items:center;gap:8px;margin-top:10px;min-height:44px"><input type="checkbox" id="pfAdmin"' + (p && p.is_admin ? ' checked' : '') + '> ' + esc(t('site_admin_tick')) + '</label>' +
     (isNew ? '' :
       '<details class="more"><summary>' + esc(t('own_ticks')) + '</summary><p class="hint">' + esc(t('own_ticks_help')) + '</p><table><tbody>' +
-        A.permission_keys.map((k) => { const o = p.overrides[k.key]; const roleVal = A.role_permissions[p.role + ':' + k.key];
+        shownPerms(A.permission_keys).map((k) => { const o = p.overrides[k.key]; const roleVal = A.role_permissions[p.role + ':' + k.key];
           return '<tr><td>' + esc(t('perm_' + k.key)) + '</td><td><select data-perm="' + k.key + '" style="min-width:150px"><option value=""' + (o === undefined ? ' selected' : '') + '>' + esc(t('as_role', { v: roleVal ? t('yes') : t('no') })) + '</option><option value="1"' + (o === true ? ' selected' : '') + '>' + esc(t('yes')) + '</option><option value="0"' + (o === false ? ' selected' : '') + '>' + esc(t('no')) + '</option></select></td></tr>'; }).join('') +
         '</tbody></table></details>' +
       '<button class="btn block" id="pfQr" style="margin-top:10px">📱 ' + esc(t('qr_button')) + '</button>' +
@@ -2666,7 +2782,7 @@ function personForm(p){
 function adminTicks(el){
   const A = adminData;
   el.innerHTML = '<p class="mute" style="margin-top:0">' + esc(t('ticks_help')) + '</p><p class="phone-only hint">💻 ' + esc(t('ticks_on_computer')) + '</p><div class="sheet"><table class="perm-grid" style="min-width:860px"><thead><tr><th>' + esc(t('permission')) + '</th>' + ROLES.map((r) => '<th>' + esc(roleName(r)) + '</th>').join('') + '</tr></thead><tbody>' +
-    A.permission_keys.map((k) => '<tr><td>' + esc(t('perm_' + k.key)) + '</td>' + ROLES.map((r) => '<td><input type="checkbox" aria-label="' + esc(roleName(r) + ': ' + t('perm_' + k.key)) + '" data-role="' + r + '" data-perm="' + k.key + '"' + (A.role_permissions[r + ':' + k.key] ? ' checked' : '') + '></td>').join('') + '</tr>').join('') +
+    shownPerms(A.permission_keys).map((k) => '<tr><td>' + esc(t('perm_' + k.key)) + '</td>' + ROLES.map((r) => '<td><input type="checkbox" aria-label="' + esc(roleName(r) + ': ' + t('perm_' + k.key)) + '" data-role="' + r + '" data-perm="' + k.key + '"' + (A.role_permissions[r + ':' + k.key] ? ' checked' : '') + '></td>').join('') + '</tr>').join('') +
     '</tbody></table></div>';
   el.addEventListener('change', async (e) => {
     const c = e.target.closest('input[data-role]'); if(!c) return;
@@ -2790,6 +2906,7 @@ function adminSites(el){
   el.innerHTML = foldSec('company', t('company'), C.name || '', '<div class="card"><p class="hint" style="margin-top:0">' + esc(t('company_help')) + '</p>' +
     '<div class="logo-preview"><img id="coLogo" alt=""></div><div class="row"><label class="btn s">⬆ ' + esc(t('upload_logo')) + '<input type="file" accept="image/png,image/jpeg,image/webp" id="coLogoIn" hidden></label><button type="button" class="btn s" id="coLogoDel">' + esc(t('standard_logo')) + '</button></div>' +
     '<div class="row" style="margin-top:8px"><div class="grow"><label class="f" for="coName">' + esc(t('company_name')) + '</label><input id="coName" maxlength="80" value="' + esc(C.name || '') + '"></div><button class="btn p" id="coSave">' + esc(t('save')) + '</button></div><p class="err" id="coErr"></p></div>') +
+    foldSec('efflimits', t('eff_limits'), effKeyText(), '<div class="card"><p class="hint" style="margin-top:0">' + esc(t('eff_limits_help')) + '</p>' + effKey() + '</div>') +
     foldSec('sites', t('sites'), t('n_items', { n: state.sites.length }), '<div class="card"><table><tbody>' + state.sites.map((s) => '<tr><td><b>' + esc(s.code) + '</b></td><td>' + esc(s.name) + '</td><td style="width:1%">' +
       (state.sites.length > 1 ? '<button class="btn s d" data-delsite="' + s.id + '">🗑 ' + esc(t('delete')) + '</button>' : '') + '</td></tr>').join('') + '</tbody></table></div>', true) +
     foldSec('addsite', t('add_site'), '', '<div class="card"><div class="row"><div style="flex:0 1 120px"><label class="f" for="nsCode">' + esc(t('code')) + '</label><input id="nsCode" maxlength="12" placeholder="WF2"></div>' +
@@ -2798,7 +2915,7 @@ function adminSites(el){
     '<div id="nsWhat" class="chk-grid">' + [['settings', t('copy_settings')], ['locations', t('copy_locations')], ['lists', t('copy_lists')], ['norms', t('copy_norms')], ['ticks', t('copy_ticks')], ['people', t('copy_people')]]
       .map(([k, n]) => '<label class="chk"><input type="checkbox" data-c="' + k + '" checked> ' + esc(n) + '</label>').join('') + '</div>' +
     '<p class="hint">' + esc(t('copy_help')) + '</p><button class="btn p block" id="nsAdd">' + esc(t('add_site')) + '</button><p class="err" id="nsErr"></p></div>');
-  const showC = () => { $('#coLogo', el).src = clogo || 'logo.png'; $('#coLogoDel', el).hidden = !clogo; };
+  const showC = () => { paintLogo($('#coLogo', el), clogo, $('#coName', el).value || companyName()); $('#coLogoDel', el).hidden = !clogo; };
   showC();
   $('#coLogoIn', el).addEventListener('change', async (e) => { const f = e.target.files[0]; if(!f) return; try{ clogo = await shrinkLogo(f); showC(); }catch(x){ toast(t('e_BAD_LOGO')); } e.target.value = ''; });
   $('#coLogoDel', el).addEventListener('click', () => { clogo = ''; showC(); });
@@ -2814,7 +2931,7 @@ function adminSites(el){
     catch(x){ toast(errText(x)); }
   });
   $('#coSave', el).addEventListener('click', async () => {
-    try{ await rpc('admin_save_company', { p: { name: $('#coName', el).value, logo: clogo } }); await refreshBranding(); adminData.company = { name: $('#coName', el).value, logo: clogo }; toast(t('saved')); }
+    try{ await rpc('admin_save_company', { p: { name: $('#coName', el).value, logo: clogo } }); await refreshBranding(); adminData.company = Object.assign({}, C, { name: $('#coName', el).value, logo: clogo }); toast(t('saved')); }
     catch(e){ $('#coErr', el).textContent = errText(e); }
   });
   $('#nsAdd', el).addEventListener('click', async () => {
@@ -2906,7 +3023,7 @@ if('serviceWorker' in navigator && location.protocol === 'https:'){
   }).catch(() => {});
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if(!hadController || reloading) return;
-    const busy = state.view === 'new' || document.querySelector('#modals .modal');
+    const busy = state.view === 'new' || Object.keys(planState.draft).length || document.querySelector('#modals .modal');
     if(!busy){ reloading = true; location.reload(); return; }
     if($('#updBar')) return;
     const bar = document.createElement('div'); bar.id = 'updBar'; bar.className = 'updbar';
