@@ -1,6 +1,7 @@
-/* AHCD Productivity Tracker, build 5.2: the dashboard for project managers and executives (the whole site).
+/* AHCD Productivity Tracker, build 5.2 (new look 5.5): the dashboard for project managers and executives (the whole site).
    Pick a day or a period and see everything from it: the main figures, what needs attention, each location, the work,
-   the hours lost, the rework and what the foremen wrote. "How the project is going" always runs up to today.
+   the hours lost, the rework and what the foremen wrote. "Planned works" always runs up to today.
+   build 5.5: the main figures and what needs attention are open; every other part folds (see foldFix in app.js).
    Every company is one choice in the Contractor filter, so a subcontractor added in Admin needs nothing new here.
    Loaded before app.js; it uses t(), esc(), rpc(), state ... from app.js only when the screen is opened. */
 'use strict';
@@ -49,7 +50,7 @@ async function renderBoard(quiet){
       (one ? '<div class="row noprint"><button class="btn" type="button" id="bdPrev">' + esc(t('bd_day_before')) + '</button><button class="btn" type="button" id="bdNext"' + (from >= today ? ' disabled' : '') + '>' + esc(t('bd_day_after')) + '</button></div>' : '') + '</div>' +
     '<div class="bd-tabs noprint" id="bdRange" role="group" aria-label="' + esc(t('period')) + '">' + [['today', t('today')], ['yesterday', t('yesterday')], ['week', t('this_week')], ['month', t('this_month')], ['ptd', t('bd_whole_project')], ['custom', t('bd_choose_dates')]]
       .map(([k, n]) => '<button type="button" id="bdR_' + k + '" data-r="' + k + '" aria-pressed="' + (f.range === k) + '">' + esc(n) + '</button>').join('') + '</div>' +
-    '<div class="bd-filters noprint" id="dFilters">' +
+    '<div class="card fbox noprint" data-fold="bdFilters"><h2>' + esc(t('filters')) + ' <small>' + esc([(locs.find((x) => x.id === f.locations[0]) || {}).name].concat([[d.trades, f.trade_id], [d.activities, f.activity_id]].map(([l, id]) => { const x = l.find((y) => y.id === id); return x && L(x.labels, x.key); }), (companies.find((x) => x.id === f.agency_id) || {}).name, f.shift && t(f.shift), f.approved_only && t('approved_only')).filter(Boolean).join(', ') || t('all')) + '</small></h2><div class="bd-filters" id="dFilters">' +
       (f.range === 'custom' ? '<div><label class="f" for="fFrom">' + esc(t('from')) + '</label><input type="date" id="fFrom" max="' + today + '" value="' + esc(from) + '"></div><div><label class="f" for="fTo">' + esc(t('to')) + '</label><input type="date" id="fTo" max="' + today + '" value="' + esc(to) + '"></div>' : '') +
       (locs.length > 1 ? sel('fLocs', t('location'), opt(locs, f.locations[0], (x) => x.name, t('all_locations'))) : '') +
       sel('fTrade', t('trade'), opt(d.trades, f.trade_id, (x) => L(x.labels, x.key), t('all'))) +
@@ -57,7 +58,7 @@ async function renderBoard(quiet){
       (companies.length > 1 ? sel('fAg', t('agency'), opt(companies, f.agency_id, (x) => x.name + (x.kind ? ' (' + t('kind_' + x.kind) + ')' : ''), t('all'))) : '') +
       sel('fShift', t('shift'), '<option value="">' + esc(t('all')) + '</option>' + ['day', 'night'].map((k) => '<option value="' + k + '"' + (f.shift === k ? ' selected' : '') + '>' + esc(t(k)) + '</option>').join('')) +
       sel('fAppr', t('reports'), '<option value="">' + esc(t('all')) + '</option><option value="1"' + (f.approved_only ? ' selected' : '') + '>' + esc(t('approved_only')) + '</option>') +
-      (filtered ? '<button class="btn d" type="button" id="bdClear">' + esc(t('bd_clear')) + '</button>' : '') + '</div>' +
+      (filtered ? '<button class="btn d" type="button" id="bdClear">' + esc(t('bd_clear')) + '</button>' : '') + '</div></div>' +
     '<div id="dashBody" aria-live="polite">' + skeleton() + '</div></div>';
   if(!quiet && focus && /^(bd|f[A-Z])/.test(focus) && $('#' + focus)) $('#' + focus).focus({ preventScroll: true });
 
@@ -98,12 +99,12 @@ function boardControls(f, from, to, today, set, day){
 function boardHtml(r, b, h, filt, f, filtered){
   const one = filt.from === filt.to, k = r.kpi || {}, some = b.total > 0;
   return printHead(t('exec_dashboard'), esc(boardTitle(f, filt.from, filt.to))) +
-    (some ? boardFigures(k, b, one, f) + (one ? '' : boardTrend(r, k)) :
+    (some ? boardFigures(k, b, one, f) + keyLine() :
       '<p class="bd-none" role="status">' + esc(b.day_off ? t('bd_day_off', { d: boardDay(filt.from, { weekday: 'long' }) }) : filtered ? t('bd_no_match') : t('bd_no_reports')) + '</p>') +
-    (some || !b.day_off ? boardAttention(r, b, one, filt, f) : '') + stopsCardHtml(r.stops) +
+    (some || !b.day_off ? boardAttention(r, b, one, filt, f) : '') + stopsCardHtml(r.stops) + (some && !one ? boardTrend(r, k) : '') +
     progressHtml(r.plans || [], h, b.months, { loc: filt.locations[0], act: filt.activity_id, trade: filt.trade_id, agency: filt.agency_id }) +
     (some ? boardPlaces(r, b, one) + boardWork(r, one) + '<div class="bd-two">' + boardLost(b) + boardTrades(r, one) + '</div>' + boardRework(h) +
-      '<section id="bdReports"><h2>' + esc(t('bd_foremen')) + '</h2><div class="bd-reps" id="bdReps">' + b.reports.map((x) => boardReport(x, one)).join('') + '</div>' + boardMore(b.total - b.reports.length) + '</section>' : '') +
+      '<section class="card" id="bdReports" data-fold="bdReports"><h2>' + esc(t('bd_foremen')) + ' <small>' + esc(t('reports_count', { n: num(b.total) })) + '</small></h2><div class="bd-reps" id="bdReps">' + b.reports.map((x) => boardReport(x, one)).join('') + '</div>' + boardMore(b.total - b.reports.length) + '</section>' : '') +
     '<div class="row noprint bd-foot"><button class="btn grow" id="dDl">📤 ' + esc(t('share')) + '</button><button class="btn grow" id="dDaily">📋 ' + esc(t('summary')) + '</button>' +
       (can('loc_dashboard') ? '<button class="btn grow" id="bdOther">' + esc(t('bd_other_figures')) + '</button>' : '') +
       (state.sites.length > 1 && (can('all_sites') || can('exec_dashboard')) ? '<button class="btn grow" id="dAll">🌐 ' + esc(t('all_sites')) + '</button>' : '') + '</div>';
@@ -111,58 +112,58 @@ function boardHtml(r, b, h, filt, f, filtered){
 function boardFigures(k, b, one, f){
   const missing = b.follow.missing.reduce((n, x) => n + +x.n, 0), bef = b.before;
   const before = bef && bef.eff != null ? t('bd_before', { d: one ? boardDay(bef.from, { weekday: 'long', day: 'numeric', month: 'short' }) : f.range === 'month' ? boardDay(bef.from, { month: 'long' }) : f.range === 'week' ? t('bd_last_week') : boardShort(bef.from) + ' – ' + boardShort(bef.to), n: pct(bef.eff) }) : '';
-  const fig = (name, v, sub, help) => '<div><span>' + esc(name) + (help ? helpBtn(help) : '') + '</span><b class="num">' + v + '</b><small>' + esc(sub) + '</small></div>';
-  return '<section class="bd-band" aria-label="' + esc(t('bd_main_figures')) + '"><div class="bd-eff"><span>' + esc(t('k_eff')) + helpBtn('h_n_eff') + '</span><b class="num" id="bdEff">' + pct(k.eff) + '</b><p>' +
-      esc(k.eff == null ? t('bd_no_eff') : t('of_expected') + '. ' + before) + '</p></div><div class="bd-figs">' +
-    fig(t(one ? 'workers' : 'workers_a_day'), num(k.workers / Math.max(1, one ? 1 : b.days)), one ? t('bd_on_site') : t('bd_avg_days', { n: num(b.days) })) +
-    fig(t('k_manhours'), num(k.manhours), t(f.activity_id ? 'bd_reports_with_work' : 'bd_worked_and_idle')) +
-    fig(t('hours_lost'), num(k.lost_hours), f.activity_id ? t('bd_reports_with_work') : t('lost_of_all', { n: +k.manhours ? pct(k.lost_hours / k.manhours) : '–' }), 'h_lost') +
-    fig(t('reports'), num(b.total), !b.plain ? t('bd_match') : one ? t('bd_places_sent', { n: num(k.location_days), m: num(k.expected) }) : missing ? t('bd_n_missing', { n: num(missing) }) : t('bd_none_missing')) + '</div></section>';
+  const fig = (name, v, sub, go, to, help) => '<div class="kpi tap"' + tapAttr(to, name) + '><span>' + esc(name) + (help ? helpBtn(help) : '') + '</span><b class="num">' + v + '</b><small>' + esc(sub) + '</small>' + goTo(go) + '</div>';
+  return '<section class="kpis bd-figs" aria-label="' + esc(t('bd_main_figures')) + '"><div class="kpi hero tap lv-' + effClass(k.eff) + '"' + tapAttr({ scroll: 'dActs' }, t('k_eff')) + '><span>' + esc(t('k_eff')) + helpBtn('h_n_eff') + '</span>' + effBig(k.eff, 'bdEff') + '<small>' +
+      esc(k.eff == null ? t('bd_no_eff') : t('of_expected') + '. ' + before) + '</small>' + goTo('go_work') + '</div>' +
+    fig(t(one ? 'workers' : 'workers_a_day'), num(k.workers / Math.max(1, one ? 1 : b.days)), one ? t('bd_on_site') : t('bd_avg_days', { n: num(b.days) }), 'go_trade', { scroll: 'bdTrades' }) +
+    fig(t('k_manhours'), num(k.manhours), t(f.activity_id ? 'bd_reports_with_work' : 'bd_worked_and_idle'), 'go_loc', { scroll: 'bdPlacesBox' }) +
+    fig(t('hours_lost'), num(k.lost_hours), f.activity_id ? t('bd_reports_with_work') : t('lost_of_all', { n: +k.manhours ? pct(k.lost_hours / k.manhours) : '–' }), 'go_why', { scroll: 'dIdle' }, 'h_lost') +
+    fig(t('reports'), num(b.total), !b.plain ? t('bd_match') : one ? t('bd_places_sent', { n: num(k.location_days), m: num(k.expected) }) : missing ? t('bd_n_missing', { n: num(missing) }) : t('bd_none_missing'), 'go_read', { scroll: 'bdReports' }) + '</section>';
 }
 function boardTrend(r, k){
   const pts = r.trend || []; if(!pts.length) return '';
   const wk = !!k.weekly;
-  return '<section><h2>' + esc(t('eff_trend')) + ', ' + esc(t(wk ? 'by_week' : 'by_day')) + '</h2><div class="scroll"><div class="bd-trend" style="min-width:' + pts.length * 46 + 'px">' +
+  return '<section class="card" data-fold="bdTrend"><h2>' + esc(t('eff_trend')) + ' <small>' + esc(t(wk ? 'by_week' : 'by_day')) + '</small></h2><div class="scroll"><div class="bd-trend" style="min-width:' + pts.length * 46 + 'px">' +
     pts.map((p) => '<button type="button" data-day="' + p.d + '"' + (wk ? ' data-week="1"' : '') + ' aria-label="' + esc(boardLong(p.d) + ': ' + pct(p.eff)) + '" title="' + esc(boardLong(p.d)) + '"><b class="num">' + pct(p.eff) + '</b><i class="t-' + effClass(p.eff) + '" style="height:' + Math.max(4, Math.round(Math.min(p.eff || 0, 1.5) * 110)) + 'px"></i><span>' + esc(boardShort(p.d)) + '</span></button>').join('') +
     '</div></div><p class="hint noprint">' + esc(t(wk ? 'bd_press_week' : 'bd_press_day')) + '</p></section>';
 }
 function boardAttention(r, b, one, filt, f){
   const w = b.follow, rows = [], show = (id, name) => id && !filt.locations.length ? '<button type="button" class="lk noprint" data-loc="' + id + '">' + esc(t('bd_show', { l: name })) + '</button>' : '';
   const open = (id) => id ? '<button type="button" class="lk noprint" data-rep="' + id + '">' + esc(t('bd_open_report')) + '</button>' : '';
-  const add = (name, text, btn) => rows.push('<li><span><b>' + esc(name) + '</b>: ' + text + '</span>' + btn + '</li>');
+  const add = (name, text, btn, cls = 'a-warn') => rows.push('<li class="' + cls + '"><span><b>' + esc(name) + '</b>: ' + text + '</span>' + btn + '</li>');
   w.missing.forEach((x) => { const who = one ? (r.missing_people || []).filter((p) => p.location === x.name).map((p) => p.name).join(', ') : '';
-    add(x.name, esc(one ? t(filt.from === todayStr() ? 'bd_no_report_yet' : 'bd_no_report') + (who ? ' (' + who + ')' : '') : t('bd_days_missing', { n: num(x.n) })), show(x.id, x.name)); });
+    add(x.name, esc(one ? t(filt.from === todayStr() ? 'bd_no_report_yet' : 'bd_no_report') + (who ? ' (' + who + ')' : '') : t('bd_days_missing', { n: num(x.n) })), show(x.id, x.name), 'a-bad'); });
   w.returned.forEach((x) => add(x.name, esc(t('bd_sent_back', { n: num(x.n) })), open(x.report) || show(x.id, x.name)));
   w.incomplete.forEach((x) => add(x.name, esc(t('bd_incomplete', { n: num(x.n) })), open(x.report) || show(x.id, x.name)));
-  w.low.slice(0, 6).forEach((x) => add(x.name, esc(t('bd_low', { a: x.activity, n: pct(x.eff) }) + (x.reason ? ' ' + t('bd_low_why', { r: x.reason, h: num(x.hours, 1) }) : '')), show(x.id, x.name)));
-  if(+w.waiting) add(t('bd_approval'), esc(t('bd_waiting', { n: num(w.waiting) })), '');
-  return '<section id="bdAtt"><h2>' + esc(t('bd_attention')) + '</h2>' + (rows.length ? '<ul class="bd-att">' + rows.join('') + '</ul>' : '<p class="bd-ok">✓ ' + esc(t('bd_nothing')) + '</p>') + '</section>';
+  w.low.slice(0, 6).forEach((x) => add(x.name, esc(t('bd_low', { a: x.activity, n: pct(x.eff) }) + (x.reason ? ' ' + t('bd_low_why', { r: x.reason, h: num(x.hours, 1) }) : '')), show(x.id, x.name), 'a-' + effClass(x.eff).slice(2)));
+  if(+w.waiting) add(t('bd_approval'), esc(t('bd_waiting', { n: num(w.waiting) })), '', 'a-none');
+  return '<section class="card" id="bdAtt" data-fold="bdAtt" data-unfolded><h2>' + esc(t('bd_attention')) + (rows.length ? cnt(rows.length) : '') + '</h2>' + (rows.length ? '<ul class="bd-att">' + rows.join('') + '</ul>' : '<p class="bd-ok">✓ ' + esc(t('bd_nothing', { g: effLimits()[1] })) + '</p>') + '</section>';
 }
 function boardPlaces(r, b, one){
-  return '<section><h2>' + esc(t('bd_each_location')) + '</h2><div class="scroll"><table class="bd-t" id="bdPlaces"><thead><tr><th scope="col">' + esc(t('location')) + '</th><th scope="col">' + esc(t('k_eff')) + '</th><th scope="col">' + esc(t(one ? 'workers' : 'worker_days')) + '</th><th scope="col">' + esc(t('k_manhours')) + '</th><th scope="col">' + esc(t('hours_lost')) + '</th><th scope="col">' + esc(t('reports')) + '</th></tr></thead><tbody>' +
+  return '<section class="card" id="bdPlacesBox" data-fold="bdPlaces"><h2>' + esc(t('bd_each_location')) + ' <small>' + esc(t('bd_places_sent', { n: num((r.by_location || []).filter((x) => +x.reports).length), m: num((r.by_location || []).length) })) + '</small></h2><div class="scroll"><table class="bd-t" id="bdPlaces"><thead><tr><th scope="col">' + esc(t('location')) + '</th><th scope="col">' + esc(t('k_eff')) + '</th><th scope="col">' + esc(t(one ? 'workers' : 'worker_days')) + '</th><th scope="col">' + esc(t('k_manhours')) + '</th><th scope="col">' + esc(t('hours_lost')) + '</th><th scope="col">' + esc(t('reports')) + '</th></tr></thead><tbody>' +
     (r.by_location || []).map((x) => '<tr><th scope="row"><button type="button" class="lk" data-loc="' + x.id + '">' + esc(x.name) + '</button></th><td>' + effChip(x.eff, +x.reports ? '–' : t('bd_none')) + '</td><td class="num">' + num(x.workers) + '</td><td class="num">' + num(x.manhours) + '</td><td class="num">' + num((b.lost_by_location || {})[x.id] || 0) + '</td><td class="num">' + num(x.reports) + '</td></tr>').join('') + '</tbody></table></div></section>';
 }
 function boardWork(r, one){
   const a = r.by_activity || [];
-  return '<section id="dActs"><h2>' + esc(t('work_done_short')) + '</h2><div class="scroll"><table class="bd-t"><thead><tr><th scope="col">' + esc(t('activity')) + '</th><th scope="col">' + esc(t('k_eff')) + '</th><th scope="col">' + esc(t(one ? 'workers' : 'worker_days')) + '</th><th scope="col">' + esc(t('done_qty')) + '</th><th scope="col">' + esc(t('target')) + '</th></tr></thead><tbody>' +
+  return '<section class="card" id="dActs" data-fold="dActs"><h2>' + esc(t('work_done_short')) + ' <small>' + actsShort(a) + '</small></h2><div class="scroll"><table class="bd-t"><thead><tr><th scope="col">' + esc(t('activity')) + '</th><th scope="col">' + esc(t('k_eff')) + '</th><th scope="col">' + esc(t(one ? 'workers' : 'worker_days')) + '</th><th scope="col">' + esc(t('done_qty')) + '</th><th scope="col">' + esc(t('target')) + '</th></tr></thead><tbody>' +
     a.map((x) => '<tr><th scope="row"><button type="button" class="lk" data-actv="' + x.id + '">' + esc(x.label) + '</button></th><td>' + effChip(x.eff, t(x.norm_pending ? 'bd_no_norm' : 'bd_to_complete')) + '</td><td class="num">' + num(x.workers) + '</td><td><b class="num">' + num(x.quantity, 1) + '</b> ' + esc(x.unit) + '</td><td>' + (x.target == null ? '–' : '<span class="num">' + num(x.target, 1) + '</span> ' + esc(x.unit)) + '</td></tr>').join('') +
     '</tbody></table></div><p class="hint">' + esc(t('bd_colours')) + '</p></section>';
 }
 const boardBar = (name, val, w, cls, sub) => '<div class="bd-bar"><div><span>' + esc(name) + '</span><b>' + val + '</b></div><div class="trk"><i class="' + cls + '" style="width:' + w.toFixed(1) + '%"></i></div>' + (sub ? '<small>' + esc(sub) + '</small>' : '') + '</div>';
 function boardLost(b){
   const max = Math.max(1, ...b.lost.map((x) => +x.hours));
-  return '<section id="dIdle"><h2>' + esc(t('why_lost')) + '</h2>' + (b.lost.length ? b.lost.map((x) => boardBar(x.label, '<span class="num">' + num(x.hours, 1) + '</span> ' + esc(t('manhrs')), 100 * x.hours / max, 'i-wait',
+  return '<section class="card" id="dIdle" data-fold="dIdle"><h2>' + esc(t('why_lost')) + ' <small>' + num(b.lost.reduce((n, x) => n + +x.hours, 0), 1) + ' ' + esc(t('manhrs')) + '</small></h2>' + (b.lost.length ? b.lost.map((x) => boardBar(x.label, '<span class="num">' + num(x.hours, 1) + '</span> ' + esc(t('manhrs')), 100 * x.hours / max, 'i-wait',
     x.who.slice(0, 3).map((y) => y.location + (y.trade ? ', ' + y.trade : '') + ' ' + num(y.hours, 1)).join(' · ') + (x.who.length > 3 ? ' · ' + t('bd_and_more', { n: x.who.length - 3 }) : ''))).join('') : '<p>' + esc(t('bd_no_lost')) + '</p>') + '</section>';
 }
 function boardTrades(r, one){
   const a = r.by_trade || [], max = Math.max(1, ...a.map((x) => +x.workers));
-  return '<section><h2>' + esc(t(one ? 'labour_by_trade' : 'bd_days_by_trade')) + '</h2>' + a.map((x) => boardBar(x.label, '<span class="num">' + num(x.workers) + '</span>', 100 * x.workers / max, 'i-blue')).join('') + '</section>';
+  return '<section class="card" id="bdTrades" data-fold="bdTrades"><h2>' + esc(t(one ? 'labour_by_trade' : 'bd_days_by_trade')) + ' <small>' + num(a.reduce((n, x) => n + +x.workers, 0)) + '</small></h2>' + a.map((x) => boardBar(x.label, '<span class="num">' + num(x.workers) + '</span>', 100 * x.workers / max, 'i-blue')).join('') + '</section>';
 }
 function boardReport(x, one){
   const st = x.open ? '<span class="badge b-bad">' + esc(t('bd_to_complete')) + '</span>' : statusBadge(x.status);
   return '<article class="bd-rep"><div class="bd-say"><div class="bd-rh"><h3>' + esc(x.location + (x.floor ? ', ' + x.floor : '')) + '</h3>' + st + '</div><p class="mute"><bdi>' + esc(x.author) + '</bdi>' + (x.contractor ? ' · <bdi>' + esc(x.contractor) + '</bdi>' : '') + ' · ' + esc(t(x.shift)) + (one ? '' : ' · ' + esc(boardDay(x.date, { weekday: 'short', day: 'numeric', month: 'short' }))) + '</p>' +
     '<p class="bd-rem" dir="auto">' + (x.remarks ? esc(x.remarks) : '<span class="mute">' + esc(t('bd_no_remark')) + '</span>') + '</p>' + (x.can_open ? '<button type="button" class="lk noprint" data-rep="' + x.id + '">' + esc(t('bd_open_full')) + '</button>' : '') + '</div>' +
-    '<div class="bd-side"><div class="bd-nums"><div><span>' + esc(t('workers')) + '</span><b class="num">' + num(x.workers) + '</b></div><div><span>' + esc(t('hours_lost')) + '</span><b class="num">' + num(x.lost, 1) + '</b></div><div><span>' + esc(t('eff_short')) + '</span><b class="num">' + pct(x.eff) + '</b></div></div>' +
+    '<div class="bd-side"><div class="bd-nums"><div><span>' + esc(t('workers')) + '</span><b class="num">' + num(x.workers) + '</b></div><div><span>' + esc(t('hours_lost')) + '</span><b class="num">' + num(x.lost, 1) + '</b></div><div><span>' + esc(t('eff_short')) + '</span>' + (effCell(x.eff) || '<b>–</b>') + '</div></div>' +
     (x.photos.length ? '<div class="bd-ph">' + x.photos.map((p) => '<button type="button" data-rep="' + x.id + '" data-ph="' + esc(p) + '" aria-label="' + esc(t('photo') + ', ' + x.location) + '"></button>').join('') + '</div>' : '') + '</div></article>';
 }
 const boardMore = (n) => n > 0 ? '<button type="button" class="btn block noprint" id="bdMore">' + esc(t('bd_more', { n: num(n) })) + '</button>' : '';
@@ -201,7 +202,7 @@ function boardBind(r, b, filt, bf, day, set){
   boardPhotos();
 }
 
-/* ------------------------------------------------ how the project is going, up to today
+/* ------------------------------------------------ planned works, always up to today
    Also on the location dashboard, for a construction manager's own towers. The man-hours come from hours_split() and
    only for people ticked for it; without them this shows the planned quantities alone. */
 async function boardHours(filt, mode){
@@ -221,12 +222,15 @@ function progressHtml(plans, h, months, o){
   if(!ids.length && !(months || []).length) return '';
   const place = (id) => acts.findIndex((x) => x.id === id);
   ids.sort((a, b) => ((hrs[b] && hrs[b].over ? 1 : 0) - (hrs[a] && hrs[a].over ? 1 : 0)) || place(a) - place(b));
-  return '<section class="bd-prog" id="bdProg"><h2>' + esc(t('bd_going')) + helpBtn('h_bd_going') + '</h2><p class="mute">' + esc(t('bd_going_note')) + '</p><div class="bd-acts">' +
-    ids.map((id) => progressOne(id, by[id] || [], hrs[id], h, o)).join('') + '</div>' +
+  const plan = ids.filter((id) => by[id]), none = ids.filter((id) => !by[id]), over = ids.filter((id) => hrs[id] && hrs[id].over && !hrs[id].lite).length;
+  const list = (a) => a.map((id) => progressOne(id, by[id] || [], hrs[id], h, o)).join('');
+  // the activities with a plan first; the others wait in their own folded box, each with a button to set its plan
+  return '<section class="card bd-prog" id="bdProg" data-fold="bdProg"><h2>' + esc(t('bd_going')) + helpBtn('h_bd_going') + ' <small>' + esc(t('n_acts', { n: num(plan.length) })) + '</small>' + (over ? '<span class="badge b-bad">⚠️ ' + esc(t('bd_n_over', { n: num(over) })) + '</span>' : '') + planBtn() + '</h2>' +
+    (plan.length ? '<div class="bd-acts">' + list(plan) + '</div>' : '<p class="mute">' + esc(t('no_plans')) + '</p>') +
+    (none.length ? '<div class="bd-none-box" data-fold="bdNoPlan"><div class="fh" data-name="' + esc(t('bd_not_planned')) + '"><b>' + esc(t('bd_not_planned')) + '</b>' + cnt(none.length) + '</div><div class="bd-acts">' + list(none) + '</div></div>' : '') +
     (h && h.activities && h.activities.some((x) => +x.waiting_shared > 0) ? '<p class="hint">' + esc(t('bd_wait_note')) + '</p>' : '') +
     (h && h.unlinked > 0.05 ? '<p class="hint">' + esc(t('bd_wait_unlinked', { n: num(h.unlinked, 1) })) + '</p>' : '') +
-    ((months || []).length ? '<p class="bd-months"><b>' + esc(t('bd_by_month')) + '</b>' + months.map((m) => '<span>' + esc(boardDay(m.month, { month: 'long' })) + ' <b class="num">' + pct(m.eff) + '</b></span>').join('') + '</p>' : '') +
-    (canSeePlans() ? '<button class="btn s noprint" type="button" data-go="plan">📐 ' + esc(t('plan_open')) + '</button>' : '') + '</section>';
+    ((months || []).length ? '<p class="bd-months"><b>' + esc(t('bd_by_month')) + '</b>' + months.map((m) => '<span>' + esc(boardDay(m.month, { month: 'long' })) + ' ' + (effCell(m.eff) || '–') + '</span>').join('') + '</p>' : '') + '</section>';
 }
 function progressOne(id, rows, x, h, o){
   const site = rows.find((p) => !p.location_id), towers = rows.filter((p) => p.location_id), a = (state.data.activities || []).find((y) => y.id === id);
@@ -234,7 +238,11 @@ function progressOne(id, rows, x, h, o){
   const p = site || (towers.length === 1 ? towers[0] : towers.length ? towers.reduce((s, y) => ({ ...s, planned: s.planned + +y.planned, done: s.done + +y.done, pending: s.pending + +y.pending }), { status: 'sum', planned: 0, done: 0, pending: 0, unit: towers[0].unit, activity: towers[0].activity }) : null);
   const name = p ? p.activity : x ? x.label : a ? L(a.labels, a.key) : '', unit = p ? p.unit : x ? x.unit : '', done = p ? +p.done : x ? +x.done : 0;
   const cls = p ? PLAN_CLS[p.status] || 'b-none' : 'b-none', line = (k, v, c, sw) => '<dt>' + (sw ? '<i class="sw ' + sw + '"></i>' : '') + esc(k) + '</dt><dd class="' + (c || '') + '">' + v + '</dd>', n = (v) => '<span class="num">' + num(v) + '</span>';
-  let out = '<article class="bd-act" data-act="' + id + '"><div class="bd-ah"><h3>' + picSpan('activity', a && a.key) + esc(name) + '</h3><span><b class="num">' + num(done, 1) + '</b>' + (p ? ' / <span class="num">' + num(p.planned, 1) + '</span>' : '') + ' ' + esc(unit) + '</span></div>';
+  // the line people see before opening it: done, man-hours against what they should have been, and the plan button
+  const eff = x && !x.lite && x.should != null && +x.spent > 0 ? x.should / x.spent : null, over = x && x.over && !x.lite;
+  let out = '<article class="bd-act" data-act="' + id + '" data-fold="act:' + id + '"><div class="fh" data-name="' + esc(name) + '"><b class="bd-an">' + picSpan('activity', a && a.key) + esc(name) + '</b><span class="bd-aq"><b class="num">' + num(done, 1) + '</b>' + (p ? ' / <span class="num">' + num(p.planned, 1) + '</span>' : '') + ' ' + esc(unit) + '</span>' +
+    '<span class="bd-ah">' + (x && !x.lite ? esc(t(x.should == null ? 'bd_row_h' : 'bd_row_hs', { n: num(x.spent), m: num(x.should) })) : '') + '</span><span class="bd-ac">' + (over ? '<span class="badge b-bad">⚠️ ' + esc(t('bd_over_word')) + '</span> ' : '') + (eff == null ? '' : '<span title="' + esc(t('bd_row_pct')) + '">' + effChip(eff) + '</span>') + '</span>' +
+    (canSetPlans() ? '<button type="button" class="btn s noprint" data-setplan="' + id + '" aria-label="' + esc(t('plan_set_one') + ': ' + name) + '">' + esc(t(p ? 'plan_change_one' : 'plan_set_one')) + '</button>' : '') + '</div>';
   const all = p && x && +x.planned_h ? +x.planned_h : 0, used = all ? +x.spent / all : 0, k = used > 1 ? 1 / used : 1, seg = (v, c) => +v > 0 ? '<i class="' + c + '" style="width:' + (100 * k * v / all).toFixed(1) + '%"></i>' : '';
   if(p) out += '<div class="bd-two-bars"><span>' + esc(t('work_done_short')) + '</span><div class="trk"><i class="i-blue" style="width:' + Math.min(100, 100 * done / p.planned).toFixed(1) + '%"></i></div><b class="num">' + Math.floor(100 * done / p.planned) + '%</b>' +
     (all ? '<span>' + esc(t('bd_hours_used')) + '</span><div class="trk">' + seg(x.worked - x.rework, 'i-grey') + seg(x.rework, 'i-red') + seg(x.waiting, 'i-wait') + '</div><b class="num">' + Math.round(100 * used) + '%</b>' : '') + '</div>';
@@ -252,10 +260,10 @@ function progressOne(id, rows, x, h, o){
   if(inside){
     const names = (state.data.locations || []).filter((l) => towers.some((y) => y.location_id === l.id) || ((x && x.locations) || []).some((y) => y.id === l.id));
     const spare = site && towers.length ? +site.planned - towers.reduce((s, y) => s + +y.planned, 0) : 0;
-    out += '<details><summary>' + esc(t('bd_show_places')) + '</summary><ul>' + names.map((l) => { const q = towers.find((y) => y.location_id === l.id), y = ((x && x.locations) || []).find((z) => z.id === l.id), dn = q ? q.done : y ? y.done : 0;
+    out += '<div class="bd-pl" data-fold="actPlaces"><div class="fh" data-name="' + esc(t('bd_show_places')) + '"><b>' + esc(t('bd_show_places')) + '</b>' + cnt(names.length) + '</div><ul>' + names.map((l) => { const q = towers.find((y) => y.location_id === l.id), y = ((x && x.locations) || []).find((z) => z.id === l.id), dn = q ? q.done : y ? y.done : 0;
       return '<li><b>' + esc(l.name) + '</b><span><span class="num">' + num(dn, 1) + (q ? ' / ' + num(q.planned, 1) : '') + '</span> ' + esc(unit) + (q ? ' · <span class="num">' + pct(q.pct) + '</span>' : '') + '</span>' +
         (y && !y.lite ? '<small>' + esc(t('bd_place_hours', { n: num(y.spent), m: y.should == null ? '–' : num(y.should), r: num(y.rework), w: num(y.waiting) })) + '</small>' : '') + (y && y.over ? '<small class="r">⚠️ ' + esc(t('bd_over_short', { n: num(y.forecast_h), m: num(y.warn_h) })) + '</small>' : '') + '</li>'; }).join('') +
-      (spare > 0 ? '<li><b>' + esc(t('bd_not_shared')) + '</b><span><span class="num">' + num(spare, 1) + '</span> ' + esc(unit) + '</span></li>' : '') + '</ul></details>';
+      (spare > 0 ? '<li><b>' + esc(t('bd_not_shared')) + '</b><span><span class="num">' + num(spare, 1) + '</span> ' + esc(unit) + '</span></li>' : '') + '</ul></div>';
   }
   return out + '</article>';
 }
@@ -263,7 +271,7 @@ function progressOne(id, rows, x, h, o){
 function boardRework(h){
   const a = (h && h.rework) || []; if(!h || !h.rework) return '';
   const cost = a.some((x) => x.rework_cost != null), sum = (k) => a.reduce((n, x) => n + (+x[k] || 0), 0);
-  return '<section id="bdRework"><h2>' + esc(t('bd_rework')) + '</h2>' + (!a.length ? '<p>' + esc(t('bd_no_rework')) + '</p>' :
+  return '<section class="card" id="bdRework" data-fold="bdRework"><h2>' + esc(t('bd_rework')) + ' <small>' + num(sum('rework_mh'), 1) + ' ' + esc(t('manhrs')) + '</small></h2>' + (!a.length ? '<p>' + esc(t('bd_no_rework')) + '</p>' :
     '<p><b>' + (cost ? esc(costText(sum('rework_cost'), sum('no_rate_mh'))) + ' · ' : '') + '<span class="num">' + num(sum('rework_mh'), 1) + '</span> ' + esc(t('manhrs')) + '</b></p><div class="scroll"><table class="bd-t"><thead><tr><th scope="col">' + esc(t('activity')) + '</th>' + (cost ? '<th scope="col">' + esc(t('labour_cost')) + '</th>' : '') + '<th scope="col">' + esc(t('k_manhours')) + '</th><th scope="col">' + esc(t('bd_share')) + '</th><th scope="col">' + esc(t('bd_redone')) + '</th><th scope="col">' + esc(t('bd_reason')) + '</th></tr></thead><tbody>' +
     a.map((x) => '<tr><th scope="row">' + esc(x.label) + '</th>' + (cost ? '<td>' + esc(costText(x.rework_cost, x.no_rate_mh)) + '</td>' : '') + '<td class="num">' + num(x.rework_mh, 1) + '</td><td class="num">' + pct(x.share) + '</td><td><span class="num">' + num(x.rework_qty, 1) + '</span> ' + esc(x.unit) + '</td><td>' + esc(x.reason || t('bd_not_given')) + '</td></tr>').join('') +
     '</tbody></table></div><p class="hint">' + esc(t('bd_rework_note')) + '</p>') + '</section>';

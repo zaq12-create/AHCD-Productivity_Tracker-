@@ -37,7 +37,7 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
   - **Cranes and equipment:** hours working and hours standing idle per machine.
   - **Floors list** per location (admin adds L1 to L40 in one go), **planned quantities** with % complete and a
     forecast finish, **weather and heat** on each report (Open-Meteo, no key), the UAE summer midday break.
-  - **Alerts** in the bell: reports waiting, missing reports, efficiency under 80%, and each person's own
+  - **Alerts** in the bell: reports waiting, missing reports, efficiency below the company's "good" limit, and each person's own
     **daily reminder** (see below).
   - **Quantity calculator** (sum, wall area minus openings, volume, rebar weight d²/162), **pictograms**, colour
     coded steps, a **?** help on each step in four languages, **voice to text** for remarks, big status icons.
@@ -90,6 +90,19 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
   - In a report, a crew of a different mix than the norm's is shown beside it, for those who see norms. The efficiency is
     not corrected: every worker's hour counts the same.
   - The code is in `norms.js`; `tests/norms.sql` covers the database side.
+- **Build 5.5 (the new look):**
+  - Every dashboard and report page is made of white cards with borders. Parts that can fold start folded, with a count or a
+    short result on the title; the main figures and what needs attention stay in view. The app remembers what each person
+    opened. Prints and PDFs hold everything, folded or not. A part folds by adding `data-fold="name"` to a card whose first
+    child is its `h2` (`data-unfolded` = starts open).
+  - The main figures can be pressed and lead to the part that explains them.
+  - **Efficiency colours by the company's own limits** (`app_settings.eff_limits`, start 90, 80 and 70; main admin, Admin ›
+    Sites › Efficiency colours, or "Change limits" beside the key). One set of limits for screens, prints, downloads, the
+    register filter and the alert. Use `effClass` in the app and `private.eff_is_low` in the database, never a fixed number.
+  - **Only the uploaded logo** is shown: header, sign-in, prints, PDF and Excel. Without one the company's name is written.
+    `logo.png` is no longer part of the app. The home-screen icons (`icon-192.png`, `icon-512.png`) are separate files.
+  - **Planned works:** activities with a plan first, the others under "Not planned yet", each with a button to set its plan.
+  - Short titles; the explanation is behind the "?" beside them.
 - **Build 5.4 (the main admin can clean the system completely):** Admin › Recently deleted › **Clean up test data**
   - Also counts and removes signed QS statements and the photo and document files in storage, including files left by
     earlier deletions. A tick adds plant reports and machine logs. The count says what stays; changing a date or tick
@@ -113,7 +126,7 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
   - **Dashboard** opens on yesterday. Buttons for today, yesterday, week, month, whole project or chosen dates; filters for
     location, trade, activity, contractor, shift and approved only. One page: the main figures, what needs attention, each
     location, the work, why hours were lost, rework, and what the foremen wrote with their photos (`site_board`).
-  - **How the project is going**, always up to today and from approved reports: planned against done, the man-hours it should
+  - **Planned works** (first called "How the project is going"), always up to today and from approved reports: planned against done, the man-hours it should
     have taken, and where the extra ones went: rework, waiting, slower than expected (`hours_split`). It works without plans.
     Idle time names no activity, so it goes to the activity of the idle trade in the same report, or is shared by man-hours;
     the screen says when it is an estimate. Construction managers get the same for their own towers.

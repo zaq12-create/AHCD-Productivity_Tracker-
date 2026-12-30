@@ -1,4 +1,4 @@
-/* AHCD Productivity Tracker, build 5.0: planned quantities.
+/* AHCD Productivity Tracker, build 5.0: planned quantities (build 5.5: one activity's plan can be typed straight from a dashboard).
    The project manager (or anyone ticked "Set planned quantities") types the plan per activity: for the whole site,
    for a tower, or both. Tower quantities are shares of the site total and are never added on top of it. Foremen
    type only the quantity done; the database works out the % and whether each activity is on track.
@@ -47,7 +47,7 @@ async function renderPlan(){
   const st = planState;
   if(st.site !== state.siteId) Object.assign(st, { site: state.siteId, tab: 'set', loc: null, find: '', empty: false, draft: {}, open: {}, board: null });
   $('#view').innerHTML = '<button class="btn s noprint" data-go="more" style="margin-bottom:10px">← ' + esc(t('back')) + '</button>' +
-    '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px"><h1 style="font-size:20px">📐 ' + esc(t('planned_quantities')) + helpBtn('h_plans') + '</h1>' +
+    '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px"><h1 style="font-size:20px">📐 ' + esc(t('planned_quantities')) + helpBtn('plan_how h_plans') + '</h1>' +
     (canSetPlans() ? '<button class="btn" id="plNew">+ ' + esc(t('plan_add_activity')) + '</button>' : '') + '</div><div id="planBody">' + skeleton() + '</div>';
   if($('#plNew')) $('#plNew').addEventListener('click', () => addActivityForm(planAdded));
   try{ st.board = await rpc('plan_board', { p_site: state.siteId }); }
@@ -138,7 +138,7 @@ function planSet(){
   const st = planState, places = planPlaces();
   if(!places.length){ $('#planMain').innerHTML = '<div class="card empty">' + esc(t('no_plans')) + '</div>'; return; }
   if(st.loc == null || !places.some((p) => p.id === st.loc)) st.loc = places[0].id;
-  $('#planMain').innerHTML = '<p class="mute" style="margin:0 0 10px">' + esc(t('plan_how')) + '</p>' +
+  $('#planMain').innerHTML = 
     '<div class="chips" id="planLocs" role="group" aria-label="' + esc(t('location')) + '" style="margin-bottom:10px">' + places.map((p) => '<button type="button" class="chip" data-l="' + p.id + '" aria-pressed="' + (p.id === st.loc) + '">' + esc(p.name) + '</button>').join('') + '</div>' +
     '<div class="row" style="margin-bottom:10px"><input type="search" id="planFind" class="grow" aria-label="' + esc(t('find_activity')) + '" placeholder="' + esc(t('find_activity')) + '" value="' + esc(st.find) + '"><button type="button" class="chip" id="planEmpty" aria-pressed="' + st.empty + '"></button></div>' +
     '<div class="card plan-list" id="planRows"></div><p class="err" id="planErr" role="alert"></p><div class="plan-save"><button class="btn p" id="planSave">' + esc(t('plan_save')) + '</button><button class="btn" id="planUndo">' + esc(t('plan_undo')) + '</button><span class="mute" id="planStat" role="status"></span></div>';
@@ -186,5 +186,33 @@ function planSet(){
     btn.disabled = true;
     try{ await rpc('save_plans', { p_site: state.siteId, p: { rows: out } }); st.draft = {}; toast(t('plan_saved')); st.board = await rpc('plan_board', { p_site: state.siteId }); if(state.view === 'plan') planDraw(); }
     catch(x){ er.textContent = errText(x); btn.disabled = false; }
+  });
+}
+
+/* ---------------- build 5.5: the plan of one activity, in a small window over the dashboard */
+async function planForm(act, after){
+  if(!canSetPlans()) return;
+  let b; try{ b = await rpc('plan_board', { p_site: state.siteId }); }catch(e){ toast(errText(e)); return; }
+  const a = state.data.activities.find((x) => x.id === act), old = b.plans.find((p) => p.activity_id === act), name = a ? L(a.labels, a.key) : old ? old.activity : '', unit = a ? a.unit : old ? old.unit : '';
+  const places = (b.whole_site ? [{ id: '', name: t('whole_site') }] : []).concat(state.data.locations.filter((l) => l.mine));
+  if(!places.length) return;
+  const saved = (loc) => b.plans.find((p) => p.activity_id === act && (p.location_id || '') === loc);
+  openModal(modalHead('📐 ' + esc(name)) + '<label class="f" for="pfLoc">' + esc(t('location')) + '</label><select id="pfLoc">' + places.map((p) => '<option value="' + p.id + '">' + esc(p.name) + '</option>').join('') + '</select>' +
+    '<label class="f" for="pfQty" style="margin-top:12px">' + esc(t('planned_qty')) + ' (' + esc(unit) + ')</label><input id="pfQty" inputmode="decimal" autocomplete="off">' +
+    '<label class="f" for="pfEnd" style="margin-top:12px">' + esc(t('planned_finish')) + ' (' + esc(t('optional')) + ')</label><input id="pfEnd" type="date">' +
+    '<p class="hint" id="pfNote"></p><p class="err" id="pfErr" role="alert"></p><div class="row"><button type="button" class="btn p grow" id="pfSave">' + esc(t('save')) + '</button><button type="button" class="btn grow" id="pfAll">' + esc(t('plan_all')) + '</button></div>', (box, close) => {
+    const loc = $('#pfLoc', box), q = $('#pfQty', box), end = $('#pfEnd', box);
+    const fill = () => { const p = saved(loc.value), done = p ? +p.done : loc.value ? +((b.done.find((x) => x.activity_id === act && x.location_id === loc.value) || {}).done || 0) : b.done.filter((x) => x.activity_id === act).reduce((n, x) => n + +x.done, 0);
+      q.value = p ? String(+p.planned) : ''; end.value = p && p.own_finish || ''; $('#pfNote', box).textContent = done ? t('pf_done', { n: num(done, 1), u: unit }) : ''; };
+    loc.addEventListener('change', fill); fill(); q.focus();
+    $('#pfAll', box).addEventListener('click', () => { close(); planState.tab = 'set'; go('plan'); });
+    $('#pfSave', box).addEventListener('click', async (e) => {
+      const n = planNumber(q.value), p = saved(loc.value), er = $('#pfErr', box), btn = e.currentTarget; er.textContent = '';
+      if(!(n > 0)){ er.textContent = t('plan_bad_qty'); q.focus(); return; }
+      if(end.value && p && p.start_date && end.value < p.start_date){ er.textContent = t('e_BAD_RANGE'); return; }
+      btn.disabled = true;
+      try{ await rpc('save_plans', { p_site: state.siteId, p: { rows: [{ activity_id: act, location_id: loc.value || null, planned_qty: n, finish_date: end.value || null, start_date: p && p.start_date || null }] } }); close(); toast(t('plan_saved')); if(after) after(); }
+      catch(x){ er.textContent = errText(x); btn.disabled = false; }
+    });
   });
 }

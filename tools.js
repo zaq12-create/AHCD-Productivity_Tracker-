@@ -96,12 +96,14 @@ function openCalc(unit, current, use){
 
 /* -------------------------------------------------------------- "?" help tips */
 const helpBtn = (key) => ' <button type="button" class="help" data-help="' + key + '" aria-label="' + esc(t('help')) + '" aria-expanded="false">?</button>';
+// build 5.5: one "?" may hold two texts ("a b"), so a page needs no long line under its title
+const helpText = (keys) => keys.split(' ').map((k) => t(k)).join(' ');
 // build 4.5: a "?" in a table header or on a number card opens a small floating tip (it would squash the column otherwise).
 let floatTip = null;
 function closeFloatTip(){ if(!floatTip) return; floatTip.btn.setAttribute('aria-expanded', 'false'); floatTip.el.remove(); floatTip = null; }
 function openFloatTip(b, key){
   const el = document.createElement('div'); el.className = 'tip ftip'; el.setAttribute('role', 'note');
-  el.innerHTML = '<span aria-hidden="true">💡</span><span>' + esc(t(key)) + '</span>';
+  el.innerHTML = '<span aria-hidden="true">💡</span><span>' + esc(helpText(key)) + '</span>';
   document.body.appendChild(el);
   const r = b.getBoundingClientRect(), w = Math.min(320, innerWidth - 16);
   el.style.width = w + 'px';
@@ -119,11 +121,11 @@ document.addEventListener('click', (e) => {
   e.preventDefault(); e.stopPropagation();
   if(b.closest('th,.kpi,td,.bar')){ const same = floatTip && floatTip.btn === b; closeFloatTip(); if(!same) openFloatTip(b, b.dataset.help); return; }
   closeFloatTip();
-  const key = b.dataset.help, host = b.closest('h2,h3,label,.lhead') || b;
+  const key = b.dataset.help, host = b.closest('h1,h2,h3,label,.lhead') || b;
   const next = host.nextElementSibling;
   if(next && next.classList.contains('tip') && next.dataset.for === key){ next.remove(); b.setAttribute('aria-expanded', 'false'); return; }
   const tip = document.createElement('div'); tip.className = 'tip'; tip.dataset.for = key; tip.setAttribute('role', 'note');
-  tip.innerHTML = '<span aria-hidden="true">💡</span><span>' + esc(t(key)) + '</span>';
+  tip.innerHTML = '<span aria-hidden="true">💡</span><span>' + esc(helpText(key)) + '</span>';
   host.after(tip); b.setAttribute('aria-expanded', 'true');
 }, true);
 

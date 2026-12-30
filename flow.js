@@ -22,12 +22,11 @@ async function renderInbox(){
   if(top) kinds.push(['manager', t('who_manager_old')]);   // from before build 4.9; the choice goes away when there are none
   if(f.who && !kinds.some(([k]) => k === f.who)) f.who = '';
   $('#view').innerHTML =
-    '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:4px"><h1 style="font-size:20px">' + esc(t('reports_for_me')) + '</h1>' +
+    '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:4px"><h1 style="font-size:20px">' + esc(t('reports_for_me')) + helpBtn(top ? 'inbox_sub_top' : 'inbox_sub_cm') + '</h1>' +
       '<div class="row" style="gap:8px">' + (can('crew_reports') || isAdmin() ? '<button class="btn s" data-go="reg">👷 ' + esc(t('crew_reports')) + '</button>' : '') +
       (can('area_report') ? '<button class="btn s p" id="ibNewA">+ ' + esc(t('new_area_report')) + '</button>' : '') +
       (can('review_area') ? '<button class="btn s p" id="ibMany" hidden>✍️ ' + esc(t('approve_many')) + '</button><button class="btn s" id="ibCover">' + esc(t('new_cover')) + '</button>' : '') +
       (can('area_report') ? '<button class="btn s" id="ibCatch">📅 ' + esc(t('catch_up')) + '</button>' : '') + '</div></div>' +
-    '<p class="mute" style="margin:0 0 8px">' + esc(t(top ? 'inbox_sub_top' : 'inbox_sub_cm')) + '</p>' +
     '<div class="filters"><div class="row">' +
       '<div class="grow"><label class="f" for="ibWho">' + esc(t('whose_report')) + '</label><select id="ibWho"><option value="">' + esc(t('all')) + '</option>' +
         kinds.map(([k, n]) => '<option value="' + k + '"' + (f.who === k ? ' selected' : '') + '>' + esc(n) + '</option>').join('') + '</select></div>' +
@@ -179,7 +178,7 @@ async function drawComments(el, ref, list){
     catch(e){ el.innerHTML = '<p class="err">' + esc(errText(e)) + '</p>'; return; }
   }
   const kinds = ['comment', 'question', 'answer'].concat(can('flag') ? ['flag'] : []);
-  el.innerHTML = '<h2>💬 ' + esc(t('comments')) + helpBtn('h_comments') + '</h2>' +
+  el.innerHTML = '<h2>💬 ' + esc(t('comments')) + helpBtn('h_comments') + cnt(list.length) + '</h2>' +
     (list.length ? '<ul class="cmts">' + list.map((c) => '<li class="cm-' + esc(c.kind) + (c.resolved ? ' done' : '') + '"><span class="pic" aria-hidden="true">' + (CM_ICON[c.kind] || '💬') + '</span><div><b>' + esc(c.by) + '</b> <span class="mute">' + esc(roleName(c.role)) + ' · ' + esc(fmtTime(c.at)) + '</span>' +
         (c.kind !== 'comment' ? ' <span class="badge ' + (c.resolved || c.kind === 'answer' ? 'b-good' : 'b-warn') + '">' + esc(t('cm_' + c.kind)) + (c.resolved ? ' · ' + esc(t('answered')) : '') + '</span>' : '') +
         '<p>' + esc(c.body) + '</p></div></li>').join('') + '</ul>' : '<p class="mute">' + esc(t('no_comments')) + '</p>') +
@@ -199,12 +198,11 @@ async function renderRollups(){
   if(!canRollups()){ go('reg'); return; }
   const f = rollState;
   $('#view').innerHTML =
-    '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px"><h1 style="font-size:20px">🧩 ' + esc(t('combined_reports')) + helpBtn('h_combined') + '</h1>' +
+    '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px"><h1 style="font-size:20px">🧩 ' + esc(t('combined_reports')) + helpBtn('combined_sub h_combined') + '</h1>' +
       '<div class="row" style="gap:8px"><button class="btn s" data-go="reg">← ' + esc(t('crew_reports')) + '</button>' +
       (can('area_report') ? '<button class="btn s p" id="ruNewA">+ ' + esc(t('new_area_report')) + '</button>' : '') +
       (can('review_area') ? '<button class="btn s p" id="ruMany" hidden>✍️ ' + esc(t('approve_many')) + '</button><button class="btn s" id="ruCover">' + esc(t('new_cover')) + '</button>' : '') +
       (can('area_report') ? '<button class="btn s" id="ruCatch">📅 ' + esc(t('catch_up')) + '</button>' : '') + '</div></div>' +
-    '<p class="mute" style="margin:0 0 8px">' + esc(t('combined_sub')) + '</p>' +
     '<div class="filters"><div class="row">' +
       '<div class="grow"><label class="f" for="ruLevel">' + esc(t('show')) + '</label><select id="ruLevel">' + [['', t('all')], ['area', t('area_reports')], ['manager', t('who_manager_old')]]
         .map(([k, n]) => '<option value="' + k + '"' + (f.level === k ? ' selected' : '') + '>' + esc(n) + '</option>').join('') + '</select></div>' +
@@ -346,7 +344,7 @@ async function newRollup(level, prev){
 // build 4.5: productivity by activity, one row per contractor, so the reader sees who did what.
 function actTableHtml(list, period){
   if(!(list || []).length) return '';
-  return '<h3 style="margin:12px 0 6px">' + esc(t('prod_by_activity')) + '</h3><div class="scroll"><table class="sumtbl acttbl"><thead><tr><th>' + esc(t('activity')) + '</th><th>' + esc(t('agency')) + '</th><th class="n">' + esc(t(period ? 'worker_days' : 'workers')) + '</th><th class="n">' + esc(t('actual')) + '</th><th class="n">' + esc(t('target')) + '</th><th>' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
+  return '<h3 data-f="acts">' + esc(t('prod_by_activity')) + ' <small>' + actsShort(list) + '</small></h3><div class="scroll"><table class="sumtbl acttbl"><thead><tr><th>' + esc(t('activity')) + '</th><th>' + esc(t('agency')) + '</th><th class="n">' + esc(t(period ? 'worker_days' : 'workers')) + '</th><th class="n">' + esc(t('actual')) + '</th><th class="n">' + esc(t('target')) + '</th><th>' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
     list.map((a, i) => { const first = !i || list[i - 1].label !== a.label;
       return '<tr' + (first && i ? ' class="grp"' : '') + '><td>' + (first ? '<b>' + esc(a.label) + '</b> <span class="mute">(' + esc(a.unit) + ')</span>' : '<span class="mute">〃</span>') + '</td><td>' + esc(a.contractor || '—') + (a.kind ? ' <span class="mute">(' + esc(t('kind_' + a.kind)) + ')</span>' : '') + '</td>' +
         '<td class="n num">' + num(a.workers) + '</td><td class="n num">' + num(a.quantity, 1) + openQty(a) + '</td><td class="n num">' + expCell(a) + '</td><td>' + effBadge(a.eff, false, noNorm(a)) + '</td></tr>'; }).join('') + '</tbody></table></div>';
@@ -354,14 +352,14 @@ function actTableHtml(list, period){
 function figuresHtml(f, withAuthors, noKpis){
   const k = f.totals || {};
   let h = noKpis ? '' : '<div class="kpis">' +
-    '<div class="kpi hero"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b>' + effNote(k.eff, +k.reports, +k.incomplete) + '</div>' +
+    '<div class="kpi hero lv-' + effClass(k.eff) + '"><span>' + esc(t('k_eff')) + '</span>' + effBig(k.eff) + effNote(k.eff, +k.reports, +k.incomplete) + '</div>' +
     '<div class="kpi"><span>' + esc(t('k_labour')) + '</span><b class="num">' + num(k.workers) + '</b></div>' +
     '<div class="kpi"><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(k.manhours, 1) + '</b></div>' +
     '<div class="kpi"><span>' + esc(t('reports')) + '</span><b class="num">' + num(k.reports) + '</b><small>' + esc(t('approved_n', { n: num(k.approved) })) + '</small></div>' +
-    '<div class="kpi"><span>' + esc(t('k_lost')) + '</span><b class="num">' + num(k.lost, 1) + '</b></div></div>';
-  if(withAuthors) h += (f.by_author || []).map((a) => '<div class="ru-sec"><h3>👷 ' + esc(a.author_name) + ' <small class="mute"><span class="num">' + num(a.workers) + '</span> ' + esc(t('workers')) + ' · <span class="num">' + num(a.manhours, 1) + '</span> ' + esc(t('manhrs')) + ' · ' + pct(a.eff) + '</small></h3>' +
+    '<div class="kpi"><span>' + esc(t('k_lost')) + '</span><b class="num">' + num(k.lost, 1) + '</b></div></div>' + effKey();
+  if(withAuthors) h += (f.by_author || []).map((a) => '<div class="card ru-sec" data-fold="ruBy"><h2>👷 ' + esc(a.author_name) + ' <small class="mute"><span class="num">' + num(a.workers) + '</span> ' + esc(t('workers')) + ' · <span class="num">' + num(a.manhours, 1) + '</span> ' + esc(t('manhrs')) + '</small> ' + effCell(a.eff) + '</h2>' +
     '<div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('report_no')) + '</th><th>' + esc(t('agency')) + '</th><th>' + esc(t('location')) + '</th><th>' + esc(t('floor_zone')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th>' + esc(t('k_eff')) + '</th><th>' + esc(t('status')) + '</th></tr></thead><tbody>' +
-    a.reports.map((r) => '<tr class="tap"' + tapAttr({ report: r.id }, r.code) + '><td class="num">' + esc(r.code || '') + '</td><td><b>' + esc(r.contractor || '—') + '</b>' + (r.kind ? '<br><span class="mute">' + esc(t('kind_' + r.kind)) + '</span>' : '') + '</td><td>' + esc(r.location) + '</td><td>' + esc(r.floor || '') + '</td><td class="n num">' + num(r.workers) + '</td><td class="n num">' + num(r.manhours, 1) + '</td><td>' + effCell(r.eff, true) + '</td><td>' + statusIcon(r.status) + '</td></tr>').join('') + '</tbody></table></div></div>').join('') + ((f.by_author || []).length ? tableLegend(true) : '');
+    a.reports.map((r) => '<tr class="tap"' + tapAttr({ report: r.id }, r.code) + '><td class="num">' + esc(r.code || '') + '</td><td><b>' + esc(r.contractor || '—') + '</b>' + (r.kind ? '<br><span class="mute">' + esc(t('kind_' + r.kind)) + '</span>' : '') + '</td><td>' + esc(r.location) + '</td><td>' + esc(r.floor || '') + '</td><td class="n num">' + num(r.workers) + '</td><td class="n num">' + num(r.manhours, 1) + '</td><td>' + effCell(r.eff, true) + '</td><td>' + statusIcon(r.status) + '</td></tr>').join('') + '</tbody></table></div></div>').join('') + ((f.by_author || []).length ? tableLegend('st') : '');
   h += actTableHtml(f.by_activity) + contractorTableHtml(f.by_contractor);
   return h;
 }
@@ -383,16 +381,16 @@ async function openRollup(id){
       (x.signed_totals ? '<br>' + esc(t('ru_signed_vs_now', { w: num(x.signed_totals.workers), m: num(x.signed_totals.manhours, 1),
         w2: num((d.figures.totals || {}).workers), m2: num((d.figures.totals || {}).manhours, 1) })) : '') + '</div>' : '') +
     figuresHtml(d.figures, isArea) +
-    (!isArea ? (d.children || []).map((ch) => '<div class="ru-sec"><h3>🧩 <span class="num">' + esc(ch.code || '') + '</span> ' + esc(ch.title) + ' <small class="mute">' + esc(ch.author) + ' · ' + esc(t('ru_' + ch.status)) + '</small></h3>' +
+    (!isArea ? (d.children || []).map((ch) => '<div class="card ru-sec" data-fold="ruArea"><h2>🧩 <span class="num">' + esc(ch.code || '') + '</span> ' + esc(ch.title) + ' <small class="mute">' + esc(ch.author) + ' · ' + esc(t('ru_' + ch.status)) + '</small></h2>' +
         '<div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('foreman_col')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('manhrs')) + '</th><th>' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
-        (ch.figures.by_author || []).map((a) => '<tr><td>' + esc(a.author_name) + '<br><span class="mute">👷 ' + esc([...new Set((a.reports || []).map((r) => r.contractor || '—'))].join(', ')) + '</span></td><td class="n num">' + num(a.workers) + '</td><td class="n num">' + num(a.manhours, 1) + '</td><td>' + pct(a.eff) + '</td></tr>').join('') +
+        (ch.figures.by_author || []).map((a) => '<tr><td>' + esc(a.author_name) + '<br><span class="mute">👷 ' + esc([...new Set((a.reports || []).map((r) => r.contractor || '—'))].join(', ')) + '</span></td><td class="n num">' + num(a.workers) + '</td><td class="n num">' + num(a.manhours, 1) + '</td><td>' + (effCell(a.eff) || '–') + '</td></tr>').join('') +
         '<tr><td><b>' + esc(t('total')) + '</b></td><td class="n num"><b>' + num(ch.figures.totals.workers) + '</b></td><td class="n num"><b>' + num(ch.figures.totals.manhours, 1) + '</b></td><td><b>' + pct(ch.figures.totals.eff) + '</b></td></tr></tbody></table></div>' +
         actTableHtml(ch.figures.by_activity) + contractorTableHtml(ch.figures.by_contractor) +
         '<button class="btn s noprint" data-ru="' + ch.id + '">' + esc(t('open')) + '</button></div>').join('') : '') +
-    (!isArea ? (d.loose || []).map((g) => '<div class="ru-sec"><h3>👷 ' + esc(g.location) + ' <small class="mute">' + esc(g.engineer ? t('ru_filed_under', { n: g.engineer }) : t('ru_no_area_report')) + '</small></h3>' +
+    (!isArea ? (d.loose || []).map((g) => '<div class="card ru-sec" data-fold="ruLoose"><h2>👷 ' + esc(g.location) + ' <small class="mute">' + esc(g.engineer ? t('ru_filed_under', { n: g.engineer }) : t('ru_no_area_report')) + '</small></h2>' +
         '<p class="hint" style="margin:0 0 6px">' + esc(t('ru_loose_note')) + '</p>' + figuresHtml(g.figures, true, true) + '</div>').join('') : '') +
     (x.notes ? '<div class="card"><h2>📝 ' + esc(t('ru_notes')) + '</h2><p style="white-space:pre-wrap;margin:0">' + esc(x.notes) + '</p></div>' : '') +
-    '<div class="card signoffs"><h2>' + esc(t('signoffs')) + '</h2><div class="scroll"><table><thead><tr><th>' + esc(t('step')) + '</th><th>' + esc(t('name')) + '</th><th>' + esc(t('signature')) + '</th><th>' + esc(t('date_time')) + '</th><th>' + esc(t('comment')) + '</th></tr></thead><tbody>' +
+    '<div class="card signoffs" data-fold="rSign"><h2>' + esc(t('signoffs')) + cnt(d.events.length) + '</h2><div class="scroll"><table><thead><tr><th>' + esc(t('step')) + '</th><th>' + esc(t('name')) + '</th><th>' + esc(t('signature')) + '</th><th>' + esc(t('date_time')) + '</th><th>' + esc(t('comment')) + '</th></tr></thead><tbody>' +
       d.events.map((ev) => '<tr><td><b>' + esc(STEP[ev.action] || ev.action) + '</b></td><td>' + esc(ev.name) + '<br><span class="mute">' + esc(roleName(ev.role)) + '</span></td><td>' + sigCell(ev) + '</td><td class="num">' + esc(fmtTime(ev.at)) + '</td><td>' + esc(ev.comment || '') + '</td></tr>').join('') +
     '</tbody></table></div></div>' +
     '<div class="card" id="ruCom"></div>' +
@@ -405,6 +403,7 @@ async function openRollup(id){
       (c.send_back ? '<button class="btn d grow" data-act="send_back">↩ ' + esc(t('send_back')) + '</button>' : '') +
       (c.resend ? '<button class="btn grow" data-act="resend">✎ ' + esc(t('send_again')) + '</button>' : '') +
       '<button class="btn grow" data-act="dl">📤 ' + esc(t('share')) + '</button><button class="btn grow" data-act="print">🖨 ' + esc(t('print_pdf')) + '</button></div>';
+  boxUp(m.box, 'ru'); $$('.ru-sec', m.box).forEach((s) => boxUp(s, 'ru2'));
   drawComments($('#ruCom', m.box), { rollup_id: x.id }, d.comments);
   const again = () => { m.close(); openRollup(x.id); if(state.view === 'rollups') renderRollups(); else if(state.view === 'inbox') renderInbox(); };
   m.box.addEventListener('click', (e) => {
@@ -448,7 +447,7 @@ function reviewRollup(x, action, done){
 async function renderTeam(){
   if(!(can('manage_team') || isAdmin())){ go('more'); return; }
   $('#view').innerHTML = '<button class="btn s" data-go="more" style="margin-bottom:10px">← ' + esc(t('back')) + '</button>' +
-    '<h1 style="font-size:20px;margin-bottom:4px">👥 ' + esc(t('my_people')) + helpBtn('h_my_people') + '</h1><p class="mute" style="margin:0 0 10px">' + esc(t('my_people_sub')) + '</p><div id="tmBody">' + skeleton() + '</div>';
+    '<h1 style="font-size:20px;margin-bottom:10px">👥 ' + esc(t('my_people')) + helpBtn('my_people_sub h_my_people') + '</h1><div id="tmBody">' + skeleton() + '</div>';
   let d; try{ d = await rpc('my_team', { p_site: state.siteId }); }catch(e){ $('#tmBody').innerHTML = '<div class="card empty">' + esc(errText(e)) + '</div>'; return; }
   if(state.view !== 'team') return;
   $('#tmBody').innerHTML = d.people.length ? '<div class="sheet cards" style="max-height:none"><table class="people"><thead><tr><th>' + esc(t('name')) + '</th><th>' + esc(t('role')) + '</th><th>' + esc(t('reports_to')) + '</th><th>' + esc(t('deadline')) + '</th><th>' + esc(t('status')) + '</th></tr></thead><tbody>' +
@@ -480,7 +479,7 @@ const WEEK_DAYS = [1, 2, 3, 4, 5, 6, 7];
 function targetRowsHtml(rows, compact){
   if(!rows.length) return '<p class="mute" style="margin:0">' + esc(t('no_targets')) + '</p>';
   return '<div class="tgts">' + rows.map((r) => {
-    const p = +r.target > 0 ? (+r.actual || 0) / +r.target : null, cls = p == null ? 'b-none' : p >= 1 ? 'b-good' : p >= 0.8 ? 'b-warn' : 'b-bad';
+    const p = +r.target > 0 ? (+r.actual || 0) / +r.target : null, cls = effClass(p);
     const act = (state.data.activities || []).find((a) => a.id === r.activity_id);
     return '<div class="tgt"><div class="tgt-h">' + picSpan('activity', act && act.key) + '<b>' + esc(r.activity) + '</b>' + (r.location ? '<span class="mute">' + esc(r.location) + '</span>' : '<span class="mute">' + esc(t('whole_site')) + '</span>') +
       (compact ? '' : '<span class="mute">' + esc(t(r.period === 'week' ? 'weekly' : 'daily')) + '</span>') + '<span class="badge ' + cls + '"><span class="num">' + (p == null ? '–' : Math.round(p * 100) + '%') + '</span></span></div>' +
@@ -508,7 +507,7 @@ async function openTargets(after){
       (x ? '<button class="btn d" id="tgDel" data-id="' + x.id + '">' + esc(t('remove')) + '</button>' : '') + '</div></div>'; };
   const body = () => '<div id="tgForm">' + form(null) + '</div>' + (list.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th>' + esc(t('location')) + '</th><th class="n">' + esc(t('target_qty')) + '</th><th>' + esc(t('target_period')) + '</th><th>' + esc(t('from')) + '</th><th></th></tr></thead><tbody>' +
     list.map((x) => '<tr><td>' + esc(x.activity) + '</td><td>' + esc(x.location || t('whole_site')) + '</td><td class="n num">' + num(x.quantity, 1) + ' ' + esc(x.unit) + '</td><td>' + esc(t(x.period === 'week' ? 'weekly' : 'daily')) + '</td><td class="num">' + esc(fmtDate(x.start_date)) + (x.end_date ? ' – ' + esc(fmtDate(x.end_date)) : '') + '</td><td><button class="btn s" data-edit="' + x.id + '">' + esc(t('edit')) + '</button></td></tr>').join('') + '</tbody></table></div>' : '');
-  openModal(modalHead('🎯 ' + esc(t('plan_targets'))) + '<p class="hint">' + esc(t('h_targets')) + '</p><div id="tgBody">' + body() + '</div>', (box) => {
+  openModal(modalHead('🎯 ' + esc(t('plan_targets')) + helpBtn('h_targets')) + '<div id="tgBody">' + body() + '</div>', (box) => {
     const example = () => { const eg = $('#tgEg', box); if(!eg) return; const per = ($('#tgPer [aria-pressed=true]', box) || {}).dataset; const n = $$('#tgDays [aria-pressed=true]', box).length, q = evalSum($('#tgQty', box).value);
       eg.textContent = per && per.v === 'week' && n && q > 0 ? t('target_split_eg', { n: num(q / n, 1), d: n }) : ''; };
     box.addEventListener('input', example);
@@ -553,14 +552,14 @@ function paintEntryTargets(){
 async function loadDashExtras(r, filt, mode){
   dashPlant(filt);
   if($('#dGoing') && can('see_split')) boardHours(filt, mode).then((h) => { const g = $('#dGoing'); if(!g || !h || !h.split || !h.activities.length) return;
-    g.innerHTML = progressHtml(r.plans || [], h, null, { loc: (filt.locations || [])[0], act: filt.activity_id, trade: filt.trade_id, agency: filt.agency_id }); if($('#dPlans')) $('#dPlans').hidden = true; });
+    g.innerHTML = progressHtml(r.plans || [], h, null, { loc: (filt.locations || [])[0], act: filt.activity_id, trade: filt.trade_id, agency: filt.agency_id }); if($('#dPlans')) $('#dPlans').remove(); });
   const tg = $('#dTargets');
   if(tg){
     let rows = [];
     try{ rows = await rpc('target_progress', { p_site: state.siteId, p_from: filt.from, p_to: filt.to, p_location: (filt.locations || [])[0] || null }); }catch(e){ rows = []; }
     if(!$('#dTargets')) return;
     const setter = can('set_targets') || isAdmin();
-    if(rows.length || setter) tg.innerHTML = '<h2>🎯 ' + esc(t('target_vs_actual')) + helpBtn('h_target_vs_actual') + '</h2>' + targetRowsHtml(rows) + (setter ? '<button class="btn s noprint" id="dTgEdit" style="margin-top:8px">✎ ' + esc(t('set_targets')) + '</button>' : '');
+    if(rows.length || setter) tg.innerHTML = '<h2>🎯 ' + esc(t('target_vs_actual')) + helpBtn('h_target_vs_actual') + cnt(rows.length) + (setter ? '<button class="btn s fold-act noprint" id="dTgEdit">✎ ' + esc(t('set_targets')) + '</button>' : '') + '</h2>' + targetRowsHtml(rows);
     else tg.hidden = true;
     const b = $('#dTgEdit'); if(b) b.addEventListener('click', () => openTargets(() => renderDashboard()));
   }
@@ -569,7 +568,7 @@ async function loadDashExtras(r, filt, mode){
     const sum = (k, f) => ag.filter((a) => (a.kind || 'none') === k).reduce((n, a) => n + (+a[f] || 0), 0);
     const parts = [['direct', '🏠'], ['sub', '🤝'], ['supply', '👥'], ['plant', '🏗️'], ['none', '❔']].map(([k, ic]) => ({ k, ic, w: sum(k, 'workers'), mh: sum(k, 'manhours') })).filter((x) => x.w > 0);
     const tot = parts.reduce((n, x) => n + x.w, 0);
-    if(tot) sp.innerHTML = '<h2>' + esc(t('direct_vs_sub')) + helpBtn('h_direct_sub') + '</h2><div class="split">' + parts.map((x) => '<i class="sp-' + x.k + '" style="width:' + (100 * x.w / tot).toFixed(1) + '%"></i>').join('') + '</div>' +
+    if(tot) sp.innerHTML = '<h2>' + esc(t('direct_vs_sub')) + helpBtn('h_direct_sub') + ' <small>' + num(tot) + ' ' + esc(t('workers')) + '</small></h2><div class="split">' + parts.map((x) => '<i class="sp-' + x.k + '" style="width:' + (100 * x.w / tot).toFixed(1) + '%"></i>').join('') + '</div>' +
       '<div class="split-l">' + parts.map((x) => '<span><span class="sw sp-' + x.k + '"></span>' + x.ic + ' ' + esc(t('kind_' + x.k)) + ': <b class="num">' + num(x.w) + '</b> (' + Math.round(100 * x.w / tot) + '%) · <span class="num">' + num(x.mh, 1) + '</span> ' + esc(t('manhrs')) + '</span>').join('') + '</div>';
     else sp.hidden = true;
   }
@@ -580,7 +579,7 @@ async function loadDashExtras(r, filt, mode){
     cs.hidden = false;
     // build 4.0: one cost card: labour + plant = site cost, each on its own line
     const plc = c.plant || {}, withPlant = +plc.cost > 0 || c.plant_site_only;
-    cs.innerHTML = '<h2>💰 ' + esc(withPlant ? t('cost_h') : t('labour_cost')) + helpBtn('h_cost') + '</h2>' +
+    cs.innerHTML = '<h2>💰 ' + esc(withPlant ? t('cost_h') : t('labour_cost')) + helpBtn('h_cost') + ' <small>' + num(withPlant ? c.site_total : c.total) + ' ' + esc(t('currency')) + '</small></h2>' +
       '<div class="kpis">' + (withPlant ? '<div class="kpi hero"><span>' + esc(t('site_total')) + '</span><b class="num">' + num(c.site_total) + '</b><small>' + esc(t('currency')) + ' · ' + esc(t('labour_plus_plant')) + '</small></div>' : '') +
       '<div class="kpi"><span>' + esc(t('labour_cost')) + '</span><b class="num">' + num(c.total) + '</b><small>' + esc(t('currency')) + '</small></div>' +
       (withPlant ? '<div class="kpi"><span>' + esc(t('plant_cost')) + '</span><b class="num">' + num(plc.cost) + '</b><small>' + esc(t('currency')) + '</small></div>' : '') +
@@ -610,9 +609,9 @@ async function openPortfolio(){
   const draw = async () => {
     const [from, to] = rangeDates({ range: st.range });
     let rows; try{ rows = await rpc('portfolio', { f: { from, to } }); }catch(e){ $('#pfBody', box).innerHTML = '<p class="err">' + esc(errText(e)) + '</p>'; return; }
-    $('#pfBody', box).innerHTML = '<div class="scroll"><table><thead><tr><th>' + esc(t('site')) + '</th><th class="n">' + esc(t('reports')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th>' + esc(t('k_eff')) + '</th><th class="n">' + esc(t('no_report_yet')) + '</th><th class="n">' + esc(t('area_ok_n')) + '</th><th class="n">🚩</th></tr></thead><tbody>' +
+    $('#pfBody', box).innerHTML = '<div class="card" style="margin-top:10px"><div class="scroll"><table><thead><tr><th>' + esc(t('site')) + '</th><th class="n">' + esc(t('reports')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th>' + esc(t('k_eff')) + '</th><th class="n">' + esc(t('no_report_yet')) + '</th><th class="n">' + esc(t('area_ok_n')) + '</th><th class="n">🚩</th></tr></thead><tbody>' +
       rows.map((s) => '<tr class="tap" data-site="' + s.id + '"><td><b>' + esc(s.code) + '</b> ' + esc(s.name) + '</td><td class="n num">' + num(s.totals.reports) + '</td><td class="n num">' + num(s.totals.workers) + '</td><td class="n num">' + num(s.totals.manhours) + '</td><td>' + effBadge(s.totals.eff) + '</td><td class="n num">' + num(s.missing_today) + ' / ' + num(s.locations) + '</td><td class="n num">' + num(s.area_reports) + '</td><td class="n num">' + num(s.open_flags) + '</td></tr>').join('') +
-      '</tbody></table></div><p class="hint">' + esc(t('h_portfolio')) + '</p>';
+      '</tbody></table></div></div>' + effKey() + '<p class="hint">' + esc(t('h_portfolio')) + '</p>';
   };
   $('#pfRange', box).addEventListener('change', (e) => { st.range = e.target.value; draw(); });
   box.addEventListener('click', async (e) => {
@@ -646,22 +645,23 @@ async function openPeriodSummary(kind, anchor){
     $('#psBody', box).classList.add('onepage');
     $('#psBody', box).innerHTML = printHead(title, esc(t(r.scope === 'site' ? 'all_locations' : 'my_locations'))) +
       '<h2 class="noprint" style="font-size:17px;margin:0 0 8px">' + esc(title) + '</h2>' +
-      '<div class="kpis"><div class="kpi hero"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b>' + deltaHtml(k.eff, b.eff) + effNote(k.eff, +k.reports, +k.incomplete) + '</div>' +
+      '<div class="kpis"><div class="kpi hero lv-' + effClass(k.eff) + '"><span>' + esc(t('k_eff')) + '</span>' + effBig(k.eff) + deltaHtml(k.eff, b.eff) + effNote(k.eff, +k.reports, +k.incomplete) + '</div>' +
       '<div class="kpi"><span>' + esc(t('k_labour_days')) + '</span><b class="num">' + num(k.workers) + '</b>' + deltaHtml(k.workers, b.workers) + '</div>' +
       '<div class="kpi"><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(k.manhours) + '</b>' + deltaHtml(k.manhours, b.manhours) + '</div>' +
       '<div class="kpi"><span>' + esc(t('reports')) + '</span><b class="num">' + num(k.reports) + '</b><small>' + esc(t('approved_n', { n: num(k.approved) })) + (+r.missing_days ? ' · ' + esc(t('missing_days_n', { n: r.missing_days })) : '') + '</small></div>' +
       '<div class="kpi"><span>' + esc(t('k_lost')) + '</span><b class="num">' + num(k.lost, 1) + '</b>' + deltaHtml(k.lost, b.lost) + '</div></div>' +
-      '<p class="hint" style="margin:0 0 6px">' + esc(t('vs_before')) + '</p>' +
+      effKey() + '<p class="hint" style="margin:0 0 6px">' + esc(t('vs_before')) + '</p>' +
       (r.stops || []).map((x) => '<div class="banner stopban">⛔ ' + esc(stopLine(x)) + '</div>').join('') +
-      '<div class="grid2"><div><h3 style="margin:6px 0">' + esc(t('eff_trend')) + '</h3>' + trendSvg(r.days.map((x) => ({ d: x.date, eff: x.eff }))) + '</div>' +
-      '<div><h3 style="margin:6px 0">' + esc(t('workers_per_day')) + '</h3><div class="daybars">' + r.days.map((x) => '<span title="' + esc(fmtDate(x.date)) + ': ' + num(x.workers) + '"><i style="height:' + (100 * (+x.workers || 0) / maxW).toFixed(1) + '%"></i><small>' + esc(st.kind === 'week' ? dayName(((new Date(x.date + 'T12:00:00Z').getUTCDay() + 6) % 7) + 1).slice(0, 3) : x.date.slice(8)) + '</small></span>').join('') + '</div></div></div>' +
-      '<h3 style="margin:10px 0 6px">' + esc(t('by_location')) + '</h3><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('location')) + '</th><th class="n">' + esc(t('reports')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th class="n">' + esc(t('k_lost')) + '</th><th>' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
-        r.by_location.map((l) => '<tr><td>' + esc(l.name) + '</td><td class="n num">' + num(l.reports) + '</td><td class="n num">' + num(l.workers) + '</td><td class="n num">' + num(l.manhours, 1) + '</td><td class="n num">' + num(l.lost, 1) + '</td><td>' + (l.eff == null && +l.reports && !+l.incomplete ? noNormHtml() : pct(l.eff)) + '</td></tr>').join('') + '</tbody></table></div>' +
-      ((r.targets || []).length ? '<h3 style="margin:10px 0 6px">🎯 ' + esc(t('target_vs_actual')) + '</h3><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('activity')) + '</th><th>' + esc(t('location')) + '</th><th class="n">' + esc(t('target_set')) + '</th><th class="n">' + esc(t('actual')) + '</th><th class="n">%</th></tr></thead><tbody>' +
+      '<div class="grid2"><div class="card" data-fold="psTrend"><h2>' + esc(t('eff_trend')) + '</h2>' + trendSvg(r.days.map((x) => ({ d: x.date, eff: x.eff }))) + '</div>' +
+      '<div class="card" data-fold="psDays"><h2>' + esc(t('workers_per_day')) + '</h2><div class="daybars">' + r.days.map((x) => '<span title="' + esc(fmtDate(x.date)) + ': ' + num(x.workers) + '"><i style="height:' + (100 * (+x.workers || 0) / maxW).toFixed(1) + '%"></i><small>' + esc(st.kind === 'week' ? dayName(((new Date(x.date + 'T12:00:00Z').getUTCDay() + 6) % 7) + 1).slice(0, 3) : x.date.slice(8)) + '</small></span>').join('') + '</div></div></div>' +
+      '<h3 data-f="places">' + esc(t('by_location')) + cnt(r.by_location.length) + '</h3><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('location')) + '</th><th class="n">' + esc(t('reports')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th class="n">' + esc(t('k_lost')) + '</th><th>' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
+        r.by_location.map((l) => '<tr><td>' + esc(l.name) + '</td><td class="n num">' + num(l.reports) + '</td><td class="n num">' + num(l.workers) + '</td><td class="n num">' + num(l.manhours, 1) + '</td><td class="n num">' + num(l.lost, 1) + '</td><td>' + (l.eff == null && +l.reports && !+l.incomplete ? noNormHtml() : effCell(l.eff) || '–') + '</td></tr>').join('') + '</tbody></table></div>' +
+      ((r.targets || []).length ? '<h3 data-f="targets">🎯 ' + esc(t('target_vs_actual')) + cnt(r.targets.length) + '</h3><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('activity')) + '</th><th>' + esc(t('location')) + '</th><th class="n">' + esc(t('target_set')) + '</th><th class="n">' + esc(t('actual')) + '</th><th class="n">%</th></tr></thead><tbody>' +
         r.targets.map((x) => '<tr><td>' + esc(x.activity) + '</td><td>' + esc(x.location || t('whole_site')) + '</td><td class="n num">' + num(x.target, 1) + ' ' + esc(x.unit) + '</td><td class="n num">' + num(x.actual, 1) + '</td><td class="n num">' + (+x.target ? Math.round(100 * x.actual / x.target) + '%' : '–') + '</td></tr>').join('') + '</tbody></table></div>' : '') +
       actTableHtml(r.now.by_activity, true) +
-      ((r.now.by_trade || []).length ? '<h3 style="margin:10px 0 6px">' + esc(t('labour_by_trade')) + '</h3><p>' + r.now.by_trade.map((x) => esc(x.label) + ' <b class="num">' + num(x.workers) + '</b>').join(' · ') + '</p>' : '') +
+      ((r.now.by_trade || []).length ? '<h3 data-f="trades">' + esc(t('labour_by_trade')) + cnt(r.now.by_trade.length) + '</h3><p>' + r.now.by_trade.map((x) => esc(x.label) + ' <b class="num">' + num(x.workers) + '</b>').join(' · ') + '</p>' : '') +
       contractorTableHtml(r.contractors, true) + madeLineHtml(r.made);
+    boxUp($('#psBody', box), 'ps');
   };
   $('#sumSeg', box).addEventListener('click', (e) => { const b = e.target.closest('[data-k]'); if(!b) return;
     if(b.dataset.k === 'day'){ psClose(); openDailySummary(st.anchor > todayStr() ? todayStr() : st.anchor); return; }
@@ -717,7 +717,7 @@ async function openLabourReport(kind, anchor){
     if(r.choose) $('#lrWho', box).innerHTML = opt('direct', t('kind_direct')) + opt('sub', t('all_subs')) + opt('all', t('everyone_on_site')) +
       '<optgroup label="' + esc(t('one_company')) + '">' + (r.contractors || []).map((c) => opt(c.id, c.name + ' (' + t('kind_' + c.kind) + ')')).join('') + '</optgroup>';
     const k = r.totals, acts = r.activities || [], b = r.before || {}, maxH = Math.max(1, ...r.lost_by.map((x) => +x.hours));
-    const behind = acts.filter((a) => a.eff != null && a.eff < 0.95).sort((x, y) => x.eff - y.eff)[0], anyNoNorm = acts.filter((a) => a.no_norm);
+    const behind = acts.filter((a) => effLow(a.eff)).sort((x, y) => x.eff - y.eff)[0], anyNoNorm = acts.filter((a) => a.no_norm);
     const table = (head, rows) => '<div class="scroll"><table class="sumtbl"><thead><tr>' + head.map((h) => '<th class="' + h[1] + '">' + esc(h[0]) + '</th>').join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody></table></div>';
     const dates = (ds) => ds.length > 4 ? t('n_days_missing', { n: ds.length }) : ds.map(fmtDate).join(', ');
     const follow = r.missing.length + r.incomplete.length + r.returned.length;
@@ -726,22 +726,23 @@ async function openLabourReport(kind, anchor){
       '<h2 class="noprint" style="font-size:17px;margin:0 0 8px">' + esc(whoName(r) + ' · ' + when(r)) + '</h2>' +
       (!+k.reports ? '<p class="empty">' + esc(t('no_data')) + '</p>' :
       '<div class="kpis lr">' +
-        '<div class="kpi hero lv-' + effClass(k.eff) + '"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b><small>' + (k.eff == null ? esc(t(acts.some((a) => !a.no_norm) ? 'eff_waits' : 'no_norm_set')) : esc(t('of_expected'))) + (b.eff != null ? '<br>' + esc(t('before_' + st.kind, { n: pct(b.eff) })) : '') + '</small></div>' +
+        '<div class="kpi hero lv-' + effClass(k.eff) + '"><span>' + esc(t('k_eff')) + '</span>' + effBig(k.eff) + '<small>' + (k.eff == null ? esc(t(acts.some((a) => !a.no_norm) ? 'eff_waits' : 'no_norm_set')) : esc(t('of_expected'))) + (b.eff != null ? '<br>' + esc(t('before_' + st.kind, { n: pct(b.eff) })) : '') + '</small></div>' +
         '<div class="kpi"><span>' + esc(t(one ? 'workers' : 'workers_a_day')) + '</span><b class="num">' + num(one ? k.workers : k.workers / Math.max(1, k.days)) + '</b><small>' + esc(one ? t('reports_count', { n: num(k.reports) }) : t('over_days', { n: num(k.days) })) + '</small></div>' +
         '<div class="kpi"><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(k.manhours) + '</b><small>' + esc(t('on_work_n', { n: num(k.work_mh) })) + '</small></div>' +
-        '<div class="kpi"><span>' + esc(t('hours_lost')) + '</span><b class="num">' + num(k.lost) + '</b><small>' + esc(t('lost_of_all', { n: +k.manhours ? pct(k.lost / k.manhours) : '–' })) + '</small></div></div>' +
-      ((r.by_contractor || []).length ? '<h3 style="margin:12px 0 6px">' + esc(t('by_company')) + '</h3>' + table([[t('agency'), ''], [t(one ? 'workers' : 'worker_days'), 'n'], [t('k_manhours'), 'n wide'], [t('hours_lost'), 'n wide'], [t('eff_short'), '']],
+        '<div class="kpi"><span>' + esc(t('hours_lost')) + '</span><b class="num">' + num(k.lost) + '</b><small>' + esc(t('lost_of_all', { n: +k.manhours ? pct(k.lost / k.manhours) : '–' })) + '</small></div></div>' + effKey() +
+      ((r.by_contractor || []).length ? '<h3 data-f="company">' + esc(t('by_company')) + cnt(r.by_contractor.length) + '</h3>' + table([[t('agency'), ''], [t(one ? 'workers' : 'worker_days'), 'n'], [t('k_manhours'), 'n wide'], [t('hours_lost'), 'n wide'], [t('eff_short'), '']],
         r.by_contractor.map((c) => '<tr' + (c.id ? ' class="tap" data-who="' + esc(c.id) + '" role="button" tabindex="0"' : '') + '><td><b>' + esc(c.name) + '</b>' + (c.kind ? ' <span class="mute">(' + esc(t('kind_' + c.kind)) + ')</span>' : '') + '</td><td class="n num">' + num(c.workers) + '</td><td class="n num wide">' + num(c.manhours) + '</td><td class="n num wide">' + num(c.lost, 1) + '</td><td>' + (c.eff == null && !+c.incomplete ? noNormHtml() : effCell(c.eff) || '–') + '</td></tr>')) : '') +
-      (acts.length ? '<h3 style="margin:12px 0 6px">' + esc(behind ? t('furthest_behind', { a: behind.label, n: pct(behind.eff) }) : t('work_done_short')) + '</h3>' +
+      (acts.length ? '<h3 data-f="acts">' + esc(t('work_done_short')) + ' <small>' + esc(behind ? t('furthest_behind', { a: behind.label, n: pct(behind.eff) }) : t('n_acts', { n: num(acts.length) })) + '</small></h3>' +
         table([[t('activity'), ''], [t(one ? 'workers' : 'worker_days'), 'n'], [t('done_qty'), 'n'], [t('target'), 'n wide'], [t('each_worker_day'), 'n wide'], [t('eff_short'), '']],
           acts.map((a) => '<tr><td>' + picSpan('activity', a.key) + '<b>' + esc(a.label) + '</b></td><td class="n num">' + num(a.workers) + '</td><td class="n num">' + (a.quantity == null ? '–' : num(a.quantity, 1)) + ' ' + esc(a.unit) + openQty(a) + '</td><td class="n num wide">' + (a.target == null ? '–' : num(a.target, 1) + ' ' + esc(a.unit)) + '</td><td class="n num wide">' + (a.per_worker == null ? '–' : num(a.per_worker, 1) + ' ' + esc(a.unit)) + '</td><td>' + (a.no_norm ? noNormHtml() : effCell(a.eff) || '–') + '</td></tr>')) : '') +
       (anyNoNorm.length ? '<p class="hint">' + esc(t('no_norm_note', { a: anyNoNorm.map((a) => a.label).join(', ') })) + '</p>' : '') +
-      (r.lost_by.length ? '<h3 style="margin:12px 0 6px">' + esc(t('why_lost')) + '</h3><div class="bars">' + r.lost_by.map((x) => '<div class="bar"><span>' + picSpan('idle', x.key) + esc(x.label) + '</span><div class="trk"><i style="width:' + (100 * x.hours / maxH).toFixed(1) + '%"></i></div><em class="num">' + num(x.hours, 1) + ' h</em></div>').join('') + '</div>' : '')) +
-      '<h3 style="margin:12px 0 6px">' + esc(t('follow_up')) + '</h3>' + (!follow ? '<p class="mute">✓ ' + esc(t('follow_none')) + '</p>' : '<ul class="follow">' +
+      (r.lost_by.length ? '<h3 data-f="lost">' + esc(t('why_lost')) + ' <small>' + num(k.lost, 1) + ' ' + esc(t('manhrs')) + '</small></h3><div class="bars">' + r.lost_by.map((x) => '<div class="bar"><span>' + picSpan('idle', x.key) + esc(x.label) + '</span><div class="trk"><i style="width:' + (100 * x.hours / maxH).toFixed(1) + '%"></i></div><em class="num">' + num(x.hours, 1) + ' h</em></div>').join('') + '</div>' : '')) +
+      '<h3 data-f="follow"' + (follow ? ' data-unfolded' : '') + '>' + esc(t('follow_up')) + cnt(follow) + '</h3>' + (!follow ? '<p class="mute">✓ ' + esc(t('follow_none')) + '</p>' : '<ul class="follow">' +
         r.missing.map((x) => '<li><b>' + esc(x.location) + '</b> ' + esc(t('fu_missing')) + (one ? '' : ' <span class="mute">' + esc(dates(x.dates)) + '</span>') + '</li>').join('') +
         r.returned.map((x) => '<li class="tap"' + tapAttr({ report: x.id }, x.code) + '><b>' + esc(place(x)) + '</b> ' + esc(t('fu_returned')) + ' <span class="mute">' + esc((x.code || '') + ' · ' + x.author + (one ? '' : ' · ' + fmtDate(x.date))) + '</span></li>').join('') +
         r.incomplete.map((x) => '<li class="tap"' + tapAttr({ report: x.id }, x.code) + '><b>' + esc(place(x)) + '</b> ' + esc(t('fu_incomplete')) + ' ' + esc([...new Set(x.gaps.map(gapText))].join('; ')) + ' <span class="mute">' + esc((x.code || '') + ' · ' + x.author + (one ? '' : ' · ' + fmtDate(x.date))) + '</span></li>').join('') + '</ul>' +
         '<p class="hint">' + esc(t('follow_note')) + '</p>') + madeLineHtml(r.made);
+    boxUp(el, 'lr');
   };
   $('#sumSeg', box).addEventListener('click', (e) => { const b = e.target.closest('[data-k]'); if(!b) return; st.kind = b.dataset.k; $$('#sumSeg [data-k]', box).forEach((x) => x.setAttribute('aria-pressed', x === b)); draw(); });
   $('#lrDate', box).addEventListener('change', (e) => { if(e.target.value){ st.anchor = e.target.value; draw(); } });
@@ -799,10 +800,10 @@ function renderHelp(){
     '<h1 style="font-size:20px;margin-bottom:4px">❔ ' + esc(t('help_page')) + '</h1><p class="mute" style="margin:0 0 10px">' + esc(t('help_page_sub')) + '</p>' +
     '<label class="f" for="hpRole">' + esc(t('help_for_role')) + '</label><select id="hpRole" style="max-width:320px;margin-bottom:12px">' + HELP_ROLES.map((x) => '<option value="' + x + '"' + (x === r ? ' selected' : '') + '>' + esc(roleName(x)) + (x === state.me.role ? ' (' + esc(t('you')) + ')' : '') + '</option>').join('') + '</select>' +
     '<div class="help-cols"><div class="card"><h2>' + esc(t('help_your_job', { r: roleName(r) })) + '</h2><p class="mute">' + esc(t('hr_' + r + '_intro')) + '</p>' + steps(r) + '</div>' +
-    '<div class="card"><h2>🔁 ' + esc(t('help_flow_title')) + '</h2><ol class="help-steps">' + [1, 2, 3, 4, 5].map((i) => '<li>' + esc(t('help_flow_' + i)) + '</li>').join('') + '</ol></div></div>' +
-    '<div class="card"><h2>💡 ' + esc(t('help_tips')) + '</h2><ul class="help-steps">' + Array.from({ length: TIP_COUNT }, (_, i) => '<li>' + esc(t('tip_' + (i + 1))) + '</li>').join('') + '</ul></div>' +
-    '<div class="card"><h2>❓ ' + esc(t('help_faq')) + '</h2>' + [1, 2, 3, 4, 5, 6, 7].map((i) => '<details class="more"><summary>' + esc(t('faq_q' + i)) + '</summary><p>' + esc(t('faq_a' + i)) + '</p></details>').join('') + '</div>' +
-    (isAdmin() ? '<div class="card"><h2>🛠 ' + esc(t('help_admin')) + '</h2><ol class="help-steps">' + [1, 2, 3, 4, 5, 6].map((i) => '<li>' + esc(t('help_admin_' + i)) + '</li>').join('') + '</ol></div>' : '');
+    '<div class="card" data-fold="hpFlow"><h2>🔁 ' + esc(t('help_flow_title')) + '</h2><ol class="help-steps">' + [1, 2, 3, 4, 5].map((i) => '<li>' + esc(t('help_flow_' + i)) + '</li>').join('') + '</ol></div></div>' +
+    '<div class="card" data-fold="hpTips"><h2>💡 ' + esc(t('help_tips')) + '</h2><ul class="help-steps">' + Array.from({ length: TIP_COUNT }, (_, i) => '<li>' + esc(t('tip_' + (i + 1))) + '</li>').join('') + '</ul></div>' +
+    '<div class="card" data-fold="hpFaq"><h2>❓ ' + esc(t('help_faq')) + '</h2>' + [1, 2, 3, 4, 5, 6, 7].map((i) => '<details class="more"><summary>' + esc(t('faq_q' + i)) + '</summary><p>' + esc(t('faq_a' + i)) + '</p></details>').join('') + '</div>' +
+    (isAdmin() ? '<div class="card" data-fold="hpAdmin"><h2>🛠 ' + esc(t('help_admin')) + '</h2><ol class="help-steps">' + [1, 2, 3, 4, 5, 6].map((i) => '<li>' + esc(t('help_admin_' + i)) + '</li>').join('') + '</ol></div>' : '');
   $('#hpRole').addEventListener('change', (e) => { helpRole = e.target.value; renderHelp(); });
 }
 
@@ -888,13 +889,13 @@ function ratesCard(el, data){
       return n ? t('rates_own_n', { n }) : t('rates_uses_general');
     };
     // build 4.0: each block folds, like Site settings
-    card.innerHTML = foldSec('rates-general', '💰 ' + t('rate_general_h'), t('rate_general_help39'), '<div class="card">' + helpBtn('h_rates') +
+    card.innerHTML = foldSec('rates-general', '💰 ' + t('rate_general_h'), '', '<div class="card"><label class="f">' + esc(t('rate_per_mh')) + helpBtn('rate_general_help39 h_rates') + '</label>' +
         rateRowsHtml(A, rates, null) + rateFromHtml('rtFrom') +
         '<p class="err" id="rtErr" role="alert"></p><button class="btn p" id="rtSave">' + esc(t('save_rates')) + '</button></div>', true) +
-      foldSec('rates-contractors', '👷 ' + t('rate_contractors_h'), t('rate_contractors_help'), '<div class="card">' + helpBtn('h_rate_for') +
+      foldSec('rates-contractors', '👷 ' + t('rate_contractors_h'), t('n_items', { n: ags.length }), '<div class="card"><label class="f">' + esc(t('agency')) + helpBtn('rate_contractors_help h_rate_for') + '</label>' +
         (ags.length ? KINDS.map((k) => { const g = ags.filter((a) => (a.kind || 'sub') === k); return g.length ? '<h3 class="rk">' + KIND_IC[k] + ' ' + esc(t('kind_' + k)) + '</h3>' +
             g.map((a) => '<button type="button" class="rrow" data-rag="' + a.id + '"><span><b>' + esc(a.name) + '</b><br><small class="mute">' + esc(summary(a)) + '</small></span><span aria-hidden="true">›</span></button>').join('') : ''; }).join('')
-          : '<p class="mute">' + esc(t('rate_no_contractors')) + '</p>') + '</div>', true) +
+          : '<p class="mute">' + esc(t('rate_no_contractors')) + '</p>') + '</div>') +
       '<details class="more card"><summary>' + esc(t('rate_history')) + ' (' + hist.length + ')</summary>' + (hist.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('agency')) + '</th><th>' + esc(t('trade')) + '</th><th class="n">' + esc(t('rate_per_mh')) + '</th><th>' + esc(t('rate_from')) + '</th><th></th></tr></thead><tbody>' +
         hist.map((r) => '<tr><td>' + esc(agName(r.agency_id)) + '</td><td>' + esc(trName(r.trade_id)) + '</td><td class="n num">' + num(r.rate, 2) + '</td><td class="num">' + esc(r.from <= '2000-01-01' ? t('rate_from_start') : fmtDate(r.from)) + '</td>' +
           '<td><button class="btn s" data-rmrate="' + r.trade_id + '|' + (r.agency_id || '') + '|' + r.from + '">' + esc(t('remove')) + '</button></td></tr>').join('') + '</tbody></table></div>' : '<p class="mute">' + esc(t('rate_none_yet')) + '</p>') + '</details>';
@@ -996,7 +997,7 @@ async function renderQs(){
   const tabs = [['qty', '📦 ' + t('qs_quantities')], ['mh', '👷 ' + t('qs_manhours')], ['delays', '⏸️ ' + t('qs_delays')], ['boq', '🏷 ' + t('qs_boq')]];
   if(canSetRates()) tabs.push(['rates', '💰 ' + t('labour_rates')]);
   $('#view').innerHTML =
-    '<h1 style="font-size:20px;margin-bottom:4px">📐 ' + esc(t('qs_screen')) + helpBtn('h_qs') + '</h1><p class="mute" style="margin:0 0 10px">' + esc(t('qs_sub')) + '</p>' +
+    '<h1 style="font-size:20px;margin-bottom:10px">📐 ' + esc(t('qs_screen')) + helpBtn('h_qs') + '</h1>' +
     (canQsEdit() ? '' : '<p class="hint" style="margin:-4px 0 10px">👁 ' + esc(t(can('qs_approve') ? 'qs_read_approve' : 'qs_read_only')) + '</p>') +
     '<div class="tabs" id="qsTabs">' + tabs.map(([k, n]) => '<button class="chip" data-qt="' + k + '" aria-pressed="' + (st.tab === k) + '">' + esc(n) + '</button>').join('') + '</div>' +
     (st.tab === 'qty' || st.tab === 'mh' || st.tab === 'delays' ? '<div class="row noprint" style="align-items:flex-end;margin-bottom:10px"><div><label class="f" for="qsMonth">' + esc(t('month')) + '</label><input type="month" id="qsMonth" value="' + esc(st.month) + '" max="' + todayStr().slice(0, 7) + '"></div>' +
@@ -1040,9 +1041,9 @@ function qsReviewForm(id, action, done){
 }
 function qsQtyHtml(d){
   if(!d.rows.length) return '<div class="card empty">' + esc(t('no_data')) + '</div>';
-  return '<div class="card"><h2>' + esc(t('qs_by_boq')) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('boq_code')) + '</th><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('qs_qty_all')) + '</th><th class="n">' + esc(t('qs_qty_ok')) + '</th><th class="n">%</th></tr></thead><tbody>' +
+  return '<div class="card" data-fold="qsBoq" data-unfolded><h2>' + esc(t('qs_by_boq')) + cnt(d.totals.length) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('boq_code')) + '</th><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('qs_qty_all')) + '</th><th class="n">' + esc(t('qs_qty_ok')) + '</th><th class="n">%</th></tr></thead><tbody>' +
       d.totals.map((x) => '<tr><td class="num">' + (x.boq ? '<b>' + esc(x.boq) + '</b>' : '<span class="badge b-warn">' + esc(t('boq_none')) + '</span>') + '</td><td>' + esc(x.activity) + ' <span class="mute">(' + esc(x.unit) + ')</span></td><td class="n num">' + num(x.quantity, 2) + '</td><td class="n num">' + num(x.approved, 2) + '</td><td class="n num">' + qsPct(x.approved, x.quantity) + '</td></tr>').join('') + '</tbody></table></div></div>' +
-    '<div class="card"><h2>' + esc(t('qs_by_place')) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('boq_code')) + '</th><th>' + esc(t('activity')) + '</th><th>' + esc(t('location')) + '</th><th>' + esc(t('agency')) + '</th><th class="n">' + esc(t('qs_qty_all')) + '</th><th class="n">' + esc(t('qs_qty_ok')) + '</th></tr></thead><tbody>' +
+    '<div class="card" data-fold="qsPlace"><h2>' + esc(t('qs_by_place')) + cnt(d.rows.length) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('boq_code')) + '</th><th>' + esc(t('activity')) + '</th><th>' + esc(t('location')) + '</th><th>' + esc(t('agency')) + '</th><th class="n">' + esc(t('qs_qty_all')) + '</th><th class="n">' + esc(t('qs_qty_ok')) + '</th></tr></thead><tbody>' +
       d.rows.map((x) => '<tr><td class="num">' + esc(x.boq || '–') + '</td><td>' + esc(x.activity) + ' <span class="mute">(' + esc(x.unit) + ')</span></td><td>' + esc(x.location) + '</td><td>' + esc(x.contractor) + (x.kind ? ' <span class="mute">(' + esc(t('kind_' + x.kind)) + ')</span>' : '') + '</td><td class="n num">' + num(x.quantity, 2) + '</td><td class="n num">' + num(x.approved, 2) + '</td></tr>').join('') + '</tbody></table></div>' +
     '<p class="hint">' + esc(t('qs_qty_hint')) + '</p></div>';
 }
@@ -1051,12 +1052,12 @@ function qsMhHtml(d){
   const cost = d.costs, head = '<th class="n">' + esc(t('worker_days')) + '</th><th class="n">' + esc(t('normal_mh')) + '</th><th class="n">' + esc(t('ot_mh')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th class="n">' + esc(t('qs_qty_ok')) + '</th>' + (cost ? '<th class="n">' + esc(t('cost_aed')) + '</th>' : '');
   const cells = (x) => '<td class="n num">' + num(x.worker_days) + '</td><td class="n num">' + num(x.normal, 1) + '</td><td class="n num">' + num(x.ot, 1) + '</td><td class="n num"><b>' + num(x.total, 1) + '</b></td><td class="n num">' + num(x.approved, 1) + '</td>' + (cost ? '<td class="n num">' + (x.cost == null ? '–' : num(x.cost, 2)) + '</td>' : '');
   const sum = (k) => d.contractors.reduce((a, c) => a + (+c[k] || 0), 0);
-  return '<div class="card"><h2>' + esc(t('qs_mh_summary')) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('agency')) + '</th>' + head + '</tr></thead><tbody>' +
+  return '<div class="card" data-fold="qsMh" data-unfolded><h2>' + esc(t('qs_mh_summary')) + cnt(d.contractors.length) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('agency')) + '</th>' + head + '</tr></thead><tbody>' +
       d.contractors.map((c) => '<tr><td>' + esc(c.contractor) + (c.kind ? ' <span class="mute">(' + esc(t('kind_' + c.kind)) + ')</span>' : '') + (c.unit_rates && cost ? ' <span class="badge">' + esc(t('by_unit_rates')) + '</span>' : '') + (c.missing_rates ? ' <span class="badge b-warn">' + esc(t('rate_missing')) + '</span>' : '') + '</td>' + cells(c) + '</tr>').join('') +
       KINDS.filter((k) => d.contractors.some((c) => c.kind === k) && d.contractors.some((c) => c.kind !== k)).map((k) => { const g = d.contractors.filter((c) => c.kind === k), gs = (f) => g.reduce((a, c) => a + (+c[f] || 0), 0);
         return '<tr class="sub"><td><i>' + KIND_IC[k] + ' ' + esc(t('kind_' + k)) + '</i></td>' + cells({ worker_days: gs('worker_days'), normal: gs('normal'), ot: gs('ot'), total: gs('total'), approved: gs('approved'), cost: cost ? gs('cost') : null }) + '</tr>'; }).join('') +
       '<tr><td><b>' + esc(t('total')) + '</b></td>' + cells({ worker_days: sum('worker_days'), normal: sum('normal'), ot: sum('ot'), total: sum('total'), approved: sum('approved'), cost: cost ? sum('cost') : null }) + '</tr></tbody></table></div></div>' +
-    d.contractors.map((c) => '<div class="card"><h2>👷 ' + esc(c.contractor) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('trade')) + '</th>' + head + '</tr></thead><tbody>' +
+    d.contractors.map((c, i) => '<div class="card" data-fold="qsC' + i + '"><h2>👷 ' + esc(c.contractor) + ' <small class="num">(' + num(c.total, 1) + ' ' + esc(t('manhrs')) + ')</small>' + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('trade')) + '</th>' + head + '</tr></thead><tbody>' +
       (c.trades || []).map((x) => '<tr><td>' + esc(x.trade) + '</td>' + cells(x) + '</tr>').join('') + '</tbody></table></div></div>').join('') +
     (sum('offday') > 0 ? '<p class="hint" id="qsOffday">📅 ' + esc(t('qs_offday_note', { n: num(sum('offday'), 1), f: num(d.offday_factor ?? 1.5, 2) })) + '</p>' : '') +
     '<p class="hint">' + esc(t('qs_mh_hint')) + '</p>';
@@ -1067,19 +1068,19 @@ function qsDelaysHtml(d){
   const cost = d.costs, cc = (x) => cost ? '<td class="n num">' + (x.cost == null ? '–' : num(x.cost, 2)) + '</td>' : '', ch = cost ? '<th class="n">' + esc(t('cost_aed')) + '</th>' : '';
   return '<div class="kpis"><div class="kpi"><span>⏸️ ' + esc(t('k_lost')) + '</span><b class="num">' + num(d.total_mh, 1) + '</b><small>' + esc(t('manhrs')) + '</small></div>' +
       (cost ? '<div class="kpi"><span>' + esc(t('cost_aed')) + '</span><b class="num">' + num(d.total_cost, 2) + '</b></div>' : '') + '</div>' +
-    ((d.lost_by_activity || []).length ? '<div class="card"><h2>📉 ' + esc(t('work_lost')) + helpBtn('h_work_lost') + '</h2><p>' + d.lost_by_activity.map((x) => esc(x.activity) + ' <b class="num">' + num(x.lost, 1) + ' ' + esc(x.unit || '') + '</b>').join(' · ') + '</p></div>' : '') +
-    ((d.by_party || []).length ? '<div class="card"><h2>⚖️ ' + esc(t('by_party_h')) + '</h2><p>' + d.by_party.map((x) => esc(t('party_' + (x.party || 'neutral'))) + ' <b class="num">' + num(x.manhours, 1) + '</b>' + (cost && x.cost != null ? ' <span class="mute">(' + num(x.cost, 2) + ' AED)</span>' : '')).join(' · ') + '</p></div>' : '') +
-    '<div class="grid2"><div class="card"><h2>' + esc(t('qs_by_cause')) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('main_reason')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th>' + ch + '</tr></thead><tbody>' +
+    ((d.lost_by_activity || []).length ? '<div class="card" data-fold="qsLost"><h2>📉 ' + esc(t('work_lost')) + helpBtn('h_work_lost') + cnt(d.lost_by_activity.length) + '</h2><p>' + d.lost_by_activity.map((x) => esc(x.activity) + ' <b class="num">' + num(x.lost, 1) + ' ' + esc(x.unit || '') + '</b>').join(' · ') + '</p></div>' : '') +
+    ((d.by_party || []).length ? '<div class="card" data-fold="qsParty"><h2>⚖️ ' + esc(t('by_party_h')) + cnt(d.by_party.length) + '</h2><p>' + d.by_party.map((x) => esc(t('party_' + (x.party || 'neutral'))) + ' <b class="num">' + num(x.manhours, 1) + '</b>' + (cost && x.cost != null ? ' <span class="mute">(' + num(x.cost, 2) + ' AED)</span>' : '')).join(' · ') + '</p></div>' : '') +
+    '<div class="grid2"><div class="card" data-fold="qsCause" data-unfolded><h2>' + esc(t('qs_by_cause')) + cnt(d.by_cause.length) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('main_reason')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th>' + ch + '</tr></thead><tbody>' +
       d.by_cause.map((x) => '<tr><td>' + esc(x.cause) + '</td><td class="n num">' + num(x.manhours, 1) + '</td>' + cc(x) + '</tr>').join('') + '</tbody></table></div></div>' +
-    '<div class="card"><h2>' + esc(t('qs_by_contractor')) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('agency')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th>' + ch + '</tr></thead><tbody>' +
+    '<div class="card" data-fold="qsCon" data-unfolded><h2>' + esc(t('qs_by_contractor')) + cnt(d.by_contractor.length) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('agency')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th>' + ch + '</tr></thead><tbody>' +
       d.by_contractor.map((x) => '<tr><td>' + esc(x.contractor) + (x.kind ? ' <span class="mute">(' + esc(t('kind_' + x.kind)) + ')</span>' : '') + '</td><td class="n num">' + num(x.manhours, 1) + '</td>' + cc(x) + '</tr>').join('') + '</tbody></table></div></div></div>' +
-    ((d.by_trade || []).length ? '<div class="card" id="qsByTrade"><h2>' + esc(t('qs_by_trade')) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('trade')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th>' + ch + '</tr></thead><tbody>' +
+    ((d.by_trade || []).length ? '<div class="card" id="qsByTrade" data-fold="qsTrade"><h2>' + esc(t('qs_by_trade')) + cnt(d.by_trade.length) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('trade')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th>' + ch + '</tr></thead><tbody>' +
       d.by_trade.map((x) => '<tr><td>' + esc(x.trade || t('whole_crew_old')) + '</td><td class="n num">' + num(x.manhours, 1) + '</td>' + cc(x) + '</tr>').join('') + '</tbody></table></div></div>' : '') +
-    (d.lines.length ? '<div class="card"><h2>' + esc(t('qs_delay_lines')) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('date')) + '</th><th>' + esc(t('report_no')) + '</th><th>' + esc(t('location')) + '</th><th>' + esc(t('agency')) + '</th><th>' + esc(t('main_reason')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('hours')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th class="n">' + esc(t('work_lost')) + helpBtn('h_work_lost') + '</th>' + ch + '</tr></thead><tbody>' +
+    (d.lines.length ? '<div class="card" data-fold="qsLines"><h2>' + esc(t('qs_delay_lines')) + cnt(d.lines.length) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('date')) + '</th><th>' + esc(t('report_no')) + '</th><th>' + esc(t('location')) + '</th><th>' + esc(t('agency')) + '</th><th>' + esc(t('main_reason')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('hours')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th class="n">' + esc(t('work_lost')) + helpBtn('h_work_lost') + '</th>' + ch + '</tr></thead><tbody>' +
       d.lines.map((x) => '<tr><td class="num">' + esc(fmtDate(x.date)) + '</td><td class="num">' + esc(x.code || '') + '</td><td>' + esc(x.location) + '</td><td>' + esc(x.contractor) + '</td><td>' + esc(x.cause) + (x.trade ? '<br><b>' + esc(x.trade) + '</b>' : '') + (x.note ? '<br><span class="mute">' + esc(x.note) + '</span>' : '') + '</td><td class="n num">' + num(x.workers) + '</td><td class="n num">' + num(x.hours, 1) + '</td><td class="n num">' + num(x.manhours, 1) + '</td><td class="n num">' + lostTxt(x) + '</td>' + cc(x) + '</tr>').join('') + '</tbody></table></div></div>' : '') +
-    (d.machines.length ? '<div class="card"><h2>🏗️ ' + esc(t('qs_machines_standing')) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('date')) + '</th><th>' + esc(t('report_no')) + '</th><th>' + esc(t('location')) + '</th><th>' + esc(t('equipment')) + '</th><th class="n">' + esc(t('hours')) + '</th><th>' + esc(t('note')) + '</th></tr></thead><tbody>' +
+    (d.machines.length ? '<div class="card" data-fold="qsMach"><h2>🏗️ ' + esc(t('qs_machines_standing')) + cnt(d.machines.length) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('date')) + '</th><th>' + esc(t('report_no')) + '</th><th>' + esc(t('location')) + '</th><th>' + esc(t('equipment')) + '</th><th class="n">' + esc(t('hours')) + '</th><th>' + esc(t('note')) + '</th></tr></thead><tbody>' +
       d.machines.map((x) => '<tr><td class="num">' + esc(fmtDate(x.date)) + '</td><td class="num">' + esc(x.code || '') + '</td><td>' + esc(x.location) + '</td><td>' + esc(x.equipment) + (+x.units > 1 ? ' ×' + num(x.units) : '') + '</td><td class="n num">' + num(x.hours_standing, 1) + '</td><td>' + esc(x.note || '') + '</td></tr>').join('') + '</tbody></table></div></div>' : '') +
-    ((d.stops || []).length ? '<div class="card"><h2>⛔ ' + esc(t('stopped_days')) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('dates')) + '</th><th>' + esc(t('stop_where')) + '</th><th>' + esc(t('main_reason')) + '</th><th>' + esc(t('note')) + '</th><th>' + esc(t('stop_by')) + '</th></tr></thead><tbody>' +
+    ((d.stops || []).length ? '<div class="card" data-fold="qsStops"><h2>⛔ ' + esc(t('stopped_days')) + cnt(d.stops.length) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('dates')) + '</th><th>' + esc(t('stop_where')) + '</th><th>' + esc(t('main_reason')) + '</th><th>' + esc(t('note')) + '</th><th>' + esc(t('stop_by')) + '</th></tr></thead><tbody>' +
       d.stops.map((x) => '<tr><td class="num">' + esc(stopDates(x)) + '</td><td>' + esc(stopWhere(x)) + '</td><td>' + esc(stopIcon(x.reason) + ' ' + t('stop_' + x.reason)) + '</td><td>' + esc(x.note || '') + '</td><td>' + esc(x.by || '') + '</td></tr>').join('') + '</tbody></table></div></div>' : '') +
     '<p class="hint">' + esc(t('qs_delays_hint')) + (cost && d.lines.some((x) => x.kind === 'sub') ? ' ' + esc(t('qs_sub_delay_note')) : '') + '</p>';
 }
@@ -1147,7 +1148,7 @@ function qsSignForm(kind, from, to, d, done){
 async function qsBoq(body){
   let list; try{ list = await rpc('qs_boq', { p_site: state.siteId }); }catch(e){ body.innerHTML = '<div class="card empty">' + esc(errText(e)) + '</div>'; return; }
   if(state.view !== 'qs') return;
-  body.innerHTML = '<div class="card"><h2>🏷 ' + esc(t('qs_boq')) + helpBtn('h_boq') + '</h2><p class="hint" style="margin-top:0">' + esc(t('qs_boq_help')) + '</p>' +
+  body.innerHTML = '<div class="card"><h2>🏷 ' + esc(t('qs_boq')) + helpBtn('qs_boq_help h_boq') + '</h2>' +
     '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th>' + esc(t('boq_code')) + '</th><th>' + esc(t('boq_desc')) + '</th></tr></thead><tbody>' +
     list.map((a) => '<tr data-boq="' + a.activity_id + '"><td>' + esc(a.activity) + ' <span class="mute">(' + esc(a.unit) + ')</span></td>' +
       '<td><input data-f="code"' + (canQsEdit() ? '' : ' readonly') + ' maxlength="40" style="width:120px" value="' + esc(a.code || '') + '" aria-label="' + esc(t('boq_code') + ' ' + a.activity) + '"></td>' +
@@ -1189,7 +1190,7 @@ async function homeStops(){
 async function renderStops(){
   const today = todayStr();
   $('#view').innerHTML = '<button class="btn s" data-go="more" style="margin-bottom:10px">← ' + esc(t('back')) + '</button>' +
-    '<h1 style="font-size:20px;margin-bottom:4px">⛔ ' + esc(t('stopped_days')) + helpBtn('h_stops') + '</h1><p class="mute" style="margin:0 0 10px">' + esc(t('stops_sub')) + '</p><div id="spBody">' + skeleton() + '</div>';
+    '<h1 style="font-size:20px;margin-bottom:10px">⛔ ' + esc(t('stopped_days')) + helpBtn('stops_sub h_stops') + '</h1><div id="spBody">' + skeleton() + '</div>';
   let d; try{ d = await rpc('stops', { p_site: state.siteId, p_from: addDays(today, -60), p_to: addDays(today, 340) }); }
   catch(e){ $('#spBody').innerHTML = '<div class="card empty">' + esc(errText(e)) + '</div>'; return; }
   if(state.view !== 'stops') return;
@@ -1412,10 +1413,10 @@ async function openPlantReport(id){
     (r.review_note ? (r.status === 'returned' ? '<div class="card sent-back" id="sentBack"><b>↩️ ' + esc(t('sent_back_by', { n: r.reviewed_name || '', d: fmtTime(r.reviewed_at) })) + '</b><p>' + esc(r.review_note) + '</p></div>'
                                               : '<div class="banner">💬 ' + esc(r.reviewed_name || '') + ': ' + esc(r.review_note) + '</div>') : '') +
     plantKpis(k) +
-    '<div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('pl_machine')) + '</th><th>' + esc(t('pl_place')) + '</th><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('pl_h_working')) + '</th><th class="n">' + esc(t('pl_h_idle')) + '</th><th>' + esc(t('idle_cause')) + '</th><th class="n">👷</th></tr></thead><tbody>' +
-      d.logs.map((l) => '<tr><td><b class="num">' + esc(l.machine) + '</b> <span class="mute">' + esc(eqName(l.type_labels, l.type_key)) + '</span></td><td>' + esc(l.location) + '</td><td>' + esc(l.activity || '–') + '</td><td class="n num">' + num(l.hours_working, 1) + '</td><td class="n num">' + num(l.hours_idle, 1) + '</td><td>' + esc(l.idle_reason || '') + '</td><td class="n num">' + num(l.crew) + '</td></tr>').join('') + '</tbody></table></div>' +
+    '<div class="card" data-fold="prLogs" data-unfolded><h2>🚜 ' + esc(t('pl_by_machine')) + cnt(d.logs.length) + '</h2><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('pl_machine')) + '</th><th>' + esc(t('pl_place')) + '</th><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('pl_h_working')) + '</th><th class="n">' + esc(t('pl_h_idle')) + '</th><th>' + esc(t('idle_cause')) + '</th><th class="n">👷</th></tr></thead><tbody>' +
+      d.logs.map((l) => '<tr><td><b class="num">' + esc(l.machine) + '</b> <span class="mute">' + esc(eqName(l.type_labels, l.type_key)) + '</span></td><td>' + esc(l.location) + '</td><td>' + esc(l.activity || '–') + '</td><td class="n num">' + num(l.hours_working, 1) + '</td><td class="n num">' + num(l.hours_idle, 1) + '</td><td>' + esc(l.idle_reason || '') + '</td><td class="n num">' + num(l.crew) + '</td></tr>').join('') + '</tbody></table></div></div>' +
     (r.notes ? '<div class="card"><h2>📝 ' + esc(t('ru_notes')) + '</h2><p style="white-space:pre-wrap;margin:0">' + esc(r.notes) + '</p></div>' : '') +
-    '<div class="card signoffs"><h2>' + esc(t('signoffs')) + '</h2><p>' + esc(r.author_name) + '</p>' + (/^data:image\/png;base64,/.test(r.signature || '') ? '<img src="' + r.signature + '" alt="' + esc(t('signature_of', { n: r.author_name })) + '">' : '') + '</div>' +
+    '<div class="card signoffs" data-fold="rSign"><h2>' + esc(t('signoffs')) + '</h2><p>' + esc(r.author_name) + '</p>' + (/^data:image\/png;base64,/.test(r.signature || '') ? '<img src="' + r.signature + '" alt="' + esc(t('signature_of', { n: r.author_name })) + '">' : '') + '</div>' +
     '<div class="row noprint" style="margin-bottom:8px">' + (c.accept ? '<button class="btn p grow" data-act="accept">✓ ' + esc(t('accept')) + '</button>' : '') +
       (c.return ? '<button class="btn d grow" data-act="return">↩ ' + esc(t('return')) + '</button>' : '') + '<button class="btn grow" data-act="print">🖨 ' + esc(t('print_pdf')) + '</button></div>';
   m.box.addEventListener('click', async (e) => {
@@ -1441,10 +1442,10 @@ async function plantSummary(body){
   const tbl = (head, rows) => '<div class="scroll"><table class="sumtbl"><thead><tr>' + head.map((h, i) => '<th' + (i ? ' class="n"' : '') + '>' + esc(h) + '</th>').join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody></table></div>';
   $('#psBody').innerHTML = '<div class="card">' + plantKpis(k) +
       (+s.crew_on_reports ? '<p class="hint">👷 ' + esc(t('pl_crew_on_reports', { n: num(s.crew_on_reports) })) + '</p>' : '') + '</div>' +
-    ((s.by_machine || []).length ? '<div class="card"><h2>🚜 ' + esc(t('pl_by_machine')) + '</h2>' + tbl([t('pl_machine'), t('pl_h_working'), t('pl_h_idle'), '👷'].concat(costs ? [t('plant_cost'), t('plant_idle_loss')] : []),
+    ((s.by_machine || []).length ? '<div class="card" data-fold="psMach" data-unfolded><h2>🚜 ' + esc(t('pl_by_machine')) + cnt(s.by_machine.length) + '</h2>' + tbl([t('pl_machine'), t('pl_h_working'), t('pl_h_idle'), '👷'].concat(costs ? [t('plant_cost'), t('plant_idle_loss')] : []),
         s.by_machine.map((m) => '<tr><td><b class="num">' + esc(m.code) + '</b> <span class="mute">' + esc(m.type) + (m.supplier ? ' · ' + esc(m.supplier) : '') + '</span></td><td class="n num">' + num(m.work_h, 1) + '</td><td class="n num">' + num(m.idle_h, 1) + '</td><td class="n num">' + num(m.crew) + '</td>' +
           (costs ? '<td class="n num">' + num(m.cost) + '</td><td class="n num">' + num(m.idle_loss) + '</td>' : '') + '</tr>')) + '</div>' : '<div class="card empty">' + esc(t('pl_no_logs_range')) + '</div>') +
-    ((s.by_cause || []).length ? '<div class="card"><h2>⏸️ ' + esc(t('pl_idle_by_cause')) + '</h2>' + tbl([t('idle_cause'), t('pl_h_idle')].concat(costs ? [t('plant_idle_loss')] : []),
+    ((s.by_cause || []).length ? '<div class="card" data-fold="psCause"><h2>⏸️ ' + esc(t('pl_idle_by_cause')) + cnt(s.by_cause.length) + '</h2>' + tbl([t('idle_cause'), t('pl_h_idle')].concat(costs ? [t('plant_idle_loss')] : []),
         s.by_cause.map((x) => '<tr><td>' + esc(x.cause.startsWith('stop:') ? '⛔ ' + t('stop_' + x.cause.slice(5)) : (x.label || t('idle_no_reason'))) + '</td><td class="n num">' + num(x.idle_h, 1) + '</td>' + (costs ? '<td class="n num">' + num(x.idle_loss) + '</td>' : '') + '</tr>')) + '</div>' : '');
 }
 function plantKpis(k){
@@ -1497,7 +1498,7 @@ function plantRatesCard(el){
     const today = todayStr(), cur = (eq) => { let best = null; for(const r of rates) if(r.equipment_id === eq && (r.agency_id || '') === ag && r.from <= today && (!best || r.from > best.from)) best = r; return best; };
     const gen = (eq) => { let best = null; for(const r of rates) if(r.equipment_id === eq && !r.agency_id && r.from <= today && (!best || r.from > best.from)) best = r; return best; };
     const ags = (d.agencies || []).filter((a) => a.kind === 'plant').concat((d.agencies || []).filter((a) => a.kind !== 'plant'));
-    card.innerHTML = '<h2>💰 ' + esc(t('pl_rates')) + helpBtn('h_pl_rates') + '</h2><p class="hint" style="margin-top:0">' + esc(t('pl_rates_help')) + '</p>' +
+    card.innerHTML = '<h2>💰 ' + esc(t('pl_rates')) + helpBtn('pl_rates_help h_pl_rates') + '</h2>' +
       '<label class="f" for="prAg">' + esc(t('pl_supplier')) + '</label><select id="prAg"><option value="">' + esc(t('pl_all_suppliers')) + '</option>' + ags.map((a) => '<option value="' + a.id + '"' + (a.id === ag ? ' selected' : '') + '>' + esc((KIND_IC[a.kind] || '') + ' ' + a.name) + '</option>').join('') + '</select>' +
       '<div class="scroll" style="margin-top:8px"><table class="rates"><thead><tr><th>' + esc(t('pl_type')) + '</th><th>' + esc(t('pl_rate_work')) + '</th><th>' + esc(t('pl_rate_idle')) + '</th><th>' + esc(t('pl_rate_ot')) + helpBtn('h_pl_rate_ot') + '</th></tr></thead><tbody>' +
       (d.equipment || []).map((e) => { const c = cur(e.id), g = ag ? gen(e.id) : null;
@@ -1535,7 +1536,7 @@ async function dashPlant(filt){
   if(!$('#dPlant') || !s.has_machines) return;
   const k = s.totals || {}, st = s.site_total || {};
   el.hidden = false;
-  el.innerHTML = '<h2>🏗️ ' + esc(t('plant_screen')) + helpBtn('h_pl_dash') + '</h2>' + (s.plant_site_only ? '<p class="hint" style="margin-top:0">ℹ️ ' + esc(t('pl_site_only')) + '</p>' : '') + plantKpis(k) +
+  el.innerHTML = '<h2>🏗️ ' + esc(t('plant_screen')) + helpBtn('h_pl_dash') + ' <small>' + num(k.work_h, 1) + ' ' + esc(t('h_short')) + '</small></h2>' + (s.plant_site_only ? '<p class="hint" style="margin-top:0">ℹ️ ' + esc(t('pl_site_only')) + '</p>' : '') + plantKpis(k) +
     ((s.missing || []).length ? '<p class="err" style="margin:4px 0">⚠️ ' + esc(t('pl_missing_n', { n: s.missing.length })) + ': ' + s.missing.map((m) => esc(m.code)).join(', ') + '</p>' : '') +
     ((s.by_cause || []).length ? '<h3 style="margin:10px 0 6px;font-size:15px">' + esc(t('pl_idle_by_cause')) + '</h3><p>' + s.by_cause.map((x) => esc(x.cause.startsWith('stop:') ? '⛔ ' + t('stop_' + x.cause.slice(5)) : (x.label || t('idle_no_reason'))) + ' <b class="num">' + num(x.idle_h, 1) + ' h</b>' + (x.idle_loss != null ? ' <span class="mute num">(' + num(x.idle_loss) + ' ' + esc(t('currency')) + ')</span>' : '')).join(' · ') + '</p>' : '') +
     '<h3 style="margin:10px 0 6px;font-size:15px">' + esc(t('site_total')) + helpBtn('h_site_total') + '</h3><div class="scroll"><table class="sumtbl"><tbody>' +

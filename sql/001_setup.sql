@@ -253,6 +253,18 @@ create table if not exists public.app_settings (
   updated_by_name text
 );
 insert into public.app_settings (id) values (1) on conflict do nothing;
+-- build 5.5: each company decides what is a good efficiency: very good from, good from, low from (%); very low is everything under the last.
+-- These three numbers are the only efficiency limits in the system: colours, words, filters and alerts all read them.
+alter table public.app_settings add column if not exists eff_limits integer[] not null default '{90,80,70}';
+alter table public.app_settings drop constraint if exists eff_limits_order;
+alter table public.app_settings add constraint eff_limits_order check (array_length(eff_limits, 1) = 3 and array_position(eff_limits, null) is null
+  and eff_limits[1] <= 200 and eff_limits[1] > eff_limits[2] and eff_limits[2] > eff_limits[3] and eff_limits[3] >= 1);
+-- An efficiency that is under "good" needs attention. Compared as the whole % people see on the screen.
+create schema if not exists private;
+create or replace function private.eff_is_low(p numeric)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select round(p * 100) < (select eff_limits[2] from public.app_settings where id = 1)
+$$;
 
 -- Site settings: branding, project details for printouts, working day and report rules.
 alter table public.sites add column if not exists logo text;
@@ -1565,7 +1577,7 @@ begin
       and (not coalesce((f ->> 'idle')::boolean, false) or r.idle_workers > 0)
       and (coalesce(f ->> 'idle_reason_id', '') = '' or exists (select 1 from public.report_idle ri where ri.report_id = r.id and ri.reason_id = (f ->> 'idle_reason_id')::uuid))
       and (coalesce(f ->> 'equipment_id', '') = '' or exists (select 1 from public.report_equipment re where re.report_id = r.id and re.equipment_id = (f ->> 'equipment_id')::uuid))
-      and (not coalesce((f ->> 'low_eff')::boolean, false) or (select sum(wl.earned) / nullif(sum(wl.spent), 0) from private.work_lines(array[r.id]) wl) < 0.8)
+      and (not coalesce((f ->> 'low_eff')::boolean, false) or private.eff_is_low((select sum(wl.earned) / nullif(sum(wl.spent), 0) from private.work_lines(array[r.id]) wl)))
       and (not coalesce((f ->> 'mine')::boolean, false) or r.author_id = (select auth.uid()))
       and (not coalesce((f ->> 'gaps')::boolean, false) or coalesce(r.gaps, '[]') <> '[]')
       and (not coalesce((f ->> 'todo')::boolean, false) or private.waiting_on_me(r.id)
@@ -2474,7 +2486,7 @@ revoke execute on function private.notify_report(uuid, text, text), private.user
 -- The bell: stored notifications, plus alerts worked out now (nothing runs in the background):
 --   waiting  - reports waiting for me to verify or approve
 --   missing  - my locations with no report today, once the site's cut-off time (or 6 pm) has passed
---   low_eff  - reports from today and yesterday in my locations under 80% efficiency (for checkers and managers)
+--   low_eff  - reports from today and yesterday in my locations under the company's "good" efficiency (for checkers and managers)
 drop function if exists public.my_notifications(integer);
 create or replace function public.my_notifications(p_limit integer default 30)
 returns jsonb language plpgsql stable security definer set search_path = '' as $$
@@ -2509,7 +2521,7 @@ begin
       where r.site_id = s.id and r.report_date >= v_now::date - 1 and r.status <> 'returned'
         and r.location_id in (select private.my_locations(s.id)) and private.can_see_report(r.id);
       select count(*) into v_n from (select wl.report_id from private.work_lines(v_ids) wl group by 1
-                                     having sum(wl.spent) > 0 and sum(wl.earned) / sum(wl.spent) < 0.8) z;
+                                     having sum(wl.spent) > 0 and private.eff_is_low(sum(wl.earned) / sum(wl.spent))) z;
       if v_n > 0 then v_alerts := v_alerts || jsonb_build_object('kind', 'low_eff', 'site_id', s.id, 'site_name', s.name, 'n', v_n,
                                     'from', v_now::date - 1, 'to', v_now::date); end if;
     end if;
@@ -2543,14 +2555,14 @@ returns jsonb language sql stable set search_path = '' as $$
     'default_hours', s.default_hours, 'cutoff_time', to_char(s.cutoff_time, 'HH24:MI'), 'photos_required', s.photos_required,
     'idle_remark_pct', s.idle_remark_pct, 'latitude', s.latitude, 'longitude', s.longitude, 'midday_break', s.midday_break,
     'area_due_time', to_char(s.area_due_time, 'HH24:MI'), 'manager_due_time', to_char(s.manager_due_time, 'HH24:MI'),
-    'days_off', to_jsonb(s.days_off), 'ot_factor', s.ot_factor, 'offday_factor', s.offday_factor, 'plant_team', s.plant_team, 'qs_screen', s.qs_screen, 'report_all_labour', s.report_all_labour, 'over_plan_pct', s.over_plan_pct, 'reports_by_level', s.reports_by_level, 'units', to_jsonb(s.units), 'plant_due_time', to_char(s.plant_due_time, 'HH24:MI'),
+    'days_off', to_jsonb(s.days_off), 'ot_factor', s.ot_factor, 'offday_factor', s.offday_factor, 'plant_team', s.plant_team, 'qs_screen', s.qs_screen, 'report_all_labour', s.report_all_labour, 'over_plan_pct', s.over_plan_pct, 'eff_limits', (select to_jsonb(a.eff_limits) from public.app_settings a where a.id = 1), 'reports_by_level', s.reports_by_level, 'units', to_jsonb(s.units), 'plant_due_time', to_char(s.plant_due_time, 'HH24:MI'),
     'updated_at', s.settings_updated_at, 'updated_by', s.settings_updated_by)
 $$;
 
 -- Company name and logo, for the sign-in screen (works before sign-in).
 create or replace function public.public_branding()
 returns jsonb language sql stable security definer set search_path = '' as $$
-  select jsonb_build_object('name', company_name, 'logo', logo, 'updated_at', updated_at) from public.app_settings where id = 1
+  select jsonb_build_object('name', company_name, 'logo', logo, 'eff_limits', eff_limits, 'updated_at', updated_at) from public.app_settings where id = 1
 $$;
 
 create or replace function private.clean_logo(p text)
@@ -2562,13 +2574,21 @@ begin
   return p;
 end $$;
 
--- Main admin: company name and logo. p: {name, logo (data URL, or "" to go back to the standard logo)}
+-- Main admin: company name, logo and efficiency limits; only the keys sent are changed.
+-- p: {name, logo (data URL, or "" for none: the name is shown instead), eff_limits: [very good, good, low]}
 create or replace function public.admin_save_company(p jsonb)
 returns void language plpgsql security definer set search_path = '' as $$
+declare v_l integer[];
 begin
   if not private.is_main_admin() then raise exception 'MAIN_ADMIN_ONLY'; end if;
-  if length(trim(coalesce(p ->> 'name', ''))) < 2 then raise exception 'NAME_NEEDED'; end if;
-  update public.app_settings set company_name = left(trim(p ->> 'name'), 80),
+  if (p ? 'name' or not p ? 'eff_limits') and length(trim(coalesce(p ->> 'name', ''))) < 2 then raise exception 'NAME_NEEDED'; end if;
+  if p ? 'eff_limits' then
+    if jsonb_typeof(p -> 'eff_limits') <> 'array' or (select count(*) <> 3 or bool_or(x !~ '^[0-9]{1,3}$' or x is null) from jsonb_array_elements_text(p -> 'eff_limits') x) then raise exception 'BAD_LIMITS'; end if;
+    select array_agg(x::integer order by n) into v_l from jsonb_array_elements_text(p -> 'eff_limits') with ordinality z(x, n);
+    if not (v_l[1] <= 200 and v_l[1] > v_l[2] and v_l[2] > v_l[3] and v_l[3] >= 1) then raise exception 'BAD_LIMITS'; end if;
+  end if;
+  update public.app_settings set company_name = case when p ? 'name' then left(trim(p ->> 'name'), 80) else company_name end,
+    eff_limits = coalesce(v_l, eff_limits),
     logo = case when p ? 'logo' then private.clean_logo(p ->> 'logo') else logo end,
     updated_at = now(), updated_by_name = (select full_name from public.profiles where id = (select auth.uid()))
   where id = 1;
@@ -4528,7 +4548,7 @@ begin
             where r.site_id = p_site and l.id = any (v_locs) and r.report_date between v_from and v_to and r.status = 'returned'
               and (coalesce(f ->> 'agency_id', '') = '' or r.agency_id = (f ->> 'agency_id')::uuid) and (coalesce(f ->> 'shift', '') = '' or r.shift = f ->> 'shift') group by 1, 2, 3, 4) z),
         'waiting', (select count(*) from rep where status in ('submitted', 'verified') and not open),
-        -- work under 80%, with the cause that cost that work's reports the most hours
+        -- work under the company's "good" efficiency, with the cause that cost that work's reports the most hours
         'low', (select coalesce(jsonb_agg(jsonb_build_object('id', z.location_id, 'name', z.loc, 'activity_id', z.activity_id, 'activity', private.label(a.labels, a.key, v_lang), 'eff', z.eff,
               'reason', w.reason, 'hours', w.h) order by z.eff, z.lso), '[]')
             from (select rep.location_id, rep.loc, rep.lso, wl.activity_id, round(sum(wl.earned) / nullif(sum(wl.spent), 0), 4) eff, array_agg(distinct wl.report_id) ids
@@ -4536,7 +4556,7 @@ begin
             join public.activities a on a.id = z.activity_id
             left join lateral (select coalesce(private.label(i.labels, i.key, v_lang), '—') reason, sum(idle.h) h from idle left join public.idle_reasons i on i.id = idle.reason_id
                                where idle.report_id = any (z.ids) group by i.id, i.labels, i.key having sum(idle.h) > 0 order by 2 desc limit 1) w on true
-            where round(z.eff, 2) < 0.8)),
+            where private.eff_is_low(z.eff))),
       'reports', (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'code', r.report_code, 'date', r.report_date, 'location', r.loc, 'floor', r.floor, 'shift', r.shift,
             'author', r.author_name, 'contractor', (select g.name from public.agencies g where g.id = r.agency_id), 'workers', r.workers, 'manhours', r.paid_mh, 'status', r.status,
             'open', r.open, 'remarks', r.remarks, 'can_open', c.ok,

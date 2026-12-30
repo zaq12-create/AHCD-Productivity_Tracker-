@@ -281,6 +281,7 @@ select t.logout();
 -- site settings
 select t.login(t.id('f1'));
 select t.fails('a foreman cannot change site settings', $q$ select public.admin_save_site_settings(t.id('wf'), '{"project_name":"X"}') $q$, 'ADMINS_ONLY');
+select t.fails('5.5: a foreman cannot change the efficiency limits', $q$ select public.admin_save_company('{"eff_limits":[99,80,70]}') $q$, 'MAIN_ADMIN_ONLY');
 select t.fails('a foreman cannot change the company logo', $q$ select public.admin_save_company('{"name":"X Co"}') $q$, 'MAIN_ADMIN_ONLY');
 select t.logout();
 select t.login(t.id('admin'));
@@ -293,6 +294,20 @@ end $$;
 select t.fails('a logo that is not an image is refused', $q$ select public.admin_save_site_settings(t.id('wf'), '{"logo":"javascript:alert(1)"}') $q$, 'BAD_LOGO');
 select t.fails('silly hours are refused', $q$ select public.admin_save_site_settings(t.id('wf'), '{"default_hours":40}') $q$, 'BAD_SETTING');
 do $$ begin perform public.admin_save_company('{"name":"Al Hamra Construction & Development","logo":""}'); perform t.ok('main admin saves the company name', true); end $$;
+-- build 5.5: the company sets its own efficiency limits
+select t.ok('5.5: a company starts with 90, 80 and 70', public.site_data(t.id('wf')) -> 'settings' -> 'eff_limits' = '[90,80,70]' and public.public_branding() -> 'eff_limits' = '[90,80,70]');
+select t.fails('5.5: limits in the wrong order are refused', $q$ select public.admin_save_company('{"eff_limits":[80,90,70]}') $q$, 'BAD_LIMITS');
+select t.fails('5.5: two equal limits are refused', $q$ select public.admin_save_company('{"eff_limits":[90,90,70]}') $q$, 'BAD_LIMITS');
+select t.fails('5.5: two numbers are not enough', $q$ select public.admin_save_company('{"eff_limits":[90,80]}') $q$, 'BAD_LIMITS');
+select t.fails('5.5: words are refused', $q$ select public.admin_save_company('{"eff_limits":["a",80,70]}') $q$, 'BAD_LIMITS');
+select t.fails('5.5: a limit left empty is refused', $q$ select public.admin_save_company('{"eff_limits":[null,80,70]}') $q$, 'BAD_LIMITS');
+select t.fails('5.5: over 200 is refused', $q$ select public.admin_save_company('{"eff_limits":[201,80,70]}') $q$, 'BAD_LIMITS');
+do $$ begin perform public.admin_save_company('{"eff_limits":[100,95,90]}');
+  perform t.ok('5.5: saving the limits keeps the name, and everyone gets them', public.public_branding() ->> 'name' = 'Al Hamra Construction & Development' and public.site_data(t.id('wf')) -> 'settings' -> 'eff_limits' = '[100,95,90]');
+  perform t.ok('5.5: low means under the company''s own "good", on the whole % people see', private.eff_is_low(0.94) and not private.eff_is_low(0.9451) and not private.eff_is_low(null) is true);
+  perform public.admin_save_company('{"name":"Al Hamra Construction & Development"}');
+  perform t.ok('5.5: saving the name keeps the limits', public.public_branding() -> 'eff_limits' = '[100,95,90]');
+  perform public.admin_save_company('{"eff_limits":[90,80,70]}'); end $$;
 select t.ok('site settings reach everyone on the site', public.site_data(t.id('wf')) -> 'settings' ->> 'project_name' = 'Waterfront Towers');
 do $$ declare r jsonb; begin
   r := public.admin_create_person(t.id('wf'), 'wf7777', 'firstpass1', 'Hindi Speaker', 'chargehand', false, array[t.id('loc_ta')]);

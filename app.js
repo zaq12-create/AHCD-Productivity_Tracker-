@@ -17,7 +17,8 @@ const pad = (n) => String(n).padStart(2, '0');
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
   const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16); }));
 const num = (n, d = 0) => (n == null || isNaN(n)) ? '–' : Number(n).toLocaleString('en-US', { maximumFractionDigits: d, minimumFractionDigits: 0 });
-const pct = (e) => (e == null) ? '–' : Math.round(e * 100) + '%';
+const pctN = (e) => Math.round(+(e * 100).toFixed(4));   // the same rounding as the database
+const pct = (e) => (e == null) ? '–' : pctN(e) + '%';
 // Today in the site's time zone, as YYYY-MM-DD.
 function todayStr(offsetDays = 0){
   const d = new Date(Date.now() + offsetDays * 864e5);
@@ -40,10 +41,24 @@ const effNote = (e, has, inc) => e == null && has ? '<small>' + esc(t(inc ? 'eff
 const noNorm = (a) => a.target == null && a.no_norm !== false;
 const openQty = (a) => +a.open_qty > 0 ? '<br><small class="mute">' + esc(t('open_qty', { n: num(a.open_qty, 1) })) + '</small>' : '';
 const expCell = (a) => a.target == null ? (noNorm(a) ? noNormHtml() : '–') : num(a.target, 1);
-function effClass(e){ if(e == null) return 'b-none'; return e >= 0.95 ? 'b-good' : e >= 0.8 ? 'b-warn' : 'b-bad'; }
+// build 5.5: each company sets its own limits for very good, good and low (%); nothing else in the app holds an efficiency limit
+const EFF_START = [90, 80, 70];
+function effLimits(){ const l = siteSettings().eff_limits || store.get(BKEY, {}).eff_limits; return Array.isArray(l) && l.length === 3 ? l.map(Number) : EFF_START; }
+function effClass(e){ if(e == null) return 'b-none'; const p = pctN(e), l = effLimits(); return p >= l[0] ? 'b-great' : p >= l[1] ? 'b-good' : p >= l[2] ? 'b-warn' : 'b-bad'; }
+const effLow = (e) => e != null && pctN(e) < effLimits()[1];   // under "good": needs attention
+const EFF_WORD = { 'b-great': 'eff_great', 'b-good': 'eff_good', 'b-warn': 'eff_low', 'b-bad': 'eff_vlow', 'b-none': 'no_norm_set' };
+const effWord = (e) => t(EFF_WORD[effClass(e)]);
+// the main figure: the percent and, beside the colour, its word
+const effBig = (e, id) => '<b class="num"' + (id ? ' id="' + id + '"' : '') + '>' + pct(e) + '</b>' + (e == null ? '' : '<i class="ew badge ' + effClass(e) + '">' + esc(effWord(e)) + '</i>');
+function effKeyParts(){ const l = effLimits(), to = (a, b) => a === b ? a + '%' : a + '–' + b + '%';
+  return [['b-great', l[0] + '%+', 'eff_great'], ['b-good', to(l[1], l[0] - 1), 'eff_good'], ['b-warn', to(l[2], l[1] - 1), 'eff_low'], ['b-bad', '0–' + (l[2] - 1) + '%', 'eff_vlow']]; }
+const effKeyText = () => effKeyParts().map((x) => x[1] + ' ' + t(x[2])).join(', ');
+// the small line that says what the colours mean
+const effKey = (more) => '<p class="ekey"><span class="ekeys">' + effKeyParts().map((x) => '<span><i class="c-' + x[0] + '"></i><span class="num">' + x[1] + '</span> ' + esc(t(x[2])) + '</span>').join('') + '<span><i class="c-b-none"></i>' + esc(t('eff_nonorm')) + '</span>' + (more || '') + '</span>' +
+  (state.me && state.me.is_main_admin ? '<button type="button" class="lk noprint" data-limits>' + esc(t('eff_change')) + '</button>' : '') + '</p>';
 function effBadge(e, pending, nonorm){
   if(e == null) return '<span class="badge b-none' + (nonorm ? ' nonorm' : '') + '">' + esc(nonorm ? t('no_norm_set') : pending ? t('norm_pending') : '–') + '</span>';
-  const word = e >= 0.95 ? t('on_target') : e >= 0.8 ? t('slightly_low') : t('low');
+  const word = effWord(e);
   return '<span class="badge ' + effClass(e) + '" title="' + esc(word) + '"><span class="num">' + pct(e) + '</span> · ' + esc(word) + '</span>';
 }
 let toastTimer;
@@ -292,19 +307,25 @@ $('#langBtn').addEventListener('click', () => {
 /* ------------------------------------------------- branding (build 2) */
 // Company logo for the sign-in screen (readable before sign-in), site logo after.
 const BKEY = 'wf-brand';
-function companyLogo(){ const b = store.get(BKEY, {}); return b.logo || 'logo.png'; }
+// build 5.5: only the logo uploaded in Admin is ever shown; until there is one, the company's name in plain text
+function companyLogo(){ return store.get(BKEY, {}).logo || ''; }
+const companyName = () => store.get(BKEY, {}).name || t('app_short');
+function paintLogo(img, src, name){ if(!img) return; let tx = img.nextElementSibling;
+  if(!tx || !tx.classList.contains('logo-t')){ tx = document.createElement('span'); tx.className = 'logo-t'; img.after(tx); }
+  img.hidden = !src; if(src && img.getAttribute('src') !== src) img.src = src; tx.hidden = !!src; tx.textContent = name; }
+const logoHtml = (src) => src ? '<img src="' + esc(src) + '" alt="">' : '<b class="logo-t">' + esc(companyName()) + '</b>';
 function siteSettings(){ return (state.data && state.data.settings) || {}; }
 function applyBranding(){
   const b = store.get(BKEY, {});
-  $('#authLogo').src = companyLogo();
-  $('#authCompany').textContent = b.name || '';
-  const logo = siteSettings().logo || companyLogo();
-  if($('#hLogo').getAttribute('src') !== logo) $('#hLogo').src = logo;
+  paintLogo($('#authLogo'), companyLogo(), companyName());
+  $('#authCompany').textContent = companyLogo() ? b.name || '' : '';
+  paintLogo($('#hLogo'), siteSettings().logo || companyLogo(), companyName());
 }
+if($('#bootLogo') && companyLogo()){ $('#bootLogo').src = companyLogo(); $('#bootLogo').hidden = false; }
 async function refreshBranding(fromBoot){
   try{
     const b = fromBoot || await rpc('public_branding');
-    if(b){ store.set(BKEY, { name: b.name, logo: b.logo || '' }); applyBranding(); }
+    if(b){ store.set(BKEY, { name: b.name, logo: b.logo || '', eff_limits: b.eff_limits }); applyBranding(); }
   }catch(e){ /* keep the copy on this phone */ }
 }
 // Header for printouts: logo, company and project details.
@@ -317,10 +338,10 @@ function headLines(){
 }
 function printHead(title, extra, label){
   const st = siteSettings(), b = store.get(BKEY, {});
-  return '<div class="printhead"><table><tr><td class="ph-logo"><img src="' + esc(st.logo || companyLogo()) + '" alt=""></td>' +
+  return '<div class="printhead"><table><tr><td class="ph-logo">' + logoHtml(st.logo || companyLogo()) + '</td>' +
     '<td><div class="pt">' + esc(title) + '</div>' + headLines().map((l) => '<div class="pl"><b>' + esc(l[0]) + '</b>' + esc(l[1]) + '</div>').join('') +
     (extra ? '<div class="pl"><b>' + esc(label || t('covers')) + '</b>' + extra + '</div>' : '') + '</td>' +
-    (st.logo && b.logo !== st.logo ? '<td style="width:150px;text-align:end"><img src="' + esc(companyLogo()) + '" alt="" style="max-height:40px"></td>' : '') +
+    (st.logo && b.logo && b.logo !== st.logo ? '<td style="width:150px;text-align:end"><img src="' + esc(companyLogo()) + '" alt="" style="max-height:40px"></td>' : '') +
     '</tr></table></div>';
 }
 // Shrink an uploaded logo so it stays light (max 600 x 200, PNG keeps a clear background).
@@ -379,7 +400,7 @@ $('#bellBtn').addEventListener('click', async () => {
   const AL = { waiting: ['⏳', 'b-warn'], missing: ['📋', 'b-bad'], low_eff: ['📉', 'b-bad'], reminder: ['⏰', 'b-warn'] };
   openModal('<div class="mhead"><h2>' + esc(t('notifications')) + '</h2><button class="close" data-close aria-label="' + esc(t('close')) + '">×</button></div>' +
     (alerts.length ? '<div class="alerts">' + alerts.map((a, i) => '<button type="button" class="alert-card ' + AL[a.kind][1] + '" data-al="' + i + '"><span class="pic" aria-hidden="true">' + AL[a.kind][0] + '</span><span>' +
-        esc(t('al_' + a.kind, { n: a.n, names: (a.names || []).slice(0, 4).join(', ') + ((a.names || []).length > 4 ? '…' : '') })) +
+        esc(t('al_' + a.kind, { n: a.n, g: effLimits()[1], names: (a.names || []).slice(0, 4).join(', ') + ((a.names || []).length > 4 ? '…' : '') })) +
         (state.sites.length > 1 ? '<small>' + esc(a.site_name) + '</small>' : '') + '</span></button>').join('') + '</div>' : '') +
     (items.length ? '<ul class="notes">' + items.map((n) => '<li><button type="button" data-n="' + n.id + '" data-r="' + (n.report_id || '') + '" data-ru="' + (n.rollup_id || '') + '" data-k="' + esc(n.kind) + '" data-s="' + n.site_id + '"' + (n.read_at ? '' : ' class="unread"') + '>' +
         esc(noteText(n)) + (n.comment ? ': “' + esc(n.comment) + '”' : '') + '<small>' + esc(fmtTime(n.created_at)) + (state.sites.length > 1 ? ' · ' + esc(n.site_name) : '') + '</small></button></li>').join('') + '</ul><p class="hint">' + esc(t('bell_latest5')) + '</p>'
@@ -393,7 +414,7 @@ $('#bellBtn').addEventListener('click', async () => {
           if(a.site_id !== state.siteId && state.sites.find((x) => x.id === a.site_id)){ state.siteId = a.site_id; store.set('wf-site', state.siteId); await loadSite().catch(() => {}); }
           const today = todayStr();
           if(a.kind === 'waiting') goRegister({ from: addDays(today, -60), to: today, quick: 'todo' });
-          else if(a.kind === 'low_eff') goRegister({ from: a.from, to: a.to, extra: { low_eff: true }, extraLabel: t('low_eff_reports') });
+          else if(a.kind === 'low_eff') goRegister({ from: a.from, to: a.to, extra: { low_eff: true }, extraLabel: t('low_eff_reports', { g: effLimits()[1] }) });
           else if(a.kind === 'reminder') go(can('submit') ? 'new' : 'home');
           else if(can('loc_dashboard') || can('exec_dashboard')) openSummary('day', today); else go('new');
           return;
@@ -584,6 +605,8 @@ function downloadMenu(anchor, pick, extra){
     (box, close) => box.addEventListener('click', (e) => { const b = e.target.closest('[data-k]'); if(!b) return; close();
       if(b.dataset.k === 'wa') return extra.whatsapp(); if(b.dataset.k === 'print') return extra.print(); pick(b.dataset.k); }), { anchor });
 }
+const isEffCol = (c) => [t('k_eff'), t('eff_short')].includes(c) || /^efficiency/i.test(c);
+const PDF_BAND = { 'b-great': [[47, 107, 64], 255], 'b-good': [[220, 239, 224], [36, 87, 58]], 'b-warn': [[248, 230, 200], [116, 74, 13]], 'b-bad': [[248, 222, 222], [143, 47, 47]] };
 // Save a set of tables as Excel (one sheet each), CSV (the first table) or PDF (all tables).
 async function saveTables(name, title, sections, kind){
   sections = sections.filter((x) => x.rows && x.rows.length);
@@ -593,7 +616,7 @@ async function saveTables(name, title, sections, kind){
     const J = await loadPdf();
     const doc = new J.jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
     let y = 36; const W = doc.internal.pageSize.getWidth();
-    try{ const img = await loadImg(st.logo || companyLogo()); const h = 40, w = Math.min(170, img.width * h / img.height); doc.addImage(img, 'PNG', 40, y, w, h); }catch(e){}
+    try{ if(!(st.logo || companyLogo())) throw 0; const img = await loadImg(st.logo || companyLogo()); const h = 40, w = Math.min(170, img.width * h / img.height); doc.addImage(img, 'PNG', 40, y, w, h); }catch(e){ doc.setFontSize(12); doc.setFont(undefined, 'bold'); doc.text(doc.splitTextToSize(companyName(), 175), 40, y + 12); }
     doc.setFontSize(15); doc.setFont(undefined, 'bold'); doc.text(title, 230, y + 12);
     doc.setFontSize(9.5); let ly = y + 28;
     lines.forEach((l) => { doc.setFont(undefined, 'bold'); doc.text(l[0], 230, ly); doc.setFont(undefined, 'normal'); doc.text(String(l[1]), 330, ly); ly += 13; });
@@ -604,9 +627,11 @@ async function saveTables(name, title, sections, kind){
       if(y > 520){ doc.addPage(); y = 40; }
       doc.setFontSize(12); doc.text(sec.title, 40, y + 14);
       window.autoTable(doc, { startY: y + 22, head: [cols], body: sec.rows.map((r) => cols.map((c) => r[c] == null ? '' : String(r[c]))),
-        styles: { fontSize: 7, cellPadding: 3 }, headStyles: { fillColor: [155, 35, 53] }, margin: { left: 40, right: 40 } });
+        styles: { fontSize: 7, cellPadding: 3, lineWidth: 0.4, lineColor: [217, 209, 201] }, headStyles: { fillColor: [155, 35, 53] },
+        didParseCell: (c) => { if(c.section !== 'body' || !isEffCol(cols[c.column.index])) return; const m = /^(\d+)%$/.exec(String(c.cell.raw)), k = m && PDF_BAND[effClass(m[1] / 100)]; if(k){ c.cell.styles.fillColor = k[0]; c.cell.styles.textColor = k[1]; c.cell.styles.fontStyle = 'bold'; } }, margin: { left: 40, right: 40 } });
       y = doc.lastAutoTable.finalY + 16;
     });
+    if(sections.some((x) => Object.keys(x.rows[0]).some(isEffCol))){ if(y > 545){ doc.addPage(); y = 40; } doc.setFontSize(8); doc.setFont(undefined, 'normal'); doc.text(t('k_eff') + ': ' + effKeyText(), 40, y + 4); }
     const n = doc.getNumberOfPages();
     for(let i = 1; i <= n; i++){ doc.setPage(i); doc.setFontSize(8); doc.text(name + ' · ' + i + ' / ' + n, 40, doc.internal.pageSize.getHeight() - 20); }
     return doc.save(name + '.pdf');
@@ -614,7 +639,7 @@ async function saveTables(name, title, sections, kind){
   const X = await loadXlsx();
   const wb = X.utils.book_new();
   (sections.length ? sections : [{ title: 'Sheet', rows: [] }]).forEach((sec) => {
-    const top = [[b.name || ''], [title]].concat(lines.map((l) => [l[0], l[1]])).concat([[]]);
+    const top = [[b.name || ''], [title]].concat(lines.map((l) => [l[0], l[1]])).concat(sec.rows.length && Object.keys(sec.rows[0]).some(isEffCol) ? [[t('k_eff'), effKeyText()]] : []).concat([[]]);
     const ws = X.utils.aoa_to_sheet(top); X.utils.sheet_add_json(ws, sec.rows, { origin: 'A' + (top.length + 1) });
     X.utils.book_append_sheet(wb, ws, sec.title.slice(0, 31));
   });
@@ -709,20 +734,27 @@ function barsHtml(rows, valKey, labelKey, alt, right, tap){
 function trendSvg(points){
   const pts = points.filter((p) => p.eff != null);
   if(pts.length < 2) return '<p class="mute">' + esc(t('trend_needs_more')) + '</p>';
-  const W = 600, H = 170, P = 28, ys = pts.map((p) => p.eff * 100), ymax = Math.max(120, ...ys), ymin = Math.min(60, ...ys);
+  const W = 600, H = 170, P = 28, ys = pts.map((p) => p.eff * 100), ymax = Math.max(120, ...ys), ymin = Math.min(60, good - 10, ...ys);
   const x = (i) => P + (W - 2 * P) * i / (pts.length - 1), y = (v) => H - P - (H - 2 * P) * (v - ymin) / (ymax - ymin);
   const line = pts.map((p, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(p.eff * 100).toFixed(1)).join(' ');
-  const col = (e) => e >= 0.95 ? '#3f7d53' : e >= 0.8 ? '#b8792b' : '#a23b3b';
+  const good = effLimits()[1];
   return '<svg class="trend" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + esc(t('eff_trend')) + '">' +
     '<line x1="' + P + '" x2="' + (W - P) + '" y1="' + y(100) + '" y2="' + y(100) + '" stroke="#6b645d" stroke-dasharray="4 4"/>' +
     '<text x="' + (W - P) + '" y="' + (y(100) - 4) + '" font-size="12" text-anchor="end" fill="#6b645d">100%</text>' +
-    '<line x1="' + P + '" x2="' + (W - P) + '" y1="' + y(80) + '" y2="' + y(80) + '" stroke="#e7e1db"/>' +
-    '<text x="' + (W - P) + '" y="' + (y(80) - 4) + '" font-size="12" text-anchor="end" fill="#6b645d">80%</text>' +
+    '<line x1="' + P + '" x2="' + (W - P) + '" y1="' + y(good) + '" y2="' + y(good) + '" stroke="#8cc79a"/>' +
+    '<text x="' + (W - P) + '" y="' + (y(good) + (good > 88 ? 14 : -4)) + '" font-size="12" text-anchor="end" fill="#24573a">' + good + '% ' + esc(t('eff_good')) + '</text>' +
     '<path d="' + line + '" fill="none" stroke="#1c1b1a" stroke-width="2.5"/>' +
-    pts.map((p, i) => '<circle cx="' + x(i).toFixed(1) + '" cy="' + y(p.eff * 100).toFixed(1) + '" r="4.5" fill="' + col(p.eff) + '"><title>' + fmtDate(p.d) + ': ' + pct(p.eff) + '</title></circle>').join('') +
+    pts.map((p, i) => '<circle cx="' + x(i).toFixed(1) + '" cy="' + y(p.eff * 100).toFixed(1) + '" r="5" class="f-' + effClass(p.eff) + '"><title>' + fmtDate(p.d) + ': ' + pct(p.eff) + '</title></circle>').join('') +
     '<text x="' + P + '" y="' + (H - 6) + '" font-size="12" fill="#6b645d">' + fmtDate(pts[0].d) + '</text>' +
     '<text x="' + (W - P) + '" y="' + (H - 6) + '" font-size="12" text-anchor="end" fill="#6b645d">' + fmtDate(pts[pts.length - 1].d) + '</text></svg>';
 }
+// a short result beside a folded title: how many activities, and how many are under "good"
+function actsShort(a){ const n = a.filter((x) => effLow(x.eff)).length; return esc(t('n_acts', { n: num(a.length) }) + (n ? ', ' + t('n_under', { n: num(n), g: effLimits()[1] }) : '')); }
+const goTo = (k) => '<em class="go noprint">' + esc(t(k)) + ' ›</em>';
+const keyLine = () => '<div class="keyline">' + effKey() + '<button type="button" class="lk noprint" data-foldall></button></div>';
+// the plan is one clear button; who may not set it can still open it
+const planBtn = (id) => canSetPlans() ? '<button type="button" class="btn p s fold-act noprint" data-setplan=""' + (id ? ' id="' + id + '"' : '') + '>📐 ' + esc(t('plan_set')) + '</button>'
+  : canSeePlans() ? '<button type="button" class="btn s fold-act noprint" data-setplan=""' + (id ? ' id="' + id + '"' : '') + '>📐 ' + esc(t('plan_open')) + '</button>' : '';
 function dashboardHtml(r, filt, mode){
   const k = r.kpi || {};
   const oneDay = filt.from === filt.to;
@@ -733,41 +765,40 @@ function dashboardHtml(r, filt, mode){
   const loc1 = (filt.locations || [])[0] || '';
   const reg = (extra) => ({ reg: Object.assign({ from: filt.from, to: filt.to, location: loc1 }, extra || {}) });
   h += '<div class="kpis">' +
-    '<div class="kpi hero tap lv-' + effClass(k.eff) + '"' + tapAttr({ scroll: 'dActs' }, t('k_eff')) + '><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b><small>' + (k.pending_lines ? esc(t('lines_norm_pending', { n: k.pending_lines })) : esc(t('earned_over_spent'))) + '</small></div>' +
-    '<div class="kpi tap"' + tapAttr(reg(), t('k_labour')) + '><span>' + esc(oneDay ? t('k_labour') : t('k_labour_days')) + '</span><b class="num">' + num(k.workers) + '</b></div>' +
-    '<div class="kpi tap"' + tapAttr(reg(), t('k_manhours')) + '><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(k.manhours) + '</b></div>' +
-    '<div class="kpi tap"' + tapAttr(reg(), t('k_reports')) + '><span>' + esc(t('k_reports')) + '</span><b class="num">' + esc(t('n_of_m', { n: num(k.location_days), m: num(k.expected) })) + '</b><small>' + esc(t('reports_count', { n: num(k.reports) })) + (+k.self_approved ? ' · ' + esc(t('self_approved_n', { n: num(k.self_approved) })) : '') + '</small></div>' +
-    '<div class="kpi tap lv-' + (lostPct == null ? 'b-none' : lostPct > 0.1 ? 'b-bad' : lostPct > 0.05 ? 'b-warn' : 'b-good') + '"' + tapAttr({ scroll: 'dIdle' }, t('k_lost')) + '><span>⏸️ ' + esc(t('k_lost')) + '</span><b class="num">' + num(k.lost_hours, 1) + '</b><small>' + esc(t('lost_pct', { n: lostPct == null ? '–' : Math.round(lostPct * 100) + '%' })) + '</small></div>' +
-    ((+k.equip_used || +k.equip_idle) ? '<div class="kpi tap"' + tapAttr({ scroll: 'dEquip' }, t('k_machine')) + '><span>🏗️ ' + esc(t('k_machine')) + '</span><b class="num">' + num(k.equip_used, 1) + '</b><small>' + esc(t('standing_h', { n: num(k.equip_idle, 1) })) + '</small></div>' : '') +
+    '<div class="kpi hero tap lv-' + effClass(k.eff) + '"' + tapAttr({ scroll: 'dActs' }, t('k_eff')) + '><span>' + esc(t('k_eff')) + '</span>' + effBig(k.eff) + '<small>' + (k.pending_lines ? esc(t('lines_norm_pending', { n: k.pending_lines })) : esc(t('of_expected'))) + '</small>' + goTo('go_work') + '</div>' +
+    '<div class="kpi tap"' + tapAttr(reg(), t('k_labour')) + '><span>' + esc(oneDay ? t('k_labour') : t('k_labour_days')) + '</span><b class="num">' + num(k.workers) + '</b>' + goTo('go_reports') + '</div>' +
+    '<div class="kpi tap"' + tapAttr(reg(), t('k_manhours')) + '><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(k.manhours) + '</b>' + goTo('go_reports') + '</div>' +
+    '<div class="kpi tap"' + tapAttr(reg(), t('k_reports')) + '><span>' + esc(t('k_reports')) + '</span><b>' + esc(t('n_of_m', { n: num(k.location_days), m: num(k.expected) })) + '</b><small>' + esc(t('reports_count', { n: num(k.reports) })) + (+k.self_approved ? ' · ' + esc(t('self_approved_n', { n: num(k.self_approved) })) : '') + '</small>' + goTo('go_reports') + '</div>' +
+    '<div class="kpi tap"' + tapAttr({ scroll: 'dIdle' }, t('k_lost')) + '><span>⏸️ ' + esc(t('k_lost')) + '</span><b class="num">' + num(k.lost_hours, 1) + '</b><small>' + esc(t('lost_pct', { n: lostPct == null ? '–' : Math.round(lostPct * 100) + '%' })) + '</small>' + goTo('go_why') + '</div>' +
+    ((+k.equip_used || +k.equip_idle) ? '<div class="kpi tap"' + tapAttr({ scroll: 'dEquip' }, t('k_machine')) + '><span>🏗️ ' + esc(t('k_machine')) + '</span><b class="num">' + num(k.equip_used, 1) + '</b><small>' + esc(t('standing_h', { n: num(k.equip_idle, 1) })) + '</small>' + goTo('go_machines') + '</div>' : '') +
   '</div>';
-  h += '<p class="legend"><span class="sw c-b-good"></span>' + esc(t('lg_good')) + ' <span class="sw c-b-warn"></span>' + esc(t('lg_warn')) + ' <span class="sw c-b-bad"></span>' + esc(t('lg_bad')) + ' <span class="sw c-b-none"></span>' + esc(t('no_norm_set')) + '</p>';
-  if(!oneDay) h += '<div class="card"><h2>' + esc(t('eff_trend')) + ' <small>' + esc(k.weekly ? t('by_week') : t('by_day')) + '</small></h2>' + trendSvg(r.trend || []) + '</div>';
+  h += keyLine();
+  if(!oneDay) h += '<div class="card" data-fold="dTrend"><h2>' + esc(t('eff_trend')) + ' <small>' + esc(k.weekly ? t('by_week') : t('by_day')) + '</small></h2>' + trendSvg(r.trend || []) + '</div>';
   if(r.missing && r.missing.length) h += '<div class="card" style="border-color:var(--amber)"><h2>' + esc(t('missing_reports')) + ' <small>' + esc(fmtDate(r.missing_day)) + '</small></h2><div class="chips">' + r.missing.map((m) => '<span class="badge b-warn" style="font-size:14px">' + esc(m.name) + '</span>').join('') + '</div></div>';
   h += stopsCardHtml(r.stops);
   h += missingPeopleHtml(r.missing_people) + returnedHtml(r.returned);
   h += unaccountedHtml(r.unaccounted, k.manhours);
   h += '<div id="dGoing"></div>';   // build 5.2: the man-hours and the warning, for whoever is ticked for it
   h += '<div class="grid2">' +
-    '<div class="card"><h2>' + esc(t('labour_by_location')) + '</h2>' + barsHtml((r.by_location || []), 'workers', 'name', false, (x) => num(x.workers), (x) => reg({ location: x.id })) + '</div>' +
-    '<div class="card"><h2>' + esc(t('labour_by_trade')) + '</h2>' + barsHtml(r.by_trade || [], 'workers', 'label', true, null, (x) => x.id ? reg({ extra: { trade_id: x.id }, extraLabel: x.label }) : null) + '</div></div>';
-  h += '<div class="card" id="dActs"><h2>' + esc(t('prod_by_activity')) + ' <small>' + esc(t('worst_first')) + '</small></h2>' + ((r.by_activity || []).length ?
+    '<div class="card" data-fold="dLocs"><h2>' + esc(t('labour_by_location')) + ' <small>' + esc(t('n_locations', { n: (r.by_location || []).length })) + '</small></h2>' + barsHtml((r.by_location || []), 'workers', 'name', false, (x) => num(x.workers), (x) => reg({ location: x.id })) + '</div>' +
+    '<div class="card" data-fold="dTrades"><h2>' + esc(t('labour_by_trade')) + ' <small>' + esc(t('n_trades', { n: (r.by_trade || []).length })) + '</small></h2>' + barsHtml(r.by_trade || [], 'workers', 'label', true, null, (x) => x.id ? reg({ extra: { trade_id: x.id }, extraLabel: x.label }) : null) + '</div></div>';
+  h += '<div class="card" id="dActs" data-fold="dActs"><h2>' + esc(t('prod_by_activity')) + ' <small>' + actsShort(r.by_activity || []) + '</small></h2>' + ((r.by_activity || []).length ?
     '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('target')) + '</th><th class="n">' + esc(t('actual')) + '</th><th class="n">' + esc(t('eff_short')) + '</th></tr></thead><tbody>' +
     r.by_activity.map((a) => '<tr class="tap"' + tapAttr(reg({ extra: { activity_id: a.id }, extraLabel: a.label }), a.label) + '><td>' + esc(a.label) + ' <span class="mute">(' + esc(a.unit) + ')</span></td><td class="n num">' + expCell(a) + '</td><td class="n num">' + num(a.quantity, 1) + '</td><td class="n">' + effBadge(a.eff, false, a.target == null) + '</td></tr>' +
       ((a.contractors || []).length ? '<tr class="subrow"><td colspan="4">👷 ' + a.contractors.map((c) => '<b>' + esc(c.name) + '</b> <span class="num">' + num(c.quantity, 1) + '</span> ' + esc(a.unit) + (c.eff != null ? ' · ' + pct(c.eff) : '')).join(' · ') + '</td></tr>' : '')).join('') +
     '</tbody></table></div><p class="hint">' + esc(t('target_explain')) + '</p>' : '<p class="mute">' + esc(t('no_data')) + '</p>') + '</div>';
-  h += '<div class="card" id="dTargets"></div><div class="card" id="dPlant" hidden></div><div class="card" id="dSplit"></div><div class="card" id="dCost" hidden></div>';   // build 4.0: full width, so a short card never sits beside a tall one
-  if(canSeePlans()) h += '<div class="card" id="dPlans"><h2>🎯 ' + esc(t('plan_progress')) + helpBtn('h_plans') + '</h2>' + plansHtml(r.plans || [], filt) +
-    '<button class="btn s noprint" id="dPlanEdit" style="margin-top:8px">📐 ' + esc(t('plan_open')) + '</button></div>';
-  h += '<div class="grid2"><div class="card" id="dIdle"><h2>⏸️ ' + esc(t('lost_by_cause')) + helpBtn('h_lost') + '</h2>' +
+  h += '<div class="card" id="dTargets" data-fold="dTargets"></div><div class="card" id="dPlant" data-fold="dPlant" hidden></div><div class="card" id="dSplit" data-fold="dSplit"></div><div class="card" id="dCost" data-fold="dCost" hidden></div>';   // build 4.0: full width, so a short card never sits beside a tall one
+  if(canSeePlans()) h += '<div class="card" id="dPlans" data-fold="dPlans"><h2>🎯 ' + esc(t('plan_progress')) + helpBtn('h_plans') + ' <small>' + esc(t('n_acts', { n: (r.plans || []).length })) + '</small>' + planBtn('dPlanEdit') + '</h2>' + plansHtml(r.plans || [], filt) + '</div>';
+  h += '<div class="grid2"><div class="card" id="dIdle" data-fold="dIdle"><h2>⏸️ ' + esc(t('lost_by_cause')) + helpBtn('h_lost') + ' <small>' + num(k.lost_hours, 1) + ' ' + esc(t('manhrs')) + '</small></h2>' +
       barsHtml((r.idle || []).map((x) => Object.assign({}, x, { label: pic('idle', x.key) + ' ' + x.label })), 'hours', 'label', true, (x) => num(x.hours, 1) + ' ' + t('h_short') + ' · ' + num(x.workers),
         (x) => reg({ extra: { idle: true, idle_reason_id: x.id || null }, extraLabel: x.label })) +
       // build 4.5: which trade of which contractor stood idle, for each cause
       ((r.idle || []).some((x) => (x.who || []).length) ? '<div class="idlewho">' + r.idle.map((x) => '<p><b>' + esc(x.label) + ':</b> ' + (x.who || []).map((y) => esc(y.contractor) + (y.trade ? ' · ' + esc(y.trade) : '') + ' <span class="num">' + num(y.hours, 1) + '</span> ' + esc(t('manhrs'))).join('; ') + '</p>').join('') + '</div>' : '') + '</div>' +
-    '<div class="card" id="dEquip"><h2>🏗️ ' + esc(t('machine_hours')) + '</h2><p class="hint" style="margin-top:-4px">' + esc(t('machine_hours_note')) + '</p>' +
+    '<div class="card" id="dEquip" data-fold="dEquip"><h2>🏗️ ' + esc(t('machine_hours')) + ' <small>' + num(k.equip_used, 1) + ' ' + esc(t('h_short')) + '</small></h2><p class="hint" style="margin-top:-4px">' + esc(t('machine_hours_note')) + '</p>' +
       ((r.equipment || []).length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('equipment')) + '</th><th class="n">' + esc(t('hours_working')) + '</th><th class="n">' + esc(t('hours_standing')) + '</th><th>' + esc(t('use_pct')) + '</th></tr></thead><tbody>' +
         r.equipment.map((q) => { const u = (+q.used + +q.idle) ? q.used / (+q.used + +q.idle) : null;
           return '<tr class="tap"' + tapAttr(reg({ extra: { equipment_id: q.id }, extraLabel: q.label }), q.label) + '><td>' + picSpan('equipment', q.key) + esc(q.label) + '</td><td class="n num">' + num(q.used, 1) + '</td><td class="n num">' + num(q.idle, 1) + '</td><td>' +
-            (u == null ? '–' : '<span class="badge ' + (u >= 0.85 ? 'b-good' : u >= 0.6 ? 'b-warn' : 'b-bad') + '">' + pct(u) + '</span>') + '</td></tr>'; }).join('') + '</tbody></table></div>'
+            (u == null ? '–' : '<b class="num">' + pct(u) + '</b>') + '</td></tr>'; }).join('') + '</tbody></table></div>'
         : '<p class="mute">' + esc(t('no_machines')) + '</p>') + '</div></div>';
   h += '<div class="row noprint" style="margin-bottom:20px">' +
     '<button class="btn grow" id="dDl">📤 ' + esc(t('share')) + '</button><button class="btn grow" id="dDaily">📋 ' + esc(t('summary')) + '</button>' +
@@ -778,7 +809,7 @@ function dashboardHtml(r, filt, mode){
 function unaccountedHtml(u, total){
   if(!u || !(+u.manhours > 0.05)) return '';
   const p = total ? Math.round(100 * u.manhours / total) + '%' : '–';
-  return '<div class="card" id="dUnacc" style="border-color:var(--amber)"><h2>❓ ' + esc(t('unacc_title')) + helpBtn('h_unacc') + '</h2>' +
+  return '<div class="card" id="dUnacc" data-fold="dUnacc" style="border-color:var(--amber)"><h2>❓ ' + esc(t('unacc_title')) + helpBtn('h_unacc') + ' <small>' + num(u.manhours, 1) + ' ' + esc(t('manhrs')) + ' (' + p + ')</small></h2>' +
     '<p style="margin:0 0 8px">' + esc(t('unacc_line', { n: num(u.manhours, 1), p })) + '</p>' +
     '<div class="scroll"><table><thead><tr><th>' + esc(t('foreman_col')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th class="n">' + esc(t('unacc_booked')) + '</th><th class="n">' + esc(t('unacc_idle')) + '</th><th class="n">' + esc(t('unacc_col')) + '</th></tr></thead><tbody>' +
     (u.by_author || []).map((a) => '<tr><td>' + esc(a.name) + ' <span class="mute">(' + esc(t('reports_count', { n: num(a.reports) })) + ')</span></td><td class="n num">' + num(a.manhours, 1) + '</td><td class="n num">' + num(a.booked, 1) + '</td><td class="n num">' + num(a.idle, 1) + '</td><td class="n num"><b>' + num(a.unaccounted, 1) + '</b></td></tr>').join('') +
@@ -797,8 +828,8 @@ function whatsappText(r, filt){
   if(r.missing && r.missing.length) lines.push(t('missing_reports') + ': ' + r.missing.map((m) => m.name).join(', '));
   (r.stops || []).forEach((x) => lines.push('⛔ ' + stopLine(x)));
   if(r.unaccounted && +r.unaccounted.manhours > 0.05) lines.push(t('unacc_title') + ': ' + num(r.unaccounted.manhours, 1));
-  const low = (r.by_activity || []).filter((a) => a.eff != null && a.eff < 0.8).slice(0, 3);
-  if(low.length) lines.push(t('low') + ': ' + low.map((a) => a.label + ' ' + pct(a.eff)).join(', '));
+  const low = (r.by_activity || []).filter((a) => effLow(a.eff)).slice(0, 3);
+  if(low.length) lines.push(t('eff_under', { n: effLimits()[1] }) + ': ' + low.map((a) => a.label + ' ' + pct(a.eff)).join(', '));
   return lines.join('\n');
 }
 async function copyText(txt){
@@ -819,7 +850,7 @@ function bindDashActions(r, filt, mode){
   const on = (id, fn) => { const b = $('#' + id); if(b) b.addEventListener('click', fn); };
   on('dDl', (e) => downloadMenu(e.currentTarget, (k) => exportData(mode, filt, k), can('export') ? { whatsapp: () => copyText(whatsappText(r, filt)), print: () => window.print() } : { noFiles: true, print: () => window.print() }));
   on('dDaily', () => openSummary('day', filt.to === filt.from ? filt.from : addDays(todayStr(), -1)));
-  on('dPlanEdit', () => { planState.tab = 'see'; go('plan'); });
+  
   on('dAll', () => openPortfolio());
   showMissingBanner(r); loadDashExtras(r, filt, mode);
 }
@@ -840,7 +871,7 @@ async function showMissingBanner(r){
 function contractorTableHtml(list, period){
   if(!(list || []).length) return '';
   const tw = list.reduce((a, x) => a + (+x.workers || 0), 0), tm = list.reduce((a, x) => a + (+x.manhours || 0), 0);
-  return '<h3 style="margin:12px 0 6px">' + esc(t('agencies')) + helpBtn('h_contractor_table') + '</h3><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('agency')) + '</th><th>' + esc(t('by_trade_short')) + '</th><th class="n">' + esc(t(period ? 'worker_days' : 'workers')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th>' + esc(t('work_done_short')) + '</th></tr></thead><tbody>' +
+  return '<h3 data-f="contractors">' + esc(t('agencies')) + helpBtn('h_contractor_table') + cnt(list.length) + '</h3><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('agency')) + '</th><th>' + esc(t('by_trade_short')) + '</th><th class="n">' + esc(t(period ? 'worker_days' : 'workers')) + '</th><th class="n">' + esc(t('k_manhours')) + '</th><th>' + esc(t('work_done_short')) + '</th></tr></thead><tbody>' +
     list.map((x) => '<tr><td><b>' + esc(x.name) + '</b>' + (x.kind ? '<br><span class="mute">' + esc(t('kind_' + x.kind)) + '</span>' : '') + '<br><span class="mute">' + esc(t('reports_count', { n: num(x.reports) })) + '</span></td>' +
       '<td>' + (x.trades || []).map((y) => esc(y.label) + ' <b class="num">' + num(y.workers) + '</b>').join('<br>') + '</td>' +
       '<td class="n num"><b>' + num(x.workers) + '</b></td><td class="n num">' + num(x.manhours, 1) + '</td>' +
@@ -874,7 +905,7 @@ async function openDailySummary(day){
     $('#dsBody', box).classList.add('onepage');
     $('#dsBody', box).innerHTML = printHead(t('daily_summary') + ' · ' + fmtDate(d), esc(t(r.scope === 'site' ? 'all_locations' : 'my_locations'))) +
       '<h2 class="noprint" style="font-size:17px;margin:0 0 8px">' + esc(fmtDate(d)) + '</h2>' +
-      '<div class="kpis"><div class="kpi hero"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b>' + effNote(k.eff, +k.reports, +k.incomplete) + '</div>' +
+      '<div class="kpis"><div class="kpi hero lv-' + effClass(k.eff) + '"><span>' + esc(t('k_eff')) + '</span>' + effBig(k.eff) + effNote(k.eff, +k.reports, +k.incomplete) + '</div>' +
       '<div class="kpi"><span>' + esc(t('k_labour')) + '</span><b class="num">' + num(k.workers) + '</b></div>' +
       '<div class="kpi"><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(k.manhours, 1) + '</b></div>' +
       '<div class="kpi"><span>' + esc(t('reports')) + '</span><b class="num">' + num(k.reports) + '</b><small>' + esc(t('approved_n', { n: num(k.approved) })) + (k.late ? ' · ' + esc(t('late_n', { n: num(k.late) })) : '') + '</small></div>' +
@@ -882,14 +913,15 @@ async function openDailySummary(day){
       (r.missing && r.missing.length ? '<div class="banner"><b>' + esc(t('missing_reports')) + ':</b> ' + esc(r.missing.join(', ')) + '</div>' : '') +
       missingPeopleHtml(r.missing_people) + returnedHtml(r.returned) +
       (r.stops || []).map((x) => '<div class="banner stopban">⛔ ' + esc(stopLine(x)) + '</div>').join('') +
-      '<h3 style="margin:12px 0 6px">' + esc(t('by_location')) + '</h3><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('location')) + '</th><th class="wide">' + esc(t('reports')) + '</th><th>' + esc(t('workers')) + '</th><th class="wide">' + esc(t('k_manhours')) + '</th><th class="wide">' + esc(t('k_idle')) + '</th><th>' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
-        r.by_location.map((l) => '<tr><td>' + esc(l.name) + '</td><td class="num wide">' + num(l.reports) + '</td><td class="num">' + num(l.workers) + '</td><td class="num wide">' + num(l.manhours, 1) + '</td><td class="num wide">' + num(l.idle) + '</td><td>' + (l.eff == null && +l.reports && !+l.incomplete ? noNormHtml() : pct(l.eff)) + '</td></tr>').join('') + '</tbody></table></div>' +
-      (r.by_trade.length ? '<h3 style="margin:12px 0 6px">' + esc(t('labour_by_trade')) + '</h3><p>' + r.by_trade.map((x) => esc(x.label) + ' <b class="num">' + num(x.workers) + '</b>').join(' · ') + ' · ' + esc(t('total')) + ' <b class="num">' + num(k.workers) + '</b> ' + esc(t('workers').toLowerCase()) + '</p>' : '') +
+      effKey() + '<h3 data-f="places">' + esc(t('by_location')) + cnt(r.by_location.length) + '</h3><div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('location')) + '</th><th class="wide">' + esc(t('reports')) + '</th><th>' + esc(t('workers')) + '</th><th class="wide">' + esc(t('k_manhours')) + '</th><th class="wide">' + esc(t('k_idle')) + '</th><th>' + esc(t('k_eff')) + '</th></tr></thead><tbody>' +
+        r.by_location.map((l) => '<tr><td>' + esc(l.name) + '</td><td class="num wide">' + num(l.reports) + '</td><td class="num">' + num(l.workers) + '</td><td class="num wide">' + num(l.manhours, 1) + '</td><td class="num wide">' + num(l.idle) + '</td><td>' + (l.eff == null && +l.reports && !+l.incomplete ? noNormHtml() : effCell(l.eff) || '–') + '</td></tr>').join('') + '</tbody></table></div>' +
+      (r.by_trade.length ? '<h3 data-f="trades">' + esc(t('labour_by_trade')) + cnt(r.by_trade.length) + '</h3><p>' + r.by_trade.map((x) => esc(x.label) + ' <b class="num">' + num(x.workers) + '</b>').join(' · ') + ' · ' + esc(t('total')) + ' <b class="num">' + num(k.workers) + '</b> ' + esc(t('workers').toLowerCase()) + '</p>' : '') +
       contractorTableHtml(r.by_contractor) +
-      '<h3 style="margin:12px 0 6px">' + esc(t('reports')) + '</h3>' + (r.reports.length ? '<div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('report_no')) + '</th><th>' + esc(t('location')) + '</th><th class="wide">' + esc(t('floor_zone')) + '</th><th class="wide">' + esc(t('shift')) + '</th><th class="wide">' + esc(t('by')) + '</th><th>' + esc(t('agency')) + '</th><th>' + esc(t('workers')) + '</th><th>' + esc(t('k_eff')) + '</th><th class="wide">' + esc(t('k_idle')) + '</th><th>' + esc(t('status')) + '</th></tr></thead><tbody>' +
+      '<h3 data-f="reports">' + esc(t('reports')) + cnt(r.reports.length) + '</h3>' + (r.reports.length ? '<div class="scroll"><table class="sumtbl"><thead><tr><th>' + esc(t('report_no')) + '</th><th>' + esc(t('location')) + '</th><th class="wide">' + esc(t('floor_zone')) + '</th><th class="wide">' + esc(t('shift')) + '</th><th class="wide">' + esc(t('by')) + '</th><th>' + esc(t('agency')) + '</th><th>' + esc(t('workers')) + '</th><th>' + esc(t('k_eff')) + '</th><th class="wide">' + esc(t('k_idle')) + '</th><th>' + esc(t('status')) + '</th></tr></thead><tbody>' +
         r.reports.map((x) => '<tr class="tap"' + tapAttr({ report: x.id }, x.code) + '><td class="num">' + esc(x.code || '') + '</td><td>' + esc(x.location) + '</td><td class="wide">' + esc(x.floor) + '</td><td class="wide">' + esc(t(x.shift)) + '</td><td class="wide">' + esc(x.author) + '</td><td>' + esc(x.contractor || '—') + '</td><td class="num">' + num(x.workers) + '</td><td>' + effCell(x.eff, x.pending) + '</td><td class="wide">' + (x.idle ? num(x.idle) + (x.idle_reason ? ' – ' + esc(x.idle_reason) : '') : '') + '</td><td>' + (ST_ICON[x.status] || '') + ' ' + esc(t('st_' + x.status)) + gapBadge(x.gaps) + (x.late ? ' · ' + esc(t('late')) : '') + '</td></tr>').join('') + '</tbody></table></div>'
         : '<p class="mute">' + esc(t('no_data')) + '</p>') +
       madeLineHtml(r.made);
+    boxUp($('#dsBody', box), 'ds');
   };
   $('#dsDate', box).addEventListener('change', draw);
   bindSummaryTabs(box, () => { const d = $('#dsDate', box).value || todayStr(); dsClose(); openLabourReport('day', d); });
@@ -931,10 +963,75 @@ function handleTap(el){
   if(o.reg) return goRegister(o.reg);
   if(o.dash){ const f = dashState.loc; if(f){ Object.assign(f, o.dash); renderDashboard(); window.scrollTo(0, 0); } return; }
   if(o.go) return go(o.go);
-  if(o.scroll){ const t2 = document.getElementById(o.scroll); if(t2) t2.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+  if(o.scroll){ const t2 = document.getElementById(o.scroll); unfold(t2); if(t2) t2.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
 }
-document.addEventListener('click', (e) => { const el = e.target.closest('[data-tap]'); if(el && !e.target.closest('a,input,select,textarea')) handleTap(el); });
-document.addEventListener('keydown', (e) => { if(e.key !== 'Enter' && e.key !== ' ') return; const el = e.target.closest && e.target.closest('[data-tap]'); if(el){ e.preventDefault(); handleTap(el); } });
+document.addEventListener('click', (e) => { const el = e.target.closest('[data-tap]'); if(el && !e.target.closest('a,input,select,textarea,button')) handleTap(el); });
+document.addEventListener('keydown', (e) => { if(e.key !== 'Enter' && e.key !== ' ') return; const el = e.target.closest && e.target.closest('[data-tap]'); if(el && !e.target.closest('button')){ e.preventDefault(); handleTap(el); } });
+
+/* ------------------------------------- parts that fold away (build 5.5)
+   Any box with data-fold="its name" gets an arrow in its title and starts folded (data-unfolded: starts open). What a person
+   opens or closes is remembered on this phone. Folding is for the screen only: a print always has everything. */
+const foldStore = () => 'wf-folds:' + (state.me ? state.me.id : '');
+const cnt = (n) => ' <small class="num">(' + num(n) + ')</small>';
+const FOLD_H = ':scope>h2,:scope>.fh';
+function foldSet(c, open, keep){
+  c.classList.toggle('shut', !open);
+  const b = c.querySelector(':scope>h2>.fold-b,:scope>.fh>.fold-b'); if(b) b.setAttribute('aria-expanded', open);
+  if(keep) store.set(foldStore(), Object.assign(store.get(foldStore(), {}), { [c.dataset.fold]: open }));
+}
+function foldFix(){
+  let seen;
+  $$('[data-fold]').forEach((c) => {
+    const h = c.querySelector(FOLD_H); if(!h || h.querySelector(':scope>.fold-b')) return;
+    seen = seen || store.get(foldStore(), {});
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'fold-b noprint'; b.setAttribute('aria-label', (h.dataset.name || h.textContent).replace(/\?/g, ' ').trim());
+    const was = c.dataset.fold in seen ? seen[c.dataset.fold] : 'unfolded' in c.dataset;
+    h.prepend(b); foldSet(c, was);
+  });
+  $$('[data-foldall]').forEach(foldAllText);
+}
+function unfold(el){ for(let c = el && el.closest('[data-fold]'); c; c = c.parentElement && c.parentElement.closest('[data-fold]')) if(c.classList.contains('shut')) foldSet(c, true, true); }
+const foldParts = (b) => $$('[data-fold]', b.closest('#dashBody,.box') || document).filter((c) => !c.matches('.fbox') && !c.parentElement.closest('[data-fold]') && c.querySelector(FOLD_H));
+function foldAllText(b){ const s = t(foldParts(b).some((c) => c.classList.contains('shut')) ? 'open_all' : 'close_all'); if(b.textContent !== s) b.textContent = s; }
+document.addEventListener('click', (e) => {
+  const all = e.target.closest('[data-foldall]');
+  if(all){ const p = foldParts(all), open = p.some((c) => c.classList.contains('shut')); p.forEach((c) => foldSet(c, open, true)); foldAllText(all); return; }
+  const h = e.target.closest('[data-fold]>h2,[data-fold]>.fh'); if(!h) return;
+  if(e.target.closest('a,input,select,label,button:not(.fold-b)')) return;
+  const c = h.parentElement; foldSet(c, c.classList.contains('shut'), true); $$('[data-foldall]').forEach(foldAllText);
+});
+new MutationObserver(foldFix).observe(document.body, { childList: true, subtree: true });
+// A report page: every <h3 data-f="name"> and what follows it becomes one bordered box that folds.
+function boxUp(root, id){
+  $$(':scope>h3[data-f]', root).forEach((h) => {
+    const box = document.createElement('section'), h2 = document.createElement('h2'); box.className = 'card rsec'; box.dataset.fold = id + ':' + h.dataset.f; if('unfolded' in h.dataset) box.dataset.unfolded = '';
+    h.before(box); while(h.firstChild) h2.appendChild(h.firstChild); box.appendChild(h2);
+    let n = h.nextSibling; h.remove();
+    while(n && !(n.nodeType === 1 && n.matches('h3[data-f],.madeline,.ru-sec,.card,.kpis,.row,.ekey'))){ const nx = n.nextSibling; box.appendChild(n); n = nx; }
+  });
+}
+
+/* --------------------------- the company's own efficiency limits (build 5.5) */
+function limitsForm(){
+  const l = effLimits(), row = (i, c, k) => '<div class="lim"><i class="c-' + c + '"></i><label for="lim' + i + '">' + esc(t('eff_from', { w: t(k) })) + '</label><input id="lim' + i + '" type="number" inputmode="numeric" min="1" max="200" step="1" value="' + l[i] + '"><span>%</span></div>';
+  openModal(modalHead(esc(t('eff_limits'))) + '<p class="mute" style="margin:0 0 8px">' + esc(t('eff_limits_help')) + '</p>' + row(0, 'b-great', 'eff_great') + row(1, 'b-good', 'eff_good') + row(2, 'b-warn', 'eff_low') +
+    '<div class="lim"><i class="c-b-bad"></i><b>' + esc(t('eff_rest')) + '</b></div><p class="err" id="limErr" role="alert"></p><button class="btn p block" id="limSave">' + esc(t('save')) + '</button>', (box, close) => {
+    $('#limSave', box).addEventListener('click', async (e) => {
+      const v = [0, 1, 2].map((i) => +$('#lim' + i, box).value), er = $('#limErr', box), btn = e.currentTarget; er.textContent = '';
+      if(!(v.every((x) => Number.isInteger(x)) && v[0] <= 200 && v[0] > v[1] && v[1] > v[2] && v[2] >= 1)){ er.textContent = t('e_BAD_LIMITS'); return; }
+      btn.disabled = true;
+      try{
+        await rpc('admin_save_company', { p: { eff_limits: v } });
+        store.set(BKEY, Object.assign(store.get(BKEY, {}), { eff_limits: v }));
+        if(state.data && state.data.settings){ state.data.settings.eff_limits = v; const c = store.get(CKEY, {}); if(c.site){ c.site[state.siteId] = state.data; store.set(CKEY, c); } }
+        close(); toast(t('saved')); render();
+      }catch(x){ er.textContent = errText(x); btn.disabled = false; }
+    });
+  });
+}
+document.addEventListener('click', (e) => { if(e.target.closest('[data-limits]')) limitsForm();
+  const p = e.target.closest('[data-setplan]'); if(!p) return;
+  if(p.dataset.setplan) planForm(p.dataset.setplan, () => { if(state.view === 'exec') renderBoard(true); else render(); }); else { planState.tab = canSetPlans() ? 'set' : 'see'; go('plan'); } });
 
 /* ================================================================ HOME */
 async function renderHome(){
@@ -966,7 +1063,7 @@ async function renderHome(){
     writer ? null : rpc('my_approvals', { p_site: state.siteId }).catch(() => null), writer ? null : lr({ from: today, to: today })]);
   if(state.view !== 'home' || !$('#hTiles')) return;
   // Computer only: the latest reports on this site, so the wide screen has something useful beside the tiles.
-  if(recent && $('#hRecent')) $('#hRecent').innerHTML = '<div class="card"><div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px"><h2 style="margin:0">🕘 ' + esc(t('latest_reports')) + '</h2><button class="btn s" data-go="reg">' + esc(t('see_all')) + '</button></div>' +
+  if(recent && $('#hRecent')) $('#hRecent').innerHTML = '<div class="card" data-fold="hRecent"><h2>🕘 ' + esc(t('latest_reports')) + cnt(recent.rows.length) + '<button class="btn s fold-act" data-go="reg">' + esc(t('see_all')) + '</button></h2>' +
     (recent.rows.length ? recent.rows.map((r) => '<div class="hrow tap"' + tapAttr({ report: r.id }, r.report_code) + '><b class="num">' + esc(r.report_code || '') + '</b> <span class="mute num">' + esc(fmtDate(r.report_date)) + '</span> · ' + esc(r.location) + (r.floor ? ' · ' + esc(r.floor) : '') + ' · <span class="num">' + num(r.workers) + '</span> ' + esc(t('workers')) + ' ' + effBadge(r.eff, r.norm_pending) + ' ' + statusBadge(r.status) + '</div>').join('')
       : '<p class="mute" style="margin:0">' + esc(t('no_data')) + '</p>') + '</div>';
   if(can('submit')) homeWeek();
@@ -1005,7 +1102,7 @@ async function homeSite(){
   const k = r.kpi || {};
   el.innerHTML = '<div class="kpi"><span>' + esc(t('workers')) + '</span><b class="num">' + num(k.workers) + '</b></div>' +
     '<div class="kpi"><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(k.manhours, 0) + '</b></div>' +
-    '<div class="kpi"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(k.eff) + '</b></div>' +
+    '<div class="kpi hero lv-' + effClass(k.eff) + '"><span>' + esc(t('k_eff')) + '</span>' + effBig(k.eff) + '</div>' +
     '<div class="kpi"><span>' + esc(t('places_reported')) + '</span><b class="num">' + num(k.location_days) + (k.expected ? ' / ' + num(k.expected) : '') + '</b><small>' + esc(t('n_reports', { n: num(k.reports) })) + '</small></div>';
   const card = $('#hSite'); if(card) card.dataset.tap = JSON.stringify({ go: mode === 'exec' ? 'exec' : 'dash' });
 }
@@ -1016,7 +1113,7 @@ async function homeWeek(){
   if(wk && (wk.reports || wk.prev_eff != null)){
     const up = wk.eff != null && wk.prev_eff != null ? (wk.eff - wk.prev_eff) : null;
     const trend = up == null ? '' : Math.abs(up) < 0.01 ? '➡️ ' + t('same_as_last_week') : (up > 0 ? '⬆️ ' : '⬇️ ') + t('vs_last_week', { n: (up > 0 ? '+' : '') + Math.round(up * 100) + '%' });
-    const star = wk.eff == null ? '⏳' : wk.eff >= 0.95 ? '⭐' : wk.eff >= 0.8 ? '👍' : '⚠️';
+    const star = wk.eff == null ? '⏳' : { 'b-great': '⭐', 'b-good': '👍' }[effClass(wk.eff)] || '⚠️';
     $('#hWeek').innerHTML = '<div class="card week ' + effClass(wk.eff) + '"><div class="week-big"><span class="pic" aria-hidden="true">' + star + '</span>' +
       '<div><small>' + esc(t('my_week')) + (wk.from ? ' · ' + esc(fmtDate(wk.from)) + ' – ' + esc(fmtDate(wk.to)) : '') + '</small><b class="num">' + pct(wk.eff) + '</b>' + (trend ? '<span>' + esc(trend) + '</span>' : '') + '</div></div>' +
       '<p style="margin:8px 0 0">' + esc(t('my_week_line', { r: wk.reports, d: wk.days, w: wk.workers })) +
@@ -1989,11 +2086,10 @@ function regFilters(){
 const ST_ICON = { submitted: '📨', verified: '☑️', approved: '✅', returned: '↩️' };
 // build 4.6: in tables, status is one icon and efficiency one coloured figure; the legend under the table says what they mean
 const statusIcon = (s) => '<span class="st-ic" title="' + esc(t('st_' + s)) + '" aria-label="' + esc(t('st_' + s)) + '">' + (ST_ICON[s] || '') + '</span>';
-const effCell = (e, pending) => e == null ? (pending ? '<span class="badge b-none" title="' + esc(t('no_norm_set')) + '">–</span>' : '') : '<span class="eff-c ' + effClass(e) + '" title="' + esc(e >= 0.95 ? t('on_target') : e >= 0.8 ? t('slightly_low') : t('low')) + '">' + pct(e) + '</span>';
+const effCell = (e, pending) => e == null ? (pending ? '<span class="badge b-none" title="' + esc(t('no_norm_set')) + '">–</span>' : '') : '<span class="eff-c ' + effClass(e) + '" title="' + esc(effWord(e)) + '">' + pct(e) + '</span>';
 function tableLegend(withStatus){
-  return '<p class="tlegend"><span><span class="eff-c b-good">95%</span> ' + esc(t('on_target')) + ' (95%+)</span><span><span class="eff-c b-warn">88%</span> ' + esc(t('slightly_low')) + ' (80–94%)</span><span><span class="eff-c b-bad">70%</span> ' + esc(t('low')) + ' (&lt;80%)</span>' +
-    '<span><span class="badge b-none">–</span> ' + esc(t('no_norm_set')) + '</span>' +
-    (withStatus ? Object.keys(ST_ICON).map((k) => '<span>' + ST_ICON[k] + ' ' + esc(t('st_' + k)) + '</span>').join('') : '') + '</p>';
+  if(withStatus === 'st') return '<p class="ekey"><span class="ekeys">' + Object.keys(ST_ICON).map((k) => '<span>' + ST_ICON[k] + ' ' + esc(t('st_' + k)) + '</span>').join('') + '</span></p>';   // the colours are already on the page
+  return effKey(withStatus ? Object.keys(ST_ICON).map((k) => '<span>' + ST_ICON[k] + ' ' + esc(t('st_' + k)) + '</span>').join('') : '');
 }
 // build 4.8: a report sent with something missing
 const gapBadge = (n) => +n > 0 ? ' <span class="badge b-warn" data-gaps title="' + esc(t('gaps_n', { n })) + '">✏️ ' + num(n) + '</span>' : '';
@@ -2012,7 +2108,7 @@ async function renderRegister(append){
         '<div class="row" style="gap:8px">' + (inboxMode() ? '<button class="btn s" data-go="inbox">← ' + esc(t('reports_for_me')) + '</button>' : '') + (canRollups() && !inboxMode() ? '<button class="btn s" data-go="rollups">🧩 ' + esc(t('combined_reports')) + '</button>' : '') +
         (can('loc_dashboard') || can('exec_dashboard') ? '<button class="btn s" id="rDaily">📋 ' + esc(t('summary')) + '</button>' : '') +
         (can('export') ? '<button class="btn s" id="rXlsx">⬇ ' + esc(t('download')) + '</button>' : '') + '</div></div>' +
-      '<div class="filters">' +
+      '<div class="filters fbox" data-fold="regFilters"><h2>' + esc(t('filters')) + ' <small>' + esc([t({ today: 'today', yesterday: 'yesterday', week: 'this_week', month: 'this_month', last30: 'last_30', ptd: 'ptd', custom: 'custom' }[f.range]), (visible.find((l) => l.id === f.location) || {}).name, f.status && t('st_' + f.status), f.who && roleName(f.who), f.q].filter(Boolean).join(', ')) + '</small></h2>' +
         '<div class="row">' +
           '<div class="grow"><label class="f" for="rQuick">' + esc(t('show')) + '</label><select id="rQuick">' + [['', t('all_reports')], ['todo', t('waiting_on_me')], ['mine', t('mine')], ['returned', t('st_returned')]].concat(can('verify') || can('approve') ? [['gaps', t('to_complete')]] : [])
             .map(([k, n]) => '<option value="' + k + '"' + (f.quick === k ? ' selected' : '') + '>' + esc(n) + '</option>').join('') + '</select></div>' +
@@ -2133,24 +2229,24 @@ async function openReport(id, toWork){
       '<br><span class="mute">' + esc(t('same_work_help')) + '</span></div>' : '') +
     (r.weather ? wxHtml(r.weather, true) : '') +
     '<div class="kpis">' +
-      '<div class="kpi hero"><span>' + esc(t('k_eff')) + '</span><b class="num">' + pct(d.eff) + '</b>' + effNote(d.eff, (d.work || []).length, r.incomplete) + '</div>' +
+      '<div class="kpi hero lv-' + effClass(d.eff) + '"><span>' + esc(t('k_eff')) + '</span>' + effBig(d.eff) + effNote(d.eff, (d.work || []).length, r.incomplete) + '</div>' +
       '<div class="kpi"><span>' + esc(t('workers')) + '</span><b class="num">' + num(r.workers) + '</b></div>' +
       '<div class="kpi"><span>' + esc(t('hours')) + '</span><b class="num">' + num(r.normal_hours, 1) + (+r.ot_hours ? ' + ' + num(r.ot_hours, 1) : '') + '</b><small>' + esc(t('normal_plus_ot')) + '</small>' +
         (d.late || []).map((x) => '<small>' + esc(num(x.workers) + ' ' + L(x.labels, x.key) + ' ' + (+x.hours < 0 ? '−' : '+') + num(Math.abs(x.hours), 1) + ' h') + '</small>').join('') + '</div>' +
       '<div class="kpi"><span>' + esc(t('k_manhours')) + '</span><b class="num">' + num(r.paid_mh != null ? +r.paid_mh : r.workers * hrs, 1) + '</b>' +
-        ((d.late || []).length ? '<small>' + esc(num(r.workers) + ' × ' + num(hrs, 1) + ' ' + t('late_plus_extra', { n: (() => { const m = d.late.reduce((a, x) => a + x.workers * x.hours, 0); return (m < 0 ? '−' : '+') + num(Math.abs(m), 1); })() })) + '</small>' : '') + '</div></div>' +
-    '<div class="card"><h2>' + esc(t('step_labour')) + '</h2><table><tbody>' + d.labour.map((l) => '<tr><td>' + picSpan('trade', l.key) + esc(L(l.labels, l.key)) + '</td><td class="n num">' + num(l.workers) + '</td></tr>').join('') + '</tbody></table></div>' +
-    '<div class="card" id="dWork"><h2>' + esc(t('step_work')) + '</h2>' + (d.work.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('quantity')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('hours')) + '</th>' + (seesNorms() ? '<th class="n">' + esc(t('target')) + '</th>' : '') + '<th>' + esc(t('eff_short')) + '</th></tr></thead><tbody>' +
+        ((d.late || []).length ? '<small>' + esc(num(r.workers) + ' × ' + num(hrs, 1) + ' ' + t('late_plus_extra', { n: (() => { const m = d.late.reduce((a, x) => a + x.workers * x.hours, 0); return (m < 0 ? '−' : '+') + num(Math.abs(m), 1); })() })) + '</small>' : '') + '</div></div>' + effKey() +
+    '<div class="card" data-fold="rLab"><h2>' + esc(t('step_labour')) + ' <small>' + num(r.workers) + ' ' + esc(t('workers')) + '</small></h2><table><tbody>' + d.labour.map((l) => '<tr><td>' + picSpan('trade', l.key) + esc(L(l.labels, l.key)) + '</td><td class="n num">' + num(l.workers) + '</td></tr>').join('') + '</tbody></table></div>' +
+    '<div class="card" id="dWork" data-fold="rWork" data-unfolded><h2>' + esc(t('step_work')) + ' <small>' + actsShort(d.work) + '</small></h2>' + (d.work.length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('activity')) + '</th><th class="n">' + esc(t('quantity')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('hours')) + '</th>' + (seesNorms() ? '<th class="n">' + esc(t('target')) + '</th>' : '') + '<th>' + esc(t('eff_short')) + '</th></tr></thead><tbody>' +
       d.work.map((w) => '<tr><td>' + picSpan('activity', w.key) + esc(L(w.labels, w.key)) + ((w.trades || []).length ? '<br><small class="mute">' + w.trades.map((y) => esc(num(y.workers) + ' ' + L(y.labels, y.key))).join(' · ') + '</small>' : '') + '</td><td class="n num">' + (w.quantity == null ? '<span class="badge b-warn">?</span>' : num(w.quantity, 2)) + ' ' + esc(w.unit) + '</td><td class="n num">' + num(w.workers) + '</td><td class="n num">' + num(w.hours, 1) + '</td>' + (seesNorms() ? '<td class="n num">' + (w.target == null ? '–' : num(w.target, 1)) + '</td>' : '') + '<td>' + effBadge(w.eff, w.rate == null) + '</td></tr>').join('') +
       '</tbody></table></div>' + d.work.map((w) => normMixRow(w, d.labour) + reworkRow(w, can_.rework)).join('') : '<p class="mute">' + esc(t('no_work_yet')) + '</p>') + '</div>' +
-    '<div class="card"><h2>⏸️ ' + esc(t('step_idle_b3')) + '</h2>' + ((d.idle || []).length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('idle_cause')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('hours')) + '</th><th class="n">' + esc(t('lost_mh_short')) + '</th></tr></thead><tbody>' +
+    '<div class="card" data-fold="rIdle"><h2>⏸️ ' + esc(t('step_idle_b3')) + ' <small>' + num((d.idle || []).reduce((n, x) => n + +x.lost, 0), 1) + ' ' + esc(t('manhrs')) + '</small></h2>' + ((d.idle || []).length ? '<div class="scroll"><table><thead><tr><th>' + esc(t('idle_cause')) + '</th><th class="n">' + esc(t('workers')) + '</th><th class="n">' + esc(t('hours')) + '</th><th class="n">' + esc(t('lost_mh_short')) + '</th></tr></thead><tbody>' +
         d.idle.map((x) => '<tr><td>' + picSpan('idle', x.key) + esc(x.key ? L(x.labels, x.key) : t('idle_no_reason')) + (x.trade_key ? '<br><b>' + esc(L(x.trade_labels, x.trade_key)) + '</b>' : '') + (x.note ? '<br><span class="mute">' + esc(x.note) + '</span>' : '') + '</td><td class="n num">' + num(x.workers) + '</td><td class="n num">' + num(x.hours, 1) + '</td><td class="n num"><b>' + num(x.lost, 1) + '</b></td></tr>').join('') +
         '</tbody></table></div>' : '<p class="mute" style="margin:0">' + esc(t('no_idle')) + '</p>') + '</div>' +
-    ((d.equipment || []).length ? '<div class="card"><h2>🏗️ ' + esc(t('step_equipment')) + '</h2><div class="scroll"><table><thead><tr><th>' + esc(t('equipment')) + '</th><th class="n">' + esc(t('units')) + '</th><th class="n">' + esc(t('hours_working')) + '</th><th class="n">' + esc(t('hours_standing')) + '</th></tr></thead><tbody>' +
+    ((d.equipment || []).length ? '<div class="card" data-fold="rEquip"><h2>🏗️ ' + esc(t('step_equipment')) + cnt(d.equipment.length) + '</h2><div class="scroll"><table><thead><tr><th>' + esc(t('equipment')) + '</th><th class="n">' + esc(t('units')) + '</th><th class="n">' + esc(t('hours_working')) + '</th><th class="n">' + esc(t('hours_standing')) + '</th></tr></thead><tbody>' +
         d.equipment.map((x) => '<tr><td>' + picSpan('equipment', x.key) + esc(L(x.labels, x.key)) + '</td><td class="n num">' + num(x.units) + '</td><td class="n num">' + num(x.hours_used, 1) + '</td><td class="n num">' + num(x.hours_idle, 1) + '</td></tr>').join('') + '</tbody></table></div></div>' : '') +
-    '<div class="card"><h2>📝 ' + esc(t('step_notes')) + '</h2>' + (r.remarks ? '<p style="white-space:pre-wrap;margin:0">' + esc(r.remarks) + '</p>' : '<p class="mute" style="margin:0">' + esc(t('no_remarks')) + '</p>') +
+    '<div class="card" data-fold="rNotes"><h2>📝 ' + esc(t('step_notes')) + ((d.photos || []).length ? ' <small>📎 ' + num(d.photos.length) + '</small>' : '') + '</h2>' + (r.remarks ? '<p style="white-space:pre-wrap;margin:0">' + esc(r.remarks) + '</p>' : '<p class="mute" style="margin:0">' + esc(t('no_remarks')) + '</p>') +
       '<div class="photos" id="dPhotos" style="margin-top:8px"></div><div class="files" id="dFiles"></div></div>' +
-    '<div class="card signoffs"><h2>' + esc(t('signoffs')) + '</h2><div class="scroll"><table><thead><tr><th>' + esc(t('step')) + '</th><th>' + esc(t('name')) + '</th><th>' + esc(t('signature')) + '</th><th>' + esc(t('date_time')) + '</th><th>' + esc(t('comment')) + '</th></tr></thead><tbody>' +
+    '<div class="card signoffs" data-fold="rSign"><h2>' + esc(t('signoffs')) + cnt(d.events.length) + '</h2><div class="scroll"><table><thead><tr><th>' + esc(t('step')) + '</th><th>' + esc(t('name')) + '</th><th>' + esc(t('signature')) + '</th><th>' + esc(t('date_time')) + '</th><th>' + esc(t('comment')) + '</th></tr></thead><tbody>' +
       d.events.map((ev) => '<tr><td><b>' + esc(STEP[ev.action] || ev.action) + '</b></td><td>' + esc(ev.name) + '<br><span class="mute">' + esc(roleName(ev.role)) + '</span></td><td>' + sigCell(ev) + '</td><td class="num">' + esc(fmtTime(ev.at)) + '</td><td>' + esc(ev.comment) + '</td></tr>').join('') +
       '</tbody></table></div></div>' +
     '<div class="card" id="dCom"></div>' +
@@ -2577,7 +2673,7 @@ function adminSettings(el){
       '<p class="hint">' + esc(t('default_language_help')) + '</p>') +
     '<p class="err" id="ssErr" role="alert"></p><button class="btn p block" id="ssSave">' + esc(t('save_settings')) + '</button>' +
     (S.updated_at ? '<p class="hint">' + esc(t('last_changed', { n: S.updated_by || '', d: fmtDate(S.updated_at) + ' ' + fmtTime(S.updated_at) })) + '</p>' : '');
-  const showLogo = () => { $('#ssLogo', el).src = logo || companyLogo(); $('#ssLogoDel', el).hidden = !logo; };
+  const showLogo = () => { paintLogo($('#ssLogo', el), logo || companyLogo(), companyName()); $('#ssLogoDel', el).hidden = !logo; };
   const showPrefix = () => { const p = ($('#ssPrefix', el).value.trim() || S.code || '').toUpperCase(), l = (adminData.locations[0] || {}).code || 'TA';
     $('#ssPrefixEg', el).textContent = t('prefix_example', { code: p + '-' + l + '-0001' }); };
   showLogo(); showPrefix();
@@ -2810,6 +2906,7 @@ function adminSites(el){
   el.innerHTML = foldSec('company', t('company'), C.name || '', '<div class="card"><p class="hint" style="margin-top:0">' + esc(t('company_help')) + '</p>' +
     '<div class="logo-preview"><img id="coLogo" alt=""></div><div class="row"><label class="btn s">⬆ ' + esc(t('upload_logo')) + '<input type="file" accept="image/png,image/jpeg,image/webp" id="coLogoIn" hidden></label><button type="button" class="btn s" id="coLogoDel">' + esc(t('standard_logo')) + '</button></div>' +
     '<div class="row" style="margin-top:8px"><div class="grow"><label class="f" for="coName">' + esc(t('company_name')) + '</label><input id="coName" maxlength="80" value="' + esc(C.name || '') + '"></div><button class="btn p" id="coSave">' + esc(t('save')) + '</button></div><p class="err" id="coErr"></p></div>') +
+    foldSec('efflimits', t('eff_limits'), effKeyText(), '<div class="card"><p class="hint" style="margin-top:0">' + esc(t('eff_limits_help')) + '</p>' + effKey() + '</div>') +
     foldSec('sites', t('sites'), t('n_items', { n: state.sites.length }), '<div class="card"><table><tbody>' + state.sites.map((s) => '<tr><td><b>' + esc(s.code) + '</b></td><td>' + esc(s.name) + '</td><td style="width:1%">' +
       (state.sites.length > 1 ? '<button class="btn s d" data-delsite="' + s.id + '">🗑 ' + esc(t('delete')) + '</button>' : '') + '</td></tr>').join('') + '</tbody></table></div>', true) +
     foldSec('addsite', t('add_site'), '', '<div class="card"><div class="row"><div style="flex:0 1 120px"><label class="f" for="nsCode">' + esc(t('code')) + '</label><input id="nsCode" maxlength="12" placeholder="WF2"></div>' +
@@ -2818,7 +2915,7 @@ function adminSites(el){
     '<div id="nsWhat" class="chk-grid">' + [['settings', t('copy_settings')], ['locations', t('copy_locations')], ['lists', t('copy_lists')], ['norms', t('copy_norms')], ['ticks', t('copy_ticks')], ['people', t('copy_people')]]
       .map(([k, n]) => '<label class="chk"><input type="checkbox" data-c="' + k + '" checked> ' + esc(n) + '</label>').join('') + '</div>' +
     '<p class="hint">' + esc(t('copy_help')) + '</p><button class="btn p block" id="nsAdd">' + esc(t('add_site')) + '</button><p class="err" id="nsErr"></p></div>');
-  const showC = () => { $('#coLogo', el).src = clogo || 'logo.png'; $('#coLogoDel', el).hidden = !clogo; };
+  const showC = () => { paintLogo($('#coLogo', el), clogo, $('#coName', el).value || companyName()); $('#coLogoDel', el).hidden = !clogo; };
   showC();
   $('#coLogoIn', el).addEventListener('change', async (e) => { const f = e.target.files[0]; if(!f) return; try{ clogo = await shrinkLogo(f); showC(); }catch(x){ toast(t('e_BAD_LOGO')); } e.target.value = ''; });
   $('#coLogoDel', el).addEventListener('click', () => { clogo = ''; showC(); });
@@ -2834,7 +2931,7 @@ function adminSites(el){
     catch(x){ toast(errText(x)); }
   });
   $('#coSave', el).addEventListener('click', async () => {
-    try{ await rpc('admin_save_company', { p: { name: $('#coName', el).value, logo: clogo } }); await refreshBranding(); adminData.company = { name: $('#coName', el).value, logo: clogo }; toast(t('saved')); }
+    try{ await rpc('admin_save_company', { p: { name: $('#coName', el).value, logo: clogo } }); await refreshBranding(); adminData.company = Object.assign({}, C, { name: $('#coName', el).value, logo: clogo }); toast(t('saved')); }
     catch(e){ $('#coErr', el).textContent = errText(e); }
   });
   $('#nsAdd', el).addEventListener('click', async () => {
