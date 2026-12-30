@@ -102,7 +102,7 @@ async function renderNorms(){
   const my = ++nc.seq;
   if(!canNorms()){ go('more'); return; }
   $('#view').innerHTML = '<button class="btn s noprint" id="nBack" style="margin-bottom:10px">← ' + esc(t('back')) + '</button>' +
-    '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px"><div><h1 style="font-size:20px">' + esc(t('norms')) + helpBtn('h_norms') + '</h1><p class="mute" style="margin:2px 0 0">' + esc(t('nc_intro')) + '</p></div><button class="btn p" id="nAdd">+ ' + esc(t('nc_add_activity')) + '</button></div>' +
+    '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px"><div><h1 style="font-size:20px">' + esc(t('norms')) + helpBtn('h_norms') + '</h1></div><button class="btn p" id="nAdd">+ ' + esc(t('nc_add_activity')) + '</button></div>' +
     '<div id="nBody"><p class="empty">' + esc(t('loading')) + '</p></div>';
   $('#nBack').addEventListener('click', () => { nc.open = null; nc.find = ''; go('more'); });
   $('#nAdd').addEventListener('click', () => addActivityForm());
@@ -117,7 +117,7 @@ async function renderNorms(){
   const rank = (a) => open[a.id] ? 0 : a.rate ? 2 : 1;
   const acts = all.slice().sort((x, y) => rank(x) - rank(y)), done = all.filter((a) => a.rate).length, wait = Object.keys(open).length;
   const head = (a) => { const n = inForce(a), x = n && ncOf(a, n), o = open[a.id];
-    return '<button type="button" class="nc-h" aria-expanded="false"><b class="nm">' + picSpan('activity', a.key) + esc(L(a.labels, a.key)) + '</b><span class="c1">' + (x ? esc(ncWords(x.crew, x.h, x.q, a.unit)) : '<span class="mute">' + esc(t('no_norm_set')) + '</span>') + '</span>' +
+    return '<button type="button" class="nc-h" aria-expanded="false"><b class="nm">' + picSpan('activity', a.key) + esc(L(a.labels, a.key)) + '</b><span class="c1">' + (x ? esc(ncWords(x.crew, x.h, x.q, a.unit)) : '') + '</span>' +
       '<span class="c2">' + (o ? '<span class="badge b-warn">' + esc(t(o.kind === 'new' ? 'norm_proposed' : 'norm_under_review')) + '</span>' : x ? '<b class="num">' + esc(ncPer(1 / +n.rate, a.unit)) + '</b>' : '<span class="badge b-none">' + esc(t('nc_needs')) + '</span>') + '</span><span class="ar" aria-hidden="true">▾</span></button>'; };
   $('#nBody').innerHTML = '<div class="card nc-top"><div class="row" style="justify-content:space-between;align-items:center"><b>' + esc(t('nc_ready', { n: done, m: all.length })) + '</b>' + (appr && wait ? '<span class="badge b-warn">' + esc(t('norms_waiting_you', { n: wait })) + '</span>' : '') + '</div>' +
       '<span class="nc-trk"><i style="width:' + (all.length ? 100 * done / all.length : 0) + '%"></i></span></div>' +
