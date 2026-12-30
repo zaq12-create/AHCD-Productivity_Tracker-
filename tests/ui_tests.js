@@ -226,11 +226,13 @@ async function newPage(){
     await closeModal(page);
     ok('the × closes Add new activity (the reported bug)', !(await A("select 1 from public.activities where labels->>'en' = 'Something by mistake'")).length);
     await page.click('#nAdd'); await page.waitForSelector('#aaEn');
-    await page.fill('#aaEn', 'Kerb stones'); await page.selectOption('#aaUnit', 'm'); await page.fill('#aaRate', '3.5'); await page.click('#aaSave');
+    await page.fill('#aaEn', 'Kerb stones'); await page.selectOption('#aaUnit', 'm'); 
+    if((await page.$$('.modal .nc-line')).length > 1) await page.click('.modal .nc-line:last-of-type [data-n=del]');
+    await page.selectOption('.modal [data-n=trade]', { index: 1 }); await page.fill('.modal [data-n=h]', '10'); await page.fill('.modal [data-n=q]', '35'); await page.click('#aaSave');
     await page.waitForFunction(() => document.querySelector('#nBody').textContent.includes('Kerb stones'));
     ok('admin adds a new activity with its norm (an executive\'s norm is in force at once)', (await A("select count(*)::int n from public.activity_norms n join public.activities a on a.id = n.activity_id where a.key = 'kerb_stones' and n.rate = 3.5"))[0].n === 1);
     await page.fill('#nFind', 'kerb'); await page.waitForTimeout(200);
-    ok('the norms search finds it', (await page.$$('#nBody [data-a]')).length >= 1);
+    ok('the norms search finds it', (await page.$$('#nBody [data-a]:visible')).length === 1);
     await shot(page, '06-norms'); await fits(page, 'norms');
     // a second site copied from WF, then deleted and put back
     await page.click('nav:visible [data-v=more]'); await page.click('[data-go=admin]'); await page.waitForSelector('#aTabs [data-tab=sites]');
@@ -463,20 +465,27 @@ async function newPage(){
     await page.waitForFunction(() => document.querySelector('.modal') && document.querySelector('.modal').textContent.includes('Quantity looks high'));
     await closeModal(page);
     // build 3.9: the engineer proposes the shuttering norm; an executive approves it
-    await page.click('nav:visible [data-v=more]'); await page.click('[data-go=norms]'); await page.waitForSelector('[data-a] [data-act=propose]');
-    let nb = await page.$('[data-a="' + shut + '"]');
-    ok('the engineer cannot set a norm himself, only propose', !(await nb.$('[data-k=from]')) && (await nb.textContent()).includes('Send for approval'));
-    await (await nb.$('[data-k=rate]')).fill('1.25'); await (await nb.$('[data-k=note]')).fill('Measured on Tower A for a week'); await (await nb.$('[data-act=propose]')).click();
+    const N = (sel) => '#nBody [data-a="' + shut + '"] ' + sel;
+    await page.click('nav:visible [data-v=more]'); await page.click('[data-go=norms]'); await page.waitForSelector(N('.nc-h'));
+    ok('5.6: every activity is one closed line', !(await page.$('.nc-b')) && (await page.$$('#nBody .nc-h')).length > 5);
+    await page.click(N('.nc-h')); await page.waitForSelector(N('[data-act=propose]'));
+    ok('the engineer cannot set a norm himself, only propose', !(await page.$(N('[data-k=from]'))) && (await text(page, N('.nc-b'))).includes('Send for approval'));
+    ok('5.6: the engineer cannot rename it or type a new trade', !(await page.$(N('[data-k=name]'))) && !(await page.$(N('option[value=__own]'))));
+    // 1 carpenter + 1 helper, 8 hours, 20 m² = 1.25 a man-hour
+    await page.fill(N('[data-n=h]'), '8'); await page.fill(N('[data-n=q]'), '20'); await page.fill(N('[data-k=note]'), 'Measured on Tower A for a week');
+    ok('5.6: the answer is there while typing', /\+ 1 helper should finish 20 m² in 8 hours/.test(await text(page, N('.nc-res'))) && (await text(page, N('.nc-res'))).includes('0.8 man-hours per m²'), await text(page, N('.nc-res')));
+    await shot(page, '46-norm-open-engineer'); await fits(page, 'an open norm (engineer)');
+    await page.click(N('[data-act=propose]'));
     await page.waitForFunction((id) => (document.querySelector('[data-a="' + id + '"]') || { textContent: '' }).textContent.includes('waiting for approval'), shut);
-    ok('the engineer proposes the shuttering norm; it waits for approval', (await A("select count(*)::int n from public.norm_proposals where status = 'open' and rate = 1.25"))[0].n === 1);
-    await shot(page, '46-norm-proposed');
+    ok('the engineer proposes the shuttering norm; it waits for approval', (await A("select count(*)::int n from public.norm_proposals where status = 'open' and rate = 1.25 and jsonb_array_length(crew) = 2"))[0].n === 1);
     await signOutUI(page);
     await signIn(page, 'abdul@example.com');
-    await page.click('nav:visible [data-v=more]'); await page.click('[data-go=norms]'); await page.waitForSelector('[data-a] [data-act=approve]');
+    await page.click('nav:visible [data-v=more]'); await page.click('[data-go=norms]'); await page.waitForSelector(N('.nc-h'));
     ok('the executive sees the norm waiting for him', (await text(page, '#nBody')).includes('waiting for your decision'));
-    nb = await page.$('[data-a="' + shut + '"]');
-    await (await nb.$('[data-k=from]')).fill('2026-01-01'); await (await nb.$('[data-act=approve]')).click();
-    await page.waitForFunction((id) => { const c = document.querySelector('[data-a="' + id + '"]'); return c && !c.querySelector('[data-act=approve]') && c.textContent.includes('Approved norm'); }, shut);
+    ok('5.6: what waits for a decision comes first', await page.$eval('#nBody [data-a]', (c) => c.dataset.a) === shut);
+    await page.click(N('.nc-h')); await page.waitForSelector(N('[data-act=approve]')); await shot(page, '46-norm-approve'); await fits(page, 'an open norm (approver)');
+    await page.fill(N('[data-k=from]'), '2026-01-01'); await page.click(N('[data-act=approve]'));
+    await page.waitForFunction((id) => { const c = document.querySelector('[data-a="' + id + '"]'); return c && !c.querySelector('.nc-b') && c.textContent.includes('0.8 man-hours per m²'); }, shut);
     ok('the executive approves it; it becomes the shuttering norm', (await A("select count(*)::int n from public.norm_proposals where status = 'agreed' and rate = 1.25"))[0].n === 1);
     await signOutUI(page);
     await signIn(page, 'e200');
@@ -1087,7 +1096,7 @@ async function newPage(){
     ok('5.0: a box that is not a number is refused, with its name', (await text(page, '#planErr')).includes('above zero')); await page.fill('#planRows .plan-row:nth-child(4) [data-k=q]', '');
     await page.click('#planSave'); await page.waitForFunction(() => !Object.keys(planState.draft).length); await page.waitForTimeout(400);
     await page.click('#plNew'); await page.waitForSelector('#aaEn'); await page.fill('#aaEn', 'Curtain wall'); await page.selectOption('#aaUnit', 'm²');
-    ok('5.0: adding an activity here does not ask for a norm', !(await page.isVisible('#aaRate')));
+    ok('5.0: adding an activity here does not ask for a norm', !(await page.$('.modal [data-n=q]')));
     await page.click('#aaSave'); await page.waitForFunction(() => (document.activeElement.getAttribute('aria-label') || '').startsWith('Curtain wall'));
     ok('5.0: the new activity is in the list with its box ready', true);
     await page.keyboard.type('800'); await page.click('#planSave'); await page.waitForFunction(() => !Object.keys(planState.draft).length); await page.waitForTimeout(200);
@@ -1286,6 +1295,56 @@ async function newPage(){
     await page.fill('#plCrew [data-k=hours]', '7'); await page.fill('#plI', '4');
     ok('5.3: until they are typed', await page.$eval('#plCrew [data-k=hours]', (i) => i.value) === '7');
     await ctx.close();
+
+    // ---------------------------------------------------- build 5.6: norms by crew and day
+    ({ page, ctx } = await newPage());
+    await signIn(page, 'abdul@example.com'); await page.waitForFunction(() => state.data && state.data.activities);
+    await page.evaluate(() => go('norms')); await page.waitForSelector('#nAdd'); await page.waitForSelector('.nc-h');
+    await page.click('#nAdd'); await page.waitForSelector('#aaEn'); await page.fill('#aaEn', 'Wall blocks'); await page.selectOption('#aaUnit', '__own');
+    await page.fill('.modal [data-n=unit]', 'blocks'); await page.selectOption('.modal .nc-line:nth-of-type(1) [data-n=trade]', { label: 'Mason' });
+    if((await page.$$('.modal .nc-line')).length < 2) await page.click('.modal [data-n=add]');
+    await page.click('.modal .nc-line:nth-of-type(2) [data-n=more]'); await page.fill('.modal [data-n=h]', '10'); await page.fill('.modal [data-n=q]', '20');
+    ok('5.6: 1 mason + 2 helpers, 10 hours, 20 blocks', (await text(page, '.modal .nc-res')).includes('1 mason + 2 helpers should finish 20 blocks in 10 hours') && (await text(page, '.modal .nc-res')).includes('1.5 man-hours per block'), await text(page, '.modal .nc-res'));
+    await shot(page, '80-norm-add'); await fits(page, 'add an activity with its crew');
+    await page.click('#aaSave'); await page.waitForFunction(() => document.querySelector('#nBody').textContent.includes('Wall blocks'));
+    const wb = (await A("select a.id, a.unit, round(n.rate, 4) rate, n.quantity, jsonb_array_length(n.crew) c from public.activities a join public.activity_norms n on n.activity_id = a.id where a.labels->>'en' = 'Wall blocks'"))[0];
+    ok('5.6: the crew, the quantity and the company\'s own unit are saved', wb && wb.unit === 'blocks' && +wb.rate === 0.6667 && +wb.quantity === 20 && wb.c === 2, JSON.stringify(wb));
+    const W = (sel) => '#nBody [data-a="' + wb.id + '"] ' + sel;
+    await shot(page, '81-norms-phone'); await fits(page, 'norms, all closed');
+    await page.click(W('.nc-h')); await page.waitForSelector(W('.nc-b'));
+    ok('5.6: a saved norm opens as it was entered', (await page.inputValue(W('[data-n=q]'))) === '20' && (await page.$$(W('.nc-line'))).length === 2);
+    await page.click(W('[data-n=add]')); await page.selectOption(W('.nc-line:nth-of-type(3) [data-n=trade]'), '__own'); await page.fill(W('.nc-line:nth-of-type(3) [data-n=name]'), 'Block carrier');
+    await page.fill(W('[data-n=q]'), '');
+    ok('5.6: a norm that is not complete cannot be saved', await page.$eval(W('[data-act=propose]'), (x) => x.disabled));
+    await page.fill(W('[data-n=q]'), '30'); await page.fill(W('[data-k=name]'), 'Block walls'); await shot(page, '82-norm-open-phone'); await fits(page, 'an open norm with a new trade');
+    await page.click(W('[data-act=propose]')); await page.waitForFunction(() => document.querySelector('#nBody').textContent.includes('Block walls') && !document.querySelector('.nc-b'));
+    ok('5.6: a new trade and a new name are saved with it', (await A("select count(*)::int n from public.trades where labels->>'en' = 'Block carrier'"))[0].n === 1);
+    await page.click('#nBody .nc:nth-child(2) .nc-h'); await page.click('#nBody .nc:nth-child(3) .nc-h');
+    ok('5.6: only one activity is open at a time', (await page.$$('.nc-b')).length === 1);
+    await page.click('#nBody .nc:nth-child(3) .nc-h'); ok('5.6: a second tap folds it away', !(await page.$('.nc-b')));
+    await page.click(W('.nc-h')); await page.click(W('[data-act=off]')); await page.click('#cOk'); await page.waitForSelector('[data-back="' + wb.id + '"]', { state: 'attached' });
+    ok('5.6: an activity can be taken off the lists', !(await page.$(W('.nc-h'))));
+    await page.click('#nBody details.sg > summary'); await page.click('[data-back="' + wb.id + '"]'); await page.waitForSelector(W('.nc-h')); ok('5.6: and brought back', true);
+    // the norm of a carpenter's work: 1 carpenter + 2 helpers; the report had carpenters only
+    const mix = await page.evaluate(async (l) => { const T = (k) => state.data.trades.find((x) => x.key === k).id, a = state.data.activities.find((x) => x.key === 'shuttering');
+      await rpc('propose_norm', { p_site: state.siteId, p: { activity_id: a.id, crew: [{ trade_id: T('carpenter'), workers: 1 }, { trade_id: T('helper'), workers: 2 }], hours: 10, quantity: 30, from: addDays(todayStr(), -20) } });
+      const send = async (n, floor) => (await rpc('save_report', { p: { client_id: '10000000-1000-4000-8000-100000000000'.replace(/[01]/g, () => Math.floor(Math.random() * 10)), report_date: addDays(todayStr(), -1), shift: 'day', location_id: l, floor, signature: 'data:image/png;base64,' + 'iVBORw0KGgo'.repeat(40), normal_hours: 8, ot_hours: 0,
+        labour: n.map(([k, w]) => ({ trade_id: T(k), workers: w })), work: [{ activity_id: a.id, quantity: 20, workers: n.reduce((x, y) => x + y[1], 0), hours: 8, trades: n.map(([k, w]) => ({ trade_id: T(k), workers: w })) }], idle: [], attachments: 1, remarks: 'Mix test' } })).id;
+      return { other: await send([['carpenter', 2], ['helper', 2]], 'MX1'), same: await send([['carpenter', 2], ['helper', 4]], 'MX2') }; }, loc.TB);
+    await page.evaluate((id) => openReport(id), mix.other); await page.waitForSelector('.nc-mix');
+    ok('5.6: a different mix is folded under the work', !(await page.$('.nc-mix[open]'))); await page.click('.nc-mix > summary');
+    ok('5.6: both crews stand side by side', /1 \S+ \+ 2 helpers/.test(await text(page, '.nc-mix')) && /2 \S+ \+ 2 helpers/.test(await text(page, '.nc-mix')), await text(page, '.nc-mix')); await shot(page, '83-report-mix'); await fits(page, 'report with two crews');
+    await page.click('.modal [data-close]'); await page.evaluate((id) => openReport(id), mix.same); await page.waitForSelector('.signoffs');
+    ok('5.6: a bigger crew of the same mix says nothing', !(await page.$('.nc-mix')));
+    await page.click('.modal [data-close]');
+    for(const l of ['ur', 'hi', 'ar']){ await page.evaluate((x) => { setLang(x); go('norms'); }, l).catch(() => {}); await page.waitForSelector('.nc-h'); await page.click('#nBody .nc:nth-child(2) .nc-h'); await page.waitForSelector('.nc-b'); await shot(page, '84-norms-' + l); await fits(page, 'norms in ' + l); }
+    await page.evaluate(() => setLang('en')).catch(() => {});
+    await page.setViewportSize({ width: 1280, height: 900 }); await page.evaluate(() => go('norms')); await page.waitForSelector('.nc-h'); await shot(page, '85-norms-computer');
+    await page.click(W('.nc-h')); await page.waitForSelector(W('.nc-b')); await shot(page, '86-norm-open-computer');
+    await ctx.close();
+    ({ page, ctx } = await newPage()); await signIn(page, 'f500'); await page.waitForFunction(() => state.data && state.data.activities);
+    await page.evaluate((id) => openReport(id), mix.other); await page.waitForSelector('.signoffs');
+    ok('5.6: a foreman sees no norm in the report', !(await page.$('.nc-mix'))); await ctx.close();
 
     // build 5.4: the main admin cleans the site; it empties the site, so it stays last
     ({ page, ctx } = await newPage());

@@ -7,7 +7,7 @@ SELF="$(readlink -f "${BASH_SOURCE[0]}")"; HERE="$(dirname "$SELF")"
 export AHCD_DIR="${AHCD_DIR:-/opt/ahcd-productivity}"
 SB="$AHCD_DIR/supabase"; ENVF="$SB/.env"; BACKUPS="$AHCD_DIR/backups"
 SUPABASE_TAG="self-hosted/v0.8.7"      # the Supabase release this was tested with
-APP_FILES="index.html app.js flow.js plan.js board.js live.js tools.js lang.js glossary.js config.js supabase.js sw.js manifest.json icon-192.png icon-512.png logo.png vendor"
+APP_FILES="index.html app.js flow.js plan.js board.js norms.js live.js tools.js lang.js glossary.js config.js supabase.js sw.js manifest.json icon-192.png icon-512.png logo.png vendor"
 KEEP_DAYS=14
 WORK=""                                # a scratch folder while data is moved; always removed at the end
 

@@ -1,6 +1,6 @@
 # AHCD Productivity Tracker
 
-Build 5.4. A phone app for daily labour and productivity reports on construction sites. It runs on
+Build 5.6. A phone app for daily labour and productivity reports on construction sites. It runs on
 **Netlify** (the app) and **Supabase** (the database, sign-in and photos), the same way as the Site
 Observation Tracker, and installs on a phone from the browser. It has no build step and no other server.
 
@@ -80,6 +80,16 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
     and Consultant each on its own line. The daily summary prints on one A4 page.
   - Netlify's "Powered by Netlify" badge: turn it off under Project configuration › General › Powered by Netlify
     badge (if the plan allows); it is kept out of prints.
+- **Build 5.6 (norms by crew and day):** More › Productivity norms
+  - A norm is a crew and what it should finish in a day: 1 mason + 2 helpers, 10 hours, 20 blocks. The app works out the
+    man-hours per unit (1.5) and, as before, one figure is behind efficiency, plans and alerts (`activity_norms.rate`,
+    quantity per man-hour). Older norms keep their value and are shown as one worker for a normal day.
+  - The company chooses the crew, hours, quantity and unit. Approvers can also type their own trade or unit, rename an
+    activity, or take it off the site's lists and bring it back. A unit cannot change once a report or plan uses it.
+  - Each activity is one line until it is opened. What needs a decision or a norm comes first.
+  - In a report, a crew of a different mix than the norm's is shown beside it, for those who see norms. The efficiency is
+    not corrected: every worker's hour counts the same.
+  - The code is in `norms.js`; `tests/norms.sql` covers the database side.
 - **Build 5.4 (the main admin can clean the system completely):** Admin › Recently deleted › **Clean up test data**
   - Also counts and removes signed QS statements and the photo and document files in storage, including files left by
     earlier deletions. A tick adds plant reports and machine logs. The count says what stays; changing a date or tick
@@ -379,8 +389,8 @@ Observation Tracker, and installs on a phone from the browser. It has no build s
 
 ### How norms work
 
-A norm is how much one worker should finish in one hour for an activity (for example 1.2 m² of blockwork per
-man-hour). For each work line the app works out the target (workers × hours × norm) and compares it with the
+A norm is a crew and what it should finish in a day (1 mason + 2 helpers, 10 hours, 20 blocks). The app keeps it as
+quantity per man-hour (20 ÷ 30 man-hours). For each work line the app works out the target (workers × hours × norm) and compares it with the
 quantity done. A norm applies from a date: changing it never changes older reports. Until an activity has a
 norm it shows "Norm pending" and is left out of efficiency. Engineers, managers and executives (the "set norms"
 tick) add activities and norms under More › Productivity norms.
@@ -400,7 +410,7 @@ using the norm in force on the report date. It is never an average of percentage
 
 | Path | What it is |
 | --- | --- |
-| `index.html`, `app.js`, `tools.js`, `glossary.js`, `flow.js`, `plan.js`, `board.js`, `live.js`, `lang.js`, `config.js`, `supabase.js`, `sw.js`, `manifest.json`, icons, `vendor/` | The app. Upload these to Netlify. |
+| `index.html`, `app.js`, `tools.js`, `glossary.js`, `flow.js`, `plan.js`, `board.js`, `norms.js`, `live.js`, `lang.js`, `config.js`, `supabase.js`, `sw.js`, `manifest.json`, icons, `vendor/` | The app. Upload these to Netlify. |
 | `vendor/qrcode.js` | QR code maker (MIT licence, Kazuhiko Arase). |
 | `config.js` | Your Supabase project URL and publishable key. The only file you edit. |
 | `lang.js` | Screen words in four languages (Hindi, Urdu, Arabic machine-translated: please have them checked). |
@@ -464,7 +474,7 @@ an ID that was switched off is brought back.
 
 ## Status
 
-Build 5.4 is ready to field-test. Run `sql/001_setup.sql` again to upgrade an older database (it is safe to
+Build 5.6 is ready to field-test. Run `sql/001_setup.sql` again to upgrade an older database (it is safe to
 re-run). It has been checked on a local copy of the database and in phone-sized and computer-sized browsers,
 not yet on a live Supabase project or on real phones. The productivity norms start empty and are agreed per activity, and Hindi, Urdu and
 Arabic need checking by site staff.
